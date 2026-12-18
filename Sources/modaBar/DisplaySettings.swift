@@ -28,11 +28,12 @@ struct DisplaySettings: View {
                                 .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
                                 .accessibilityLabel(tr("在%@上打开第二菜单栏", display.name))
                         }
-                        Picker(tr("展开方式"), selection: Binding(get: { bar.mode(for: display) }, set: { bar.setMode($0, for: display) })) {
-                            ForEach(RevealMode.allCases, id: \.self) { option in
-                                Text(option.title).tag(option)
-                            }
-                        }.labelsHidden().pickerStyle(.segmented)
+                        RevealPicker(bar: bar, display: display)
+                        HStack {
+                            Text(tr("第二栏布局"))
+                            Spacer()
+                            DrawerPicker(bar: bar, display: display)
+                        }
                         if bar.hover {
                             HStack(spacing: 10) {
                                 Text(tr("悬停入口"))
@@ -137,7 +138,7 @@ private struct ScreenPreview: View {
                     Capsule().fill(Theme.ink).frame(width: 12, height: 2)
                         .offset(x: settings.policy == .split ? 20 : 0, y: 3)
                 }
-                if mode == .panel || top != nil {
+                if mode == .panel {
                     HStack(spacing: 4) {
                         Image(systemName: "moon.fill").foregroundStyle(Theme.tint)
                         Image(systemName: "display")

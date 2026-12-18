@@ -16,6 +16,17 @@ enum Theme {
     static let coast = NSImage(named: "Coast")
 }
 
+struct BrandMark: View {
+    var body: some View {
+        VStack(spacing: 4) {
+            Capsule()
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { _ in Circle() }
+            }
+        }.foregroundStyle(Theme.tint)
+    }
+}
+
 struct BrandName: View {
     let size: CGFloat
 

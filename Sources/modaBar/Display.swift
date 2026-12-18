@@ -6,7 +6,7 @@ enum RevealMode: String, CaseIterable {
     var title: String {
         switch self {
         case .automatic: tr("自动")
-        case .inline: tr("原位展开")
+        case .inline: tr("菜单栏内展开")
         case .panel: tr("第二菜单栏")
         }
     }
@@ -44,9 +44,9 @@ struct Display: Identifiable, Equatable {
         return max(0, frame.width / 2 - 90)
     }
 
-    func resolve(_ mode: RevealMode, access: MenuAccess = .full, crowded: Bool = false) -> RevealMode {
+    func resolve(_ mode: RevealMode, access: MenuAccess = .full, crowded: Bool = false, topHover: Bool = false) -> RevealMode {
         guard mode == .automatic else { return mode }
-        return (hasCutout || crowded) && access == .full ? .panel : .inline
+        return (hasCutout || crowded || topHover) && access == .full ? .panel : .inline
     }
 
     func statusRegion(primaryTop: CGFloat) -> CGRect {

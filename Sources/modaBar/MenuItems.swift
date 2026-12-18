@@ -54,6 +54,10 @@ struct MenuEntry: Identifiable {
         return NSRunningApplication(processIdentifier: pid)?.icon
     }
 
+    // MenuBarAgent 的外层分组对应实际绘制区域，内层按钮的命中区域可能越过边界。
+    var artworkGroup: AXUIElement?
+    var currentFrame: CGRect? { AX.frame(artworkGroup ?? element) }
+
     // 收起后，系统会移除外层分组，但应用自己的菜单项仍能返回实时读数。
     func liveTitle() -> String? {
         guard let title = AX.read(element, kAXTitleAttribute) as? String, !title.isEmpty else { return nil }
@@ -244,7 +248,7 @@ enum MenuReader {
         let status = AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &value)
         if status == .apiDisabled && access == .full { throw ReadError.accessDenied }
         let windows = value as? [AXUIElement] ?? []
-        var candidates: [(element: AXUIElement, rect: CGRect)] = []
+        var candidates: [(element: AXUIElement, group: AXUIElement, rect: CGRect)] = []
         var overflow: MenuEntry?
         var boundary = dividerX
         var hiddenBoundary = hiddenX
@@ -273,15 +277,16 @@ enum MenuReader {
                 if owner == pid {
                     guard let control = AX.children(child).first,
                           AX.read(control, kAXRoleAttribute) as? String == kAXMenuBarItemRole else { continue }
-                    candidates.append((control, rect))
+                    candidates.append((control, group, rect))
                 } else if access == .full || access.permits(NSRunningApplication(processIdentifier: owner)?.bundleIdentifier) {
-                    candidates.append((child, rect))
+                    candidates.append((child, group, rect))
                 }
             }
         }
         // 折叠时多个图标可能共用坐标。保留各自的辅助功能对象，展开核实后才能点击。
-        var result = candidates.compactMap { element, rect -> MenuEntry? in
+        var result = candidates.compactMap { element, group, rect -> MenuEntry? in
             guard var item = entry(for: element, frame: rect, boundary: boundary, agent: pid) else { return nil }
+            item.artworkGroup = group
             item.alwaysHidden = MenuSection.location(x: rect.midX, divider: boundary, hidden: hiddenBoundary) == .hidden
             if let overflow {
                 item.obscured = rect.intersects(overflow.frame) || (!overflow.overflowExpanded && rect.minX < overflow.frame.maxX)

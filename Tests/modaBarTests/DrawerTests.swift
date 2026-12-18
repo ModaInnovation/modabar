@@ -3,6 +3,49 @@ import Testing
 @testable import modaBar
 
 struct DrawerTests {
+    @Test func layoutRemembersTheLastGridWidth() {
+        var layout = DrawerLayout(stored: nil)
+        #expect(layout.columns == nil)
+        layout.multiline = true
+        #expect(layout.columns == 5)
+        layout.count = 10
+        #expect(DrawerLayout(stored: layout.stored).columns == 10)
+        layout.multiline = false
+        let saved = DrawerLayout(stored: layout.stored)
+        #expect(saved.columns == nil && saved.count == 10)
+        #expect(DrawerLayout(stored: Int.min).count == 5)
+    }
+
+    @Test func gridKeepsButtonsAlignedAndHandlesIncompleteRows() {
+        for columns in [5, 10] {
+            let grid = DrawerGrid(count: 31, columns: columns, favorites: 2, bounds: CGSize(width: 1400, height: 900))
+            #expect(grid.columns == columns)
+            #expect(grid.rows == 30 / columns + 1)
+            #expect(grid.cell(columns).minY == grid.cell(0).maxY)
+            #expect(grid.cell(30).minX == 0)
+            #expect(grid.neighbor(0, key: 126) == 30)
+            #expect(grid.neighbor(30, key: 125) == 0)
+            #expect(grid.neighbor(29, key: 125) == 30)
+            #expect(grid.neighbor(30, key: 124) == 0)
+            #expect(grid.neighbor(nil, key: 124) == 0)
+        }
+    }
+
+    @Test func gridFitsSmallDisplaysWithIndependentlyPinnedRows() {
+        let bounds = CGSize(width: 404, height: 303)
+        let grid = DrawerGrid(count: 53, columns: 10, favorites: 7, bounds: bounds)
+        #expect(grid.columns == 5)
+        #expect(grid.pinnedRows == 2)
+        #expect(grid.size.width <= bounds.width && grid.size.height <= bounds.height)
+        #expect(grid.cell(10).minY == 0)
+        #expect(grid.visibleRows < grid.rows)
+        for i in 0..<grid.count {
+            for key: UInt16 in [123, 124, 125, 126] {
+                #expect((0..<grid.count).contains(grid.neighbor(i, key: key) ?? -1))
+            }
+        }
+    }
+
     @Test func onlyCaptureWhenOriginalsAreSelectedAndAuthorized() {
         #expect(MenuIconStyle.menuBar.usesOriginals(canCapture: true))
         #expect(!MenuIconStyle.menuBar.usesOriginals(canCapture: false))

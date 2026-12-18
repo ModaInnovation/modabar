@@ -8,6 +8,7 @@ struct LayoutEditor: View {
     let bind: (String) -> Void
     @ViewState private var sections = [MenuSection: CGRect]()
     @ViewState private var frames = [UUID: CGRect]()
+    @ViewState private var hover: UUID?
     @GestureState private var dragging: DragGesture.Value?
     private let space = "menuLayout"
 
@@ -21,16 +22,17 @@ struct LayoutEditor: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             HStack(spacing: 10) {
                 Text(choosingShortcut ? tr("选择快捷键目标") : tr("整理图标")).font(.system(size: 17, weight: .semibold))
                 if organizer.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                if !choosingShortcut { layoutActions }
-                IconAction(title: tr("刷新图标"), symbol: "arrow.clockwise") { organizer.refresh() }
+                if !choosingShortcut { layoutActions.disabled(organizer.busy) }
+                IconAction(title: tr("刷新图标"), symbol: "arrow.clockwise") { organizer.refresh() }.disabled(organizer.busy)
                 Button(choosingShortcut ? tr("取消") : tr("完成"), systemImage: choosingShortcut ? "xmark" : "checkmark", action: done)
                     .buttonStyle(ActionStyle(prominent: !choosingShortcut))
-            }.disabled(organizer.busy)
+                    .disabled(organizer.busy && !choosingShortcut)
+            }
             if !choosingShortcut { IconStylePicker(organizer: organizer).disabled(organizer.busy) }
             if !choosingShortcut && !quick.favorites.isEmpty { favoriteRow }
             if !organizer.message.isEmpty {
@@ -78,12 +80,12 @@ struct LayoutEditor: View {
                         let entry = organizer.items.first { $0.key == key }
                         HStack(spacing: 3) {
                             Button { quick.move(key, by: -1) } label: { Image(systemName: "chevron.left") }
-                                .disabled(quick.favorites.first == key).help(tr("向左移"))
+                                .disabled(quick.favorites.first == key).help(tr("向左移")).accessibilityLabel(tr("向左移"))
                             Text(entry?.shortName ?? ItemLink.title(key)).lineLimit(1).frame(maxWidth: 112)
                             Button { quick.move(key, by: 1) } label: { Image(systemName: "chevron.right") }
-                                .disabled(quick.favorites.last == key).help(tr("向右移"))
+                                .disabled(quick.favorites.last == key).help(tr("向右移")).accessibilityLabel(tr("向右移"))
                             Button { quick.toggle(key) } label: { Image(systemName: "xmark.circle.fill") }
-                                .foregroundStyle(Theme.quiet).help(tr("取消收藏"))
+                                .foregroundStyle(Theme.quiet).help(tr("取消收藏")).accessibilityLabel(tr("取消收藏"))
                         }.padding(.horizontal, 8).frame(height: 30).background(Theme.well, in: Capsule())
                     }
                 }.buttonStyle(.plain).font(.system(size: 12))
@@ -104,12 +106,13 @@ struct LayoutEditor: View {
 
     private func sectionView(_ section: MenuSection) -> some View {
         let items = organizer.items.filter { $0.section == section }
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Label(section.title, systemImage: section.symbol).font(.system(size: 13, weight: .semibold))
-                Text(String(items.count)).monospacedDigit().foregroundStyle(Theme.quiet)
+                Text(section.title).font(.system(size: 13, weight: .semibold))
+                Text(String(items.count)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.quiet)
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 6)
             }.padding(.leading, 2)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 8), spacing: 4) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 3) {
                 ForEach(items) { item in
                     if choosingShortcut {
                         Button { bind(item.key) } label: { tile(item) }
@@ -124,13 +127,13 @@ struct LayoutEditor: View {
                     } else { tile(item).contextMenu { moveOptions(item) } }
                 }
             }
-            .padding(6).frame(maxWidth: .infinity, minHeight: 66)
-            .background(targetSection == section ? Theme.tint.opacity(0.08) : Theme.well,
+            .padding(.vertical, 2).frame(maxWidth: .infinity, minHeight: items.isEmpty ? 46 : 62)
+            .background(targetSection == section ? Theme.tint.opacity(0.08) : .clear,
                         in: RoundedRectangle(cornerRadius: 8))
             .overlay {
                 if items.isEmpty {
-                    Image(systemName: "plus.circle.dashed").font(.title2).foregroundStyle(Theme.quiet.opacity(0.7))
-                        .allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.ink.opacity(0.14), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        .overlay(Image(systemName: "plus").foregroundStyle(Theme.quiet)).allowsHitTesting(false)
                 }
             }
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { sections[section] = $0 }
@@ -138,35 +141,42 @@ struct LayoutEditor: View {
     }
 
     private func tile(_ item: MenuEntry) -> some View {
-        VStack(spacing: 3) {
+        let highlighted = hover == item.id && dragging == nil
+        let saved = quick.favorites.contains(item.key)
+        return VStack(spacing: 3) {
             Group {
-                if let artwork = organizer.images[item.id] {
-                    Image(nsImage: artwork.image).renderingMode(.original).resizable().scaledToFit()
-                        .background(artwork.lightGlyph ? Theme.ink : .clear, in: RoundedRectangle(cornerRadius: 6))
+                if item.systemSymbol == "clock" {
+                    Image(systemName: "clock").font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.ink)
+                } else if let stat = item.stat {
+                    Image(systemName: stat.symbol).font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.ink)
+                } else if let artwork = organizer.images[item.id] {
+                    Image(nsImage: artwork.onLightSurface).renderingMode(.original).resizable().scaledToFit()
                 } else if let systemSymbol = item.systemSymbol {
                     Image(systemName: systemSymbol).font(.system(size: 21, weight: .medium))
                         .foregroundStyle(item.detail.isEmpty ? Theme.ink : Theme.tint)
                 } else if let image = item.icon {
                     Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
                 } else { Image(systemName: "app.dashed") }
-            }.frame(maxWidth: item.canLink && !item.alwaysHidden ? 48 : 64, minHeight: 28, maxHeight: 28)
-                .offset(x: item.canLink && !item.alwaysHidden ? -4 : 0)
-            Text(item.shortName).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+            }.frame(maxWidth: 56, minHeight: 32, maxHeight: 32)
+            Text(item.shortName).font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(Theme.quiet)
         }
-        .frame(maxWidth: .infinity, minHeight: 54)
-        .background(dragging.map { at($0.location)?.id == item.id } == true ? Theme.tint.opacity(0.14) : .clear,
+        .frame(maxWidth: .infinity, minHeight: 61)
+        .background(dragging.map { at($0.location)?.id == item.id } == true ? Theme.tint.opacity(0.14) : highlighted ? Theme.well : .clear,
                     in: RoundedRectangle(cornerRadius: 7))
         .overlay(alignment: .topTrailing) {
-            if item.canLink && !item.alwaysHidden && !choosingShortcut {
-                let saved = quick.favorites.contains(item.key)
+            if item.canLink && !item.alwaysHidden && !choosingShortcut && (saved || highlighted) {
                 Button { quick.toggle(item.key) } label: {
-                    Image(systemName: saved ? "star.fill" : "star").font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(saved ? Theme.tint : Theme.quiet.opacity(0.62))
-                        .frame(width: 16, height: 18).contentShape(Rectangle())
+                    Image(systemName: saved ? "star.fill" : "star").font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(saved ? Theme.tint : Theme.quiet)
+                        .frame(width: 18, height: 18).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(saved ? tr("取消收藏") : tr("加入常用"))
-            } else if !item.canMove { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.quiet).padding(3) }
+            } else if !item.canMove && highlighted { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.quiet).padding(3) }
         }
         .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { hover = item.id } else if hover == item.id { hover = nil }
+        }
         .help([item.displayName, item.detail, item.canMove ? tr("拖动排序，或右键移动") : tr("位置固定或暂时无法区分")]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore).accessibilityLabel(item.displayName)

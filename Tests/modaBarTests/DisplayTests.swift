@@ -21,6 +21,10 @@ struct DisplayTests {
         #expect(notebook.resolve(.panel, access: .basic) == .panel)
         #expect(desktop.resolve(.panel) == .panel)
         #expect(notebook.resolve(.inline) == .inline)
+        #expect(notebook.resolve(.inline, crowded: true, topHover: true) == .inline)
+        #expect(desktop.resolve(.automatic, topHover: true) == .panel)
+        #expect(desktop.resolve(.inline, topHover: true) == .inline)
+        #expect(desktop.resolve(.automatic, access: .limited, topHover: true) == .inline)
         let flat = Display(id: "b", name: "内建", builtIn: true, frame: desktop.frame,
             visibleFrame: desktop.visibleFrame, topInset: 0, rightArea: nil, leftArea: nil)
         #expect(flat.resolve(.automatic) == .inline)

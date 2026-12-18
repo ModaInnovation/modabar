@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 final class SettingsWindow: NSWindow {
-    private static var width: CGFloat { AppLocale.shared.language == .english ? 720 : 656 }
+    private static var width: CGFloat { AppLocale.shared.language == .english ? 742 : 694 }
     private unowned let controller: BarController
 
     init(controller: BarController) {
@@ -145,8 +145,7 @@ private struct SettingsToolbar: View {
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 5) {
-                Image(nsImage: Theme.appIcon).resizable().frame(width: 32, height: 32)
-                    .shadow(color: Theme.ink.opacity(0.10), radius: 2, y: 1).accessibilityHidden(true)
+                BrandMark().frame(width: 24, height: 18).accessibilityHidden(true)
                 BrandName(size: 19)
             }
             Spacer(minLength: 4)
@@ -185,19 +184,41 @@ private struct SettingsToolbar: View {
             }
             .padding(3).background(Theme.well, in: Capsule())
             .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: bar.page)
-            Menu {
-                Button(tr("搜索菜单栏图标…"), systemImage: "magnifyingglass", action: bar.togglePanel)
-                    .disabled(bar.conflict != nil)
-                Button(tr("检测更新…"), systemImage: "arrow.triangle.2.circlepath", action: bar.checkUpdates)
-                Divider()
-                Button(tr("退出 modaBar"), systemImage: "power", action: bar.quit)
-            } label: {
-                Label(tr("更多操作"), systemImage: "ellipsis").labelStyle(.iconOnly).font(.system(size: 15, weight: .bold))
-                    .frame(width: 32, height: 32).background(Theme.well, in: Circle()).contentShape(Circle())
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(Theme.quiet)
-                .help(tr("更多操作")).accessibilityLabel(tr("更多操作"))
         }
         .padding(.leading, 90).padding(.trailing, 21).padding(.bottom, 8)
+    }
+}
+
+struct RevealPicker: View {
+    @ObservedObject var bar: BarController
+    let display: Display
+
+    var body: some View {
+        Picker(tr("展开方式"), selection: Binding(get: { bar.mode(for: display) }, set: { bar.setMode($0, for: display) })) {
+            ForEach(RevealMode.allCases, id: \.self) { Text($0.title).tag($0) }
+        }.labelsHidden().pickerStyle(.segmented)
+    }
+}
+
+struct DrawerPicker: View {
+    @ObservedObject var bar: BarController
+    let display: Display
+
+    var body: some View {
+        let layout = Binding(get: { bar.drawerLayout(for: display) }, set: { bar.setDrawerLayout($0, for: display) })
+        HStack(spacing: 12) {
+            Picker(tr("第二栏布局"), selection: layout.multiline) {
+                Text(tr("单行")).tag(false)
+                Text(tr("多行")).tag(true)
+            }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            if layout.wrappedValue.multiline {
+                Picker(tr("每行图标数"), selection: layout.count) {
+                    ForEach(DrawerLayout.range, id: \.self) { count in
+                        Text(tr("每行 %ld 个", count)).tag(count)
+                    }
+                }.labelsHidden().fixedSize()
+            }
+        }
     }
 }
 
@@ -237,17 +258,19 @@ private struct GeneralSettings: View {
             }.padding(.horizontal, 9)
         }
         VStack(spacing: 0) {
+            if let display = bar.settingsDisplay {
+                SettingRow(tr("展开方式"), "menubar.rectangle") {
+                    RevealPicker(bar: bar, display: display).fixedSize()
+                }
+                Divider().padding(.leading, 35)
+                SettingRow(tr("第二栏布局"), "rectangle.grid.3x2") {
+                    DrawerPicker(bar: bar, display: display)
+                }
+                Divider().padding(.leading, 35)
+            }
             IconStylePicker(organizer: bar.organizer)
             Divider().padding(.leading, 35)
             QuickSettings(quick: bar.quick)
-            Divider().padding(.leading, 35)
-            SettingRow(tr("语言"), "globe") {
-                Picker(tr("语言"), selection: $appLocale.preference) {
-                    Text(tr("跟随系统")).tag(AppLanguage.system)
-                    Text(verbatim: "简体中文").tag(AppLanguage.chinese)
-                    Text(verbatim: "English").tag(AppLanguage.english)
-                }.labelsHidden().fixedSize()
-            }
             Divider().padding(.leading, 35)
             SettingRow(tr("自动收起"), "timer") {
                 Picker(tr("自动收起"), selection: $bar.delay) {
@@ -276,6 +299,14 @@ private struct GeneralSettings: View {
             if !bar.loginError.isEmpty {
                 Text(tr("请将 modaBar 放入「应用程序」后重试。%@", bar.loginError))
                     .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider().padding(.leading, 35)
+            SettingRow(tr("语言"), "globe") {
+                Picker(tr("语言"), selection: $appLocale.preference) {
+                    Text(tr("跟随系统")).tag(AppLanguage.system)
+                    Text(verbatim: "简体中文").tag(AppLanguage.chinese)
+                    Text(verbatim: "English").tag(AppLanguage.english)
+                }.labelsHidden().fixedSize()
             }
         }.padding(.horizontal, 9)
     }

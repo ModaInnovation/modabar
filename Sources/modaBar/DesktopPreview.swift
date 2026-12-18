@@ -9,13 +9,21 @@ struct DesktopPreview: View {
 
     private var folded: Bool { bar.conflict == nil ? bar.folded : demoFolded }
     private var hasCutout: Bool { bar.settingsDisplay?.hasCutout == true }
+    private var panel: Bool {
+        guard let display = bar.settingsDisplay else { return false }
+        return bar.resolvedMode(for: display) == .panel
+    }
+
+    private var previewIcons: [String] {
+        ["display", "moon.fill", "keyboard", "square.stack", "paperplane", "cpu", "lock", "swift", "folder", "link"]
+    }
     private var toggleLabel: String {
         if bar.conflict != nil { return folded ? tr("预览展开") : tr("预览收起") }
         return folded ? tr("展开收纳区") : tr("收起图标")
     }
 
     private func toggle() {
-        if bar.conflict != nil { demoFolded.toggle() } else { bar.toggle() }
+        if bar.conflict != nil { demoFolded.toggle() } else { bar.toggle(on: bar.settingsDisplay) }
     }
 
     var body: some View {
@@ -23,11 +31,24 @@ struct DesktopPreview: View {
             Wallpaper()
             VStack(spacing: 0) {
                 menuBar
+                if panel && !folded, let display = bar.settingsDisplay {
+                    let columns = bar.drawerLayout(for: display).columns ?? 8
+                    let count = min(previewIcons.count, bar.drawerLayout(for: display).multiline ? columns * 2 : columns)
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(16), spacing: 5), count: min(columns, count)), spacing: 4) {
+                        ForEach(previewIcons.prefix(count), id: \.self) { icon in
+                            Image(systemName: icon).font(.system(size: 10, weight: .medium)).frame(height: 13)
+                        }
+                    }
+                    .frame(width: CGFloat(min(columns, count) * 21 - 5))
+                    .padding(.vertical, 5).padding(.horizontal, 8)
+                    .background(.white.opacity(0.94), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.top, 5).accessibilityHidden(true)
+                }
                 Spacer()
                 controls.padding(.bottom, 15)
             }
         }
-        .frame(height: 182)
+        .frame(height: 138)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(.black.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false))
@@ -50,22 +71,22 @@ struct DesktopPreview: View {
             Spacer()
             HStack(spacing: hasCutout ? 10 : 15) {
                 if !hasCutout {
-                    Image(systemName: "headphones")
-                    Image(systemName: "scissors")
+                    Image(systemName: "display")
+                    Image(systemName: "moon.fill")
                 }
-                Image(systemName: "waveform")
-                Image(systemName: "cloud")
+                Image(systemName: "keyboard")
+                Image(systemName: "square.stack")
             }
             .frame(width: hasCutout ? 62 : 137, height: 36).accessibilityHidden(true)
-            .opacity(folded ? 0 : 1).offset(x: folded && !reducedMotion ? 84 : 0).clipped()
+            .opacity(folded || panel ? 0 : 1).offset(x: folded && !reducedMotion ? 84 : 0).clipped()
             .overlay(alignment: .bottom) {
                 if bar.editingLayout { zone(tr("收纳区")).offset(y: 37) }
             }
             HStack(spacing: 7) {
-                Capsule().frame(width: 1.5, height: 15).opacity(folded ? 0 : 0.55)
+                Capsule().frame(width: 1.5, height: 15).opacity(folded || panel ? 0 : 0.55)
                 Button(action: toggle) {
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
-                        .rotationEffect(.degrees(folded ? 180 : 0))
+                        .rotationEffect(.degrees(folded ? 180 : panel ? -90 : 0))
                         .frame(width: 25, height: 23)
                         .foregroundStyle(.white).background(Theme.tint, in: Capsule())
                         .contentShape(Rectangle())
