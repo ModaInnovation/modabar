@@ -115,3 +115,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash Scripts/publish.sh
+
+  verify-downloads:
+    needs: release
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 从官网和 Sparkle 更新源下载并核对正式版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash Tests/distribution.sh "$GITHUB_REF_NAME"
