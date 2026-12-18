@@ -199,6 +199,30 @@ private struct SettingsToolbar: View {
     }
 }
 
+struct IconStylePicker: View {
+    @ObservedObject var organizer: MenuOrganizer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingRow(tr("图标样式"), "square.grid.2x2") {
+                Picker(tr("图标样式"), selection: $organizer.iconStyle) {
+                    Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
+                    Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    .help(tr("用于第二菜单栏和整理图标"))
+            }
+            if organizer.iconStyle == .menuBar && !organizer.canCapture {
+                HStack {
+                    Text(tr("读取原图需要屏幕录制权限，当前使用 App 图标。"))
+                        .foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(tr("授权…"), action: organizer.requestArtwork).buttonStyle(.link)
+                }.font(.system(size: 12)).padding(.leading, 35).padding(.bottom, 12)
+            }
+        }.onAppear { organizer.refreshCaptureAccess() }
+    }
+}
+
 private struct GeneralSettings: View {
     @ObservedObject var bar: BarController
     @Bindable private var appLocale = AppLocale.shared
@@ -211,6 +235,8 @@ private struct GeneralSettings: View {
             }.padding(.horizontal, 9)
         }
         VStack(spacing: 0) {
+            IconStylePicker(organizer: bar.organizer)
+            Divider().padding(.leading, 35)
             SettingRow(tr("语言"), "globe") {
                 Picker(tr("语言"), selection: $appLocale.preference) {
                     Text(tr("跟随系统")).tag(AppLanguage.system)

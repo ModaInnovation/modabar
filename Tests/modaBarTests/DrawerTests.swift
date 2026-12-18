@@ -3,6 +3,32 @@ import Testing
 @testable import modaBar
 
 struct DrawerTests {
+    @Test func onlyCaptureWhenOriginalsAreSelectedAndAuthorized() {
+        #expect(MenuIconStyle.menuBar.usesOriginals(canCapture: true))
+        #expect(!MenuIconStyle.menuBar.usesOriginals(canCapture: false))
+        #expect(!MenuIconStyle.application.usesOriginals(canCapture: true))
+        #expect(!MenuIconStyle.application.usesOriginals(canCapture: false))
+    }
+
+    @Test func artworkUsesVisiblePixelsAndRejectsEmptyCrops() throws {
+        let size = CGSize(width: 36, height: 30)
+        let context = try #require(CGContext(data: nil, width: 36, height: 30, bitsPerComponent: 8,
+                                            bytesPerRow: 144, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        func artwork() throws -> MenuArtwork? {
+            let pixels = try #require(context.makeImage())
+            return MenuArtwork(pixels: pixels, size: size)
+        }
+        #expect(try artwork() == nil)
+        let stroke = CGRect(x: 12, y: 6, width: 4, height: 18)
+        context.setFillColor(CGColor.white)
+        context.fill(stroke)
+        #expect(try artwork()?.lightGlyph == true)
+        context.setFillColor(CGColor.black)
+        context.fill(stroke)
+        #expect(try artwork()?.lightGlyph == false)
+    }
+
     @Test func clickCarriesOnlySupportedModifiers() {
         let left = MenuClickIntent(right: false, modifiers: [.option, .shift, .command])
         #expect(!left.right)

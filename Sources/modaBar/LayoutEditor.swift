@@ -23,11 +23,6 @@ struct LayoutEditor: View {
                 Text(tr("整理图标")).font(.system(size: 17, weight: .semibold))
                 if organizer.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                if !organizer.canCapture {
-                    Button(tr("显示原始图标…"), systemImage: "camera.viewfinder", action: organizer.requestArtwork)
-                        .buttonStyle(.plain).foregroundStyle(Theme.tint)
-                        .help(tr("允许屏幕录制后，整理图标和第二菜单栏可显示菜单栏原图"))
-                }
                 IconAction(title: tr("撤销上次排列"), symbol: "arrow.uturn.backward") {
                     if let previous = organizer.previous { organizer.recover(previous) }
                 }.disabled(organizer.previous == nil || organizer.items.isEmpty)
@@ -37,6 +32,7 @@ struct LayoutEditor: View {
                 IconAction(title: tr("刷新图标"), symbol: "arrow.clockwise") { organizer.refresh() }
                 Button(tr("完成"), systemImage: "checkmark", action: done).buttonStyle(ActionStyle(prominent: true))
             }.disabled(organizer.busy)
+            IconStylePicker(organizer: organizer).disabled(organizer.busy)
             if !organizer.message.isEmpty {
                 Label(tr(organizer.message), systemImage: "exclamationmark.circle")
                     .font(.callout).foregroundStyle(Theme.warning).frame(maxWidth: .infinity, alignment: .leading)
@@ -102,13 +98,14 @@ struct LayoutEditor: View {
     private func tile(_ item: MenuEntry) -> some View {
         VStack(spacing: 3) {
             Group {
-                if let image = organizer.images[item.id] {
-                    Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 5))
+                if let artwork = organizer.images[item.id] {
+                    Image(nsImage: artwork.image).renderingMode(.original).resizable().scaledToFit()
+                        .background(artwork.lightGlyph ? Theme.ink : .clear, in: RoundedRectangle(cornerRadius: 6))
                 } else if let systemSymbol = item.systemSymbol {
                     Image(systemName: systemSymbol).font(.system(size: 21, weight: .medium))
                         .foregroundStyle(item.detail.isEmpty ? Theme.ink : Theme.tint)
                 } else if let image = item.icon {
-                    Image(nsImage: image).resizable().scaledToFit()
+                    Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
                 } else { Image(systemName: "app.dashed") }
             }.frame(maxWidth: 64, minHeight: 28, maxHeight: 28)
             Text(item.shortName).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)

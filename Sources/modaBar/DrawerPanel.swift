@@ -27,14 +27,16 @@ final class DrawerPanel: NSPanel {
     }
 
     func present(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
-                 images: [UUID: NSImage] = [:], message: String = tr("收纳区为空"),
+                 images: [UUID: MenuArtwork] = [:], message: String = tr("收纳区为空"),
                  besideNotch: Bool = false, hovering: Bool = false, pinned: Bool = false) {
         let animate = hovering && !isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let lightIcons = images.values.filter(\.lightGlyph).count
+        appearance = NSAppearance(named: lightIcons > images.count / 2 ? .darkAqua : .aqua)
         selected = nil
         let row = NSView()
         var x: CGFloat = 0
         buttons = entries.map { entry in
-            let button = DrawerButton(entry: entry, artwork: images[entry.id]) { [weak self] intent in
+            let button = DrawerButton(entry: entry, artwork: images[entry.id]?.image) { [weak self] intent in
                 self?.activate?(entry, intent)
             }
             button.setFrameOrigin(CGPoint(x: x, y: 0))
@@ -191,6 +193,7 @@ private final class DrawerButton: NSButton {
             symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         } else {
             image = entry.icon?.copy() as? NSImage
+            image?.isTemplate = false
             image?.size = CGSize(width: 23, height: 23)
         }
         target = self
@@ -224,7 +227,7 @@ private final class DrawerButton: NSButton {
 
     private func drawHighlight() {
         layer?.backgroundColor = (keyboardFocus ? NSColor.controlAccentColor.withAlphaComponent(0.17) :
-            NSColor.black.withAlphaComponent(hovered ? 0.075 : 0)).cgColor
+            NSColor.labelColor.withAlphaComponent(hovered ? 0.075 : 0)).cgColor
     }
 
     override func mouseEntered(with event: NSEvent) { hovered = true }

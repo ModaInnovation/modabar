@@ -59,7 +59,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var checkingSpace: Task<Void, Never>?
     private var inlineDisplay: Display?
     @Published private var crowded: Set<String> = []
-    private var drawerCache: (display: Display, time: TimeInterval, entries: [MenuEntry], images: [UUID: NSImage])?
+    private var drawerCache: (display: Display, time: TimeInterval, entries: [MenuEntry], images: [UUID: MenuArtwork], originals: Bool)?
     private var usingDrawer = false
     private var settings: SettingsWindow?
     private var hoverTimer: Timer?
@@ -107,14 +107,21 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         drawer.search = { [weak self] in self?.togglePanel() }
         drawer.activate = { [weak self] entry, intent in self?.openFromDrawer(entry, intent: intent) }
+        organizer.didChangeArtwork = { [weak self] in
+            guard let self else { return }
+            self.drawerCache = nil
+            if self.drawer.isVisible, let display = self.panelDisplay {
+                self.showDrawer(on: display, hoverTarget: self.activeHover)
+            }
+        }
         organizer.didRestore = { [weak self] entries in
             guard let self, !entries.contains(where: \.isOverflow) else { return }
             self.remembered = entries
-            guard !self.editingLayout, !CGPreflightScreenCaptureAccess(),
+            guard !self.editingLayout, !self.organizer.usesOriginals,
                   let frame = self.strip.anchorFrame,
                   let display = self.displays.first(where: { $0.menuRegion.intersects(frame) }) else { return }
             let items = entries.filter { $0.section == .drawer }
-            if !items.isEmpty { self.drawerCache = (display, self.now, items, [:]) }
+            if !items.isEmpty { self.drawerCache = (display, self.now, items, [:], false) }
         }
         let workspace = NSWorkspace.shared.notificationCenter
         knownProcesses = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
@@ -367,9 +374,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         login = SMAppService.mainApp.status
         checkConflict()
         refreshAccess()
-        if editingLayout && access == .full && organizer.canCapture != CGPreflightScreenCaptureAccess() {
-            organizer.refresh()
-        }
+        organizer.refreshCaptureAccess()
     }
 
     func refreshAccess() {
@@ -537,6 +542,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         access = MenuAccess.current()
         guard access == .full else { showPanel(on: display, guideOnly: true); return }
         collapse()
+        organizer.refreshCaptureAccess()
+        let originals = organizer.usesOriginals
         activeHover = hoverTarget
         panelDisplay = display
         usingDrawer = true
@@ -545,7 +552,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let x = hoverTarget?.region.midX ?? anchorX(on: display)
         monitorPanel()
         if let cache = drawerCache, cache.display == display, now - cache.time < 30,
-           cache.images.isEmpty == !CGPreflightScreenCaptureAccess() {
+           cache.originals == originals {
             presentDrawer(cache.entries, images: cache.images, on: display, anchorX: x)
             return
         }
@@ -555,12 +562,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let result = await self.drawerItems(on: display)
             guard !Task.isCancelled else { return }
             let entries = result?.entries.filter(\.showsInDrawer) ?? []
-            let images = await MenuArtwork.capture(entries, in: result?.region ?? .zero)
+            let images = originals ? await MenuArtwork.capture(entries, in: result?.region ?? .zero) : [:]
             guard !Task.isCancelled else { return }
             self.strip.setFolded(true)
             guard MenuAccess.current() == .full else { self.refreshAccess(); return }
-            if let result, !entries.isEmpty {
-                self.drawerCache = (display, self.now, result.entries, images)
+            if !entries.isEmpty, !originals || !images.isEmpty {
+                self.drawerCache = (display, self.now, entries, images, originals)
             }
             self.presentDrawer(entries, images: images, on: display, anchorX: x,
                                message: result == nil ? tr("暂时无法读取图标") : tr("收纳区为空"))
@@ -590,13 +597,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func drawPanel(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
-                           images: [UUID: NSImage] = [:], message: String) {
+                           images: [UUID: MenuArtwork] = [:], message: String) {
         let beside = hoverSettings(for: display).yieldsCenter(otherApp: notchApp != nil)
         drawer.present(on: display, anchorX: anchorX, entries: entries, images: images, message: message,
                        besideNotch: beside, hovering: activeHover != nil, pinned: pinned)
     }
 
-    private func presentDrawer(_ entries: [MenuEntry], images: [UUID: NSImage], on display: Display,
+    private func presentDrawer(_ entries: [MenuEntry], images: [UUID: MenuArtwork], on display: Display,
                                anchorX: CGFloat?, message: String = tr("收纳区为空")) {
         drawPanel(on: display, anchorX: anchorX, entries: entries, images: images, message: message)
         scheduleFold()

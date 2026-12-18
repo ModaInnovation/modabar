@@ -4,10 +4,19 @@ import AppKit
 final class MenuOrganizer: ObservableObject {
     let strip = StatusStrip()
     @Published private(set) var items: [MenuEntry] = []
-    @Published private(set) var images: [UUID: NSImage] = [:]
+    @Published private(set) var images: [UUID: MenuArtwork] = [:]
     @Published private(set) var busy = false
     @Published private(set) var message = ""
     @Published private(set) var canCapture = CGPreflightScreenCaptureAccess()
+    @Published var iconStyle: MenuIconStyle {
+        didSet {
+            guard iconStyle != oldValue else { return }
+            UserDefaults.standard.set(iconStyle.rawValue, forKey: "menuIconStyle")
+            artworkChanged()
+        }
+    }
+    var usesOriginals: Bool { iconStyle.usesOriginals(canCapture: canCapture) }
+    var didChangeArtwork: (() -> Void)?
     @Published private(set) var layout: IconLayout
     private static let storageKey = "iconLayout.v1"
     private static let previousKey = "previousLayout.v1"
@@ -20,6 +29,9 @@ final class MenuOrganizer: ObservableObject {
     var didRestore: (([MenuEntry]) -> Void)?
 
     init() {
+        let preference = UserDefaults.standard.string(forKey: "menuIconStyle")
+        iconStyle = preference.flatMap(MenuIconStyle.init(rawValue:))
+            ?? (CGPreflightScreenCaptureAccess() ? .menuBar : .application)
         func load(_ key: String) -> IconLayout? {
             guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
             return try? JSONDecoder().decode(IconLayout.self, from: data)
@@ -126,11 +138,24 @@ final class MenuOrganizer: ObservableObject {
         items = layout.resolved(entries)
         images = [:]
         canCapture = CGPreflightScreenCaptureAccess()
-        if canCapture, let geometry = geometry() {
+        if usesOriginals, let geometry = geometry() {
             let icons = await MenuArtwork.capture(entries, in: geometry.region)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, usesOriginals else { return }
             images = icons
         }
+    }
+
+    private func artworkChanged() {
+        images = [:]
+        didChangeArtwork?()
+        if usesOriginals, !items.isEmpty, !busy { refresh() }
+    }
+
+    func refreshCaptureAccess() {
+        let granted = CGPreflightScreenCaptureAccess()
+        guard granted != canCapture else { return }
+        canCapture = granted
+        artworkChanged()
     }
 
     func requestArtwork() {
@@ -141,7 +166,7 @@ final class MenuOrganizer: ObservableObject {
                 NSWorkspace.shared.open(url)
             }
         }
-        refresh()
+        refreshCaptureAccess()
     }
 
     func move(_ move: LayoutMove) {

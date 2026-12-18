@@ -62,8 +62,12 @@
 "搜索菜单栏图标" = "Search Menu Bar Icons";
 "整理图标" = "Organize Icons";
 "在常驻区、收纳区和始终隐藏区之间拖动图标" = "Drag icons between Always Visible, Hidden, and Always Hidden.";
-"显示原始图标…" = "Show Original Icons…";
-"允许屏幕录制后，整理图标和第二菜单栏可显示菜单栏原图" = "Allow Screen Recording to show original icons here and in the Second Menu Bar.";
+"图标样式" = "Icon style";
+"菜单栏原图" = "Menu bar icons";
+"全彩 App 图标" = "Full-color app icons";
+"用于第二菜单栏和整理图标" = "Applies to the Second Menu Bar and Organize Icons.";
+"读取原图需要屏幕录制权限，当前使用 App 图标。" = "Menu bar icons require Screen Recording access. App icons are shown for now.";
+"授权…" = "Grant Access…";
 "撤销上次排列" = "Undo Last Arrangement";
 "恢复初始布局" = "Restore Original Layout";
 "刷新图标" = "Refresh Icons";
