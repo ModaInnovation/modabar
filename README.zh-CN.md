@@ -16,9 +16,9 @@
   <a href="README.md" lang="en">English</a>
 </p>
 
-[![点击观看《入境》，看看 modaBar 如何整理 Mac 菜单栏。](https://modainnovation.com/modabar/film-zh-v2/poster.jpg)](https://modainnovation.com/modabar/zh#film)
+[![点击观看 modaBar 如何收起、展开和整理菜单栏图标。](https://modainnovation.com/modabar/film-zh-v3/poster.jpg)](https://modainnovation.com/modabar/zh#film)
 
-打开「设置 → 菜单栏 → 整理图标」，把「专注模式」拖到常驻区，把 modaShot 放进收纳区，将「声音」设为始终隐藏。需要截图时，按 **⌃⌥B** 展开收纳区。要换到耳机时，按 **⌃⌥F** 搜索「声音」，回车打开系统菜单。
+点箭头收起图标，再点同一个箭头展开。打开「设置 → 菜单栏 → 整理图标」，把「专注模式」拖到常驻区，把「显示器」拖到始终隐藏。再次收起时，「专注模式」仍然可见。按 **⌃⌥F** 搜索「显示器」，就能找到藏起来的图标。
 
 [安装与更新](#安装与更新) · [快捷键](#快捷键) · [显示器与第二菜单栏](#显示器与第二菜单栏) · [菜单栏访问权限](#菜单栏访问权限) · [本机构建](#本机构建)
 
