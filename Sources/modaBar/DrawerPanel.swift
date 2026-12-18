@@ -30,17 +30,17 @@ final class DrawerPanel: NSPanel {
     func present(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
                  images: [UUID: MenuArtwork] = [:], message: String = tr("收纳区为空"),
                  besideNotch: Bool = false, hovering: Bool = false, pinned: Bool = false,
-                 favorites: Int = 0, recent: Int = 0, passive: Bool = false, columns: Int? = nil) {
+                 favorites: Int = 0, recent: Int = 0, passive: Bool = false, layout: DrawerLayout) {
         let animate = hovering && !isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let artwork = entries.compactMap { images[$0.id] }
         let lightIcons = artwork.filter(\.lightGlyph).count
-        appearance = NSAppearance(named: columns == nil && lightIcons > artwork.count / 2 ? .darkAqua : .aqua)
+        appearance = NSAppearance(named: !layout.multiline && lightIcons > artwork.count / 2 ? .darkAqua : .aqua)
         selected = nil
         pin = nil
         grid = nil
-        if let columns, !entries.isEmpty {
+        if let columns = layout.columns, !entries.isEmpty {
             let bounds = display.panelFrame(size: display.frame.size, anchorX: anchorX, besideNotch: besideNotch)
-            grid = DrawerGrid(count: entries.count, columns: columns, favorites: favorites, bounds: bounds.size)
+            grid = DrawerGrid(count: entries.count, columns: columns, favorites: favorites, bounds: bounds.size, compact: layout.compact)
         }
         let row = NSView()
         let fixed = NSView()
@@ -121,10 +121,11 @@ final class DrawerPanel: NSPanel {
         find.contentTintColor = .secondaryLabelColor
         find.frame = CGRect(x: placement.width - 41, y: 5, width: 34, height: 36)
         if grid != nil {
-            find.title = tr("搜索图标")
+            let iconOnly = grid?.compact == true
+            find.title = iconOnly ? "" : tr("搜索图标")
             find.font = .systemFont(ofSize: 12, weight: .medium)
-            find.imagePosition = .imageLeading
-            find.frame = CGRect(x: 10, y: 3, width: min(112, placement.width - 58), height: 34)
+            find.imagePosition = iconOnly ? .imageOnly : .imageLeading
+            find.frame = CGRect(x: 10, y: 3, width: iconOnly ? 32 : min(112, placement.width - 58), height: 34)
             find.alignment = .left
         }
         find.toolTip = tr("搜索菜单栏图标")
@@ -163,10 +164,10 @@ final class DrawerPanel: NSPanel {
         let width = layout.size.width - DrawerGrid.padding * 2
         let fixed = GridDocument()
         let content = GridDocument()
-        let pinnedHeight = CGFloat(layout.pinnedRows) * DrawerGrid.rowHeight
+        let pinnedHeight = CGFloat(layout.pinnedRows) * layout.rowHeight
         let top = background.bounds.height - DrawerGrid.padding
         fixed.frame = CGRect(x: DrawerGrid.padding, y: top - pinnedHeight, width: width, height: pinnedHeight)
-        content.frame = CGRect(x: 0, y: 0, width: width, height: CGFloat(layout.rows) * DrawerGrid.rowHeight - pinnedHeight)
+        content.frame = CGRect(x: 0, y: 0, width: width, height: CGFloat(layout.rows) * layout.rowHeight - pinnedHeight)
         for (index, button) in buttons.enumerated() {
             let document = index < layout.pinnedRows * layout.columns ? fixed : content
             document.addSubview(button)
@@ -265,10 +266,12 @@ private final class DrawerButton: NSButton {
     private var hovered = false { didSet { drawHighlight() } }
 
     private let gridMode: Bool
+    private let compact: Bool
 
     init(entry: MenuEntry, artwork: MenuArtwork?, grid: DrawerGrid?, favorite: Bool,
          click: @escaping (MenuClickIntent) -> Void) {
         gridMode = grid != nil
+        compact = grid?.compact == true
         self.entry = entry
         self.click = click
         let iconWidth = min(108, max(36, (artwork?.image.size.width ?? 0) + 4))
@@ -287,7 +290,7 @@ private final class DrawerButton: NSButton {
             image = gridMode ? artwork.onLightSurface : artwork.image
         } else if let symbol = entry.systemSymbol {
             image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+            symbolConfiguration = NSImage.SymbolConfiguration(pointSize: compact ? 17 : 14, weight: .medium)
         } else {
             image = entry.icon?.copy() as? NSImage
             image?.isTemplate = false
@@ -296,7 +299,7 @@ private final class DrawerButton: NSButton {
         target = self
         action = #selector(press)
         update(LiveReading(entry: entry, title: entry.metric ?? entry.detail))
-        if gridMode {
+        if gridMode && !compact {
             let caption = DrawerCaption(labelWithString: entry.shortName)
             caption.alignment = .center
             caption.font = .systemFont(ofSize: 11, weight: .medium)
@@ -305,14 +308,14 @@ private final class DrawerButton: NSButton {
             caption.frame = CGRect(x: 3, y: 39, width: size.width - 6, height: 16)
             caption.setAccessibilityElement(false)
             addSubview(caption)
-            if favorite {
-                let star = DrawerCaption(labelWithString: "★")
-                star.font = .systemFont(ofSize: 10)
-                star.textColor = .systemIndigo
-                star.frame = CGRect(x: size.width - 15, y: 2, width: 13, height: 14)
-                star.setAccessibilityElement(false)
-                addSubview(star)
-            }
+        }
+        if gridMode && favorite {
+            let star = DrawerCaption(labelWithString: "★")
+            star.font = .systemFont(ofSize: compact ? 8 : 10)
+            star.textColor = .systemIndigo
+            star.frame = CGRect(x: size.width - (compact ? 11 : 15), y: 2, width: 11, height: 14)
+            star.setAccessibilityElement(false)
+            addSubview(star)
         }
         setAccessibilityLabel(entry.displayName)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
@@ -325,14 +328,15 @@ private final class DrawerButton: NSButton {
         guard gridMode else { super.draw(dirtyRect); return }
         guard let cell else { return }
         let width = min(bounds.width - 4, max(32, ceil(cell.cellSize.width) + 2))
-        cell.draw(withFrame: CGRect(x: round((bounds.width - width) / 2), y: 3, width: width, height: 36), in: self)
+        let top = compact ? (bounds.height - 36) / 2 : 3
+        cell.draw(withFrame: CGRect(x: round((bounds.width - width) / 2), y: top, width: width, height: 36), in: self)
     }
 
     func update(_ next: LiveReading) {
         guard next != reading else { return }
         reading = next
         let stacked = next.value.contains("\n")
-        if !next.value.isEmpty {
+        if !compact && !next.value.isEmpty {
             imagePosition = stacked || (gridMode && next.value.count > 6) ? .noImage : .imageLeading
             font = .monospacedDigitSystemFont(ofSize: stacked || (gridMode && next.value.count > 8) ? 10 : 11.5, weight: .semibold)
             title = next.value

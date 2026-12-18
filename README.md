@@ -74,7 +74,7 @@ External displays offer **Invisible**, **Handle**, and **Virtual notch** styles.
 
 Choose **Auto**, **In Menu Bar**, or **Second Menu Bar** in **Settings → Menu Bar** for the current display or in **Displays** for each screen. With full access, Auto opens the second bar below the camera on a notched MacBook. On external displays, icons expand inline until the active app’s menus take up too much room or the system shows the overflow control. A manual selection takes precedence. Shortcuts follow the pointer.
 
-Under **Second bar layout**, choose **Single row** for horizontal scrolling or **Grid** for 2–16 icons per row. The grid defaults to 5 columns, fits narrower screens, and scrolls vertically as needed. Navigate with the arrow keys and open with Return. Each display remembers its layout and column count.
+Under **Second bar layout**, choose **Single row** for horizontal scrolling or **Grid** for 2–16 icons per row. The grid defaults to 5 columns and **Full (with names)**. Choose **Compact (icons only)** to see names and live readings on hover. The grid fits narrower screens and scrolls vertically as needed. Navigate with the arrow keys and open with Return. Each display remembers its layout, column count, and display mode.
 
 Right-click the arrow and choose **Second Menu Bar** to open it temporarily. Scroll horizontally using a mouse or trackpad, or click the magnifying glass to search all sections.
 

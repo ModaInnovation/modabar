@@ -31,6 +31,32 @@ struct DrawerTests {
         }
     }
 
+    @Test func compactGridPreservesColumnsAndNavigation() {
+        let bounds = CGSize(width: 1440, height: 900)
+        for columns in [5, 10] {
+            let saved = DrawerLayout(stored: columns)
+            #expect(!saved.compact)
+            let full = DrawerGrid(count: 31, columns: columns, favorites: 2, bounds: bounds)
+            let compact = DrawerGrid(count: 31, columns: columns, favorites: 2, bounds: bounds, compact: true)
+            #expect(compact.columns == full.columns && compact.rows == full.rows)
+            #expect(compact.size.width < full.size.width && compact.size.height < full.size.height)
+            #expect(compact.cell(columns).minY == compact.cell(0).maxY)
+            #expect(compact.neighbor(0, key: 125) == columns)
+            #expect(compact.cell(30).minX == 0)
+        }
+    }
+
+    @Test func croppedNeighborIsRejectedBeforeCaching() throws {
+        let size = CGSize(width: 36, height: 30)
+        let ctx = try #require(CGContext(data: nil, width: 36, height: 30, bitsPerComponent: 8,
+                                        bytesPerRow: 144, space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor.white)
+        ctx.fill(CGRect(x: 0, y: 5, width: 9, height: 20))
+        let clipped = try #require(ctx.makeImage())
+        #expect(MenuArtwork(pixels: clipped, size: size) == nil)
+    }
+
     @Test func gridFitsSmallDisplaysWithIndependentlyPinnedRows() {
         let bounds = CGSize(width: 404, height: 303)
         let grid = DrawerGrid(count: 53, columns: 10, favorites: 7, bounds: bounds)

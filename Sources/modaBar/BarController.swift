@@ -46,6 +46,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
     @Published private var modes = UserDefaults.standard.dictionary(forKey: "modes") as? [String: String] ?? [:]
     @Published private var drawerLayouts = UserDefaults.standard.dictionary(forKey: "drawerLayouts") as? [String: Int] ?? [:]
+    @Published private var compactGrids = UserDefaults.standard.dictionary(forKey: "compactGrids") as? [String: Bool] ?? [:]
     let shortcuts = Shortcuts()
     let quick = QuickAccess()
     private var shortcutWait: Task<Void, Never>?
@@ -153,7 +154,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.monitorPanel()
                 self.drawer.present(on: display, anchorX: self.anchorX(on: display), entries: items, images: images,
                                     besideNotch: self.hoverSettings(for: display).yieldsCenter(otherApp: self.notchApp != nil),
-                                    passive: true, columns: self.drawerLayout(for: display).columns)
+                                    passive: true, layout: self.drawerLayout(for: display))
                 self.refreshReadings(items)
                 try? await Task.sleep(for: .seconds(15))
                 while !Task.isCancelled && self.drawer.frame.containsPointer(NSEvent.mouseLocation) {
@@ -514,12 +515,14 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     func drawerLayout(for display: Display) -> DrawerLayout {
-        DrawerLayout(stored: drawerLayouts[display.id])
+        DrawerLayout(stored: drawerLayouts[display.id], compact: compactGrids[display.id] ?? false)
     }
 
     func setDrawerLayout(_ layout: DrawerLayout, for display: Display) {
         drawerLayouts[display.id] = layout.stored
         UserDefaults.standard.set(drawerLayouts, forKey: "drawerLayouts")
+        compactGrids[display.id] = layout.compact
+        UserDefaults.standard.set(compactGrids, forKey: "compactGrids")
         if drawer.isVisible, panelDisplay?.id == display.id { collapse() }
     }
 
@@ -749,7 +752,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let beside = hoverSettings(for: display).yieldsCenter(otherApp: notchApp != nil)
         drawer.present(on: display, anchorX: anchorX, entries: entries, images: images, message: message,
                        besideNotch: beside, hovering: activeHover != nil, pinned: pinned, favorites: favorites, recent: recent,
-                       columns: drawerLayout(for: display).columns)
+                       layout: drawerLayout(for: display))
     }
 
     private func presentDrawer(_ entries: [MenuEntry], images: [UUID: MenuArtwork], on display: Display,

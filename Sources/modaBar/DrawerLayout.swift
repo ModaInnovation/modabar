@@ -4,12 +4,14 @@ struct DrawerLayout: Equatable {
     static let range = 2...16
     var multiline: Bool
     var count: Int
+    var compact: Bool
     var columns: Int? { multiline ? count : nil }
 
     // 以负值记住单行模式下上次选择的列数。
     var stored: Int { multiline ? count : -count }
 
-    init(stored: Int?) {
+    init(stored: Int?, compact: Bool = false) {
+        self.compact = compact
         let value = stored ?? -5
         multiline = value > 0
         let width = Int(clamping: value.magnitude)
@@ -18,7 +20,8 @@ struct DrawerLayout: Equatable {
 }
 
 struct DrawerGrid {
-    static let rowHeight: CGFloat = 60
+    let compact: Bool
+    let rowHeight: CGFloat
     static let footer: CGFloat = 40
     static let padding: CGFloat = 8
     let columns: Int
@@ -28,26 +31,29 @@ struct DrawerGrid {
     let visibleRows: Int
     let pinnedRows: Int
 
-    init(count: Int, columns: Int, favorites: Int, bounds: CGSize) {
+    init(count: Int, columns: Int, favorites: Int, bounds: CGSize, compact: Bool = false) {
         self.count = count
+        self.compact = compact
+        rowHeight = compact ? 44 : 60
         let available = max(1, bounds.width - 2 * Self.padding)
-        self.columns = max(1, min(columns, Int(available / 72)))
-        cellWidth = min(86, floor(available / CGFloat(self.columns)))
+        let minimumWidth: CGFloat = compact ? 42 : 72
+        self.columns = max(1, min(columns, Int(available / minimumWidth)))
+        cellWidth = min(compact ? 48 : 86, floor(available / CGFloat(self.columns)))
         rows = (count + self.columns - 1) / self.columns
-        visibleRows = min(rows, max(1, Int((bounds.height - Self.footer - Self.padding) / Self.rowHeight)))
+        visibleRows = min(rows, max(1, Int((bounds.height - Self.footer - Self.padding) / rowHeight)))
         pinnedRows = rows > visibleRows ? min((favorites + self.columns - 1) / self.columns, visibleRows - 1) : 0
     }
 
     var size: CGSize {
         CGSize(width: cellWidth * CGFloat(columns) + 2 * Self.padding,
-               height: CGFloat(visibleRows) * Self.rowHeight + Self.footer + Self.padding)
+               height: CGFloat(visibleRows) * rowHeight + Self.footer + Self.padding)
     }
 
     func cell(_ index: Int) -> CGRect {
         let row = index / columns
         let offset = row < pinnedRows ? 0 : pinnedRows
-        return CGRect(x: CGFloat(index % columns) * cellWidth, y: CGFloat(row - offset) * Self.rowHeight,
-                      width: cellWidth, height: Self.rowHeight)
+        return CGRect(x: CGFloat(index % columns) * cellWidth, y: CGFloat(row - offset) * rowHeight,
+                      width: cellWidth, height: rowHeight)
     }
 
     func neighbor(_ index: Int?, key: UInt16) -> Int? {

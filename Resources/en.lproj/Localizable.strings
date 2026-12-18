@@ -38,6 +38,9 @@
 "多行" = "Grid";
 "每行图标数" = "Icons per row";
 "每行 %ld 个" = "%ld per row";
+"显示模式" = "Display mode";
+"简洁（仅图标）" = "Compact (icons only)";
+"完整（含名称）" = "Full (with names)";
 "搜索图标" = "Search icons";
 "在设置中拖拽图标" = "Drag icons in Settings";
 "授权指引…" = "Set Up Access…";

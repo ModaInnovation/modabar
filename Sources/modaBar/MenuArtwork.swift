@@ -53,6 +53,11 @@ struct MenuArtwork {
             brightness += Int(bytes[index]) + 2 * Int(bytes[index + 1]) + Int(bytes[index + 2])
         }
         guard alpha > 0 else { return nil }
+        // 菜单栏图标两端有留白。动画中若笔画压到裁片边缘，坐标与画面可能还没同步。
+        for x in [0, side - 1] {
+            let occupied = (0..<side).filter { bytes[($0 * side + x) * 4 + 3] > 128 }
+            if occupied.count >= 2 { return nil }
+        }
         lightGlyph = brightness > 2 * alpha
         image = NSImage(cgImage: pixels, size: size)
         onLightSurface = lightGlyph ? Self.darken(pixels, original: image) : image
@@ -69,7 +74,7 @@ struct MenuArtwork {
         }.value
     }
 
-    @MainActor static func capture(_ entries: [MenuEntry], in region: CGRect) async -> [UUID: MenuArtwork] {
+    @MainActor static func capture(_ entries: [MenuEntry], in region: CGRect, retry: Bool = true) async -> [UUID: MenuArtwork] {
         let visible = entries.filter { !$0.obscured && !$0.isOverflow && $0.stat == nil && $0.metric == nil }
         guard CGPreflightScreenCaptureAccess(), !Task.isCancelled,
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
@@ -108,6 +113,12 @@ struct MenuArtwork {
             if let pixels = image.cropping(to: crop) {
                 result[item.id] = MenuArtwork(pixels: pixels, size: rect.size)
             }
+        }
+        if retry, result.count < before.count, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return [:] }
+            let next = await capture(visible, in: region, retry: false)
+            if next.count >= result.count { return next }
         }
         return result
     }

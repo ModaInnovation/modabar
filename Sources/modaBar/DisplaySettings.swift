@@ -34,6 +34,13 @@ struct DisplaySettings: View {
                             Spacer()
                             DrawerPicker(bar: bar, display: display)
                         }
+                        if bar.drawerLayout(for: display).multiline {
+                            HStack {
+                                Text(tr("显示模式"))
+                                Spacer()
+                                GridModePicker(bar: bar, display: display)
+                            }
+                        }
                         if bar.hover {
                             HStack(spacing: 10) {
                                 Text(tr("悬停入口"))

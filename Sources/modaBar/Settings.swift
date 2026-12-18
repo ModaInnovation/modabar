@@ -223,6 +223,19 @@ struct DrawerPicker: View {
     }
 }
 
+struct GridModePicker: View {
+    @ObservedObject var bar: BarController
+    let display: Display
+
+    var body: some View {
+        let layout = Binding(get: { bar.drawerLayout(for: display) }, set: { bar.setDrawerLayout($0, for: display) })
+        Picker(tr("显示模式"), selection: layout.compact) {
+            Text(tr("简洁（仅图标）")).tag(true)
+            Text(tr("完整（含名称）")).tag(false)
+        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+    }
+}
+
 struct IconStylePicker: View {
     @ObservedObject var organizer: MenuOrganizer
 
@@ -268,6 +281,12 @@ private struct GeneralSettings: View {
                     DrawerPicker(bar: bar, display: display)
                 }
                 Divider().padding(.leading, 35)
+                if bar.drawerLayout(for: display).multiline {
+                    SettingRow(tr("显示模式"), "text.below.photo") {
+                        GridModePicker(bar: bar, display: display)
+                    }
+                    Divider().padding(.leading, 35)
+                }
             }
             IconStylePicker(organizer: bar.organizer)
             Divider().padding(.leading, 35)
