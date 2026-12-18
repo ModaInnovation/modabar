@@ -227,9 +227,10 @@ private struct GeneralSettings: View {
                 }.labelsHidden().fixedSize().controlSize(.regular)
             }
             Divider().padding(.leading, 35)
-            SettingRow(tr("悬停展开"), "cursorarrow.rays", value: bar.hover ? tr("0.5 秒") : nil) {
+            SettingRow(tr("悬停展开"), "cursorarrow.rays", value: bar.hover ? tr("%ld 毫秒", bar.hoverDelay) : nil) {
+                Button(tr("显示器设置")) { bar.page = .displays }.buttonStyle(.link)
                 Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
-                    .help(tr("鼠标停在菜单栏箭头或刘海下沿 0.5 秒后展开"))
+                    .help(tr("在显示器设置中选择箭头或屏幕顶部作为入口"))
             }
             Divider().padding(.leading, 35)
             SettingRow(tr("启动时收起图标"), "arrow.right.to.line.compact") {

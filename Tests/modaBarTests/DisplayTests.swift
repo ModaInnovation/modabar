@@ -101,11 +101,98 @@ struct DisplayTests {
     @Test func hoverTracksRightEdgeOrCamera() {
         let screens = [desktop, notebook]
         let anchor = CGRect(x: 2244, y: 1410, width: 32, height: 30)
-        #expect(desktop.isHoverTarget(CGPoint(x: 2260, y: 1425), anchor: anchor, displays: screens))
-        #expect(notebook.isHoverTarget(CGPoint(x: -300, y: 1600), anchor: anchor, displays: screens))
-        #expect(notebook.isHoverTarget(CGPoint(x: -756, y: 1583), anchor: nil, displays: screens))
-        #expect(!desktop.isHoverTarget(CGPoint(x: 1280, y: 1408), anchor: anchor, displays: screens))
-        #expect(!notebook.isHoverTarget(CGPoint(x: -300, y: 1400), anchor: anchor, displays: screens))
+        func zone(_ screen: Display, _ x: CGFloat, _ y: CGFloat, source: HoverSource = .both) -> HoverZone? {
+            screen.hoverTarget(at: CGPoint(x: x, y: y), anchor: anchor, displays: screens,
+                               settings: HoverSettings(source: source), otherApp: false)?.zone
+        }
+        #expect(zone(desktop, 2260, 1425) == .arrow)
+        #expect(zone(notebook, -300, 1600) == .arrow)
+        #expect(zone(notebook, -756, 1583) == .top)
+        #expect(zone(notebook, -756, 1621.9) == .top)
+        #expect(zone(notebook, -756, 1622) == .top)
+        #expect(zone(desktop, 1280, 1440) == .top)
+        let edge = CGPoint(x: 1280, y: 1440)
+        #expect(desktop.frame.containsPointer(edge))
+        #expect(!desktop.frame.offsetBy(dx: 0, dy: 1440).containsPointer(edge))
+        let trigger = HoverTarget(displayID: desktop.id, zone: .top, region: desktop.notchRegion)
+        #expect(trigger.contains(edge, drawer: .zero))
+        #expect(zone(notebook, -667, 1600) == .top)
+        #expect(zone(notebook, -665, 1600) == nil)
+        #expect(zone(desktop, 1280, 1408) == nil)
+        #expect(zone(notebook, -300, 1400) == nil)
+        #expect(zone(desktop, 1280, 1439) == .top)
+        #expect(zone(desktop, 1280, 1439, source: .arrow) == nil)
+        #expect(zone(desktop, 2260, 1425, source: .top) == nil)
+        #expect(zone(desktop, 1280, 1439, source: .off) == nil)
+        #expect(zone(desktop, 2260, 1425, source: .off) == nil)
+    }
+
+    @Test func notchCoexistenceAndIndependentPreferences() throws {
+        let screens = [desktop, notebook]
+        let options = [desktop.id: HoverSettings(style: .notch), notebook.id: HoverSettings(policy: .split)]
+        let saved = try JSONEncoder().encode(options)
+        #expect(try JSONDecoder().decode([String: HoverSettings].self, from: saved) == options)
+        for screen in screens {
+            let anchor = CGRect(x: 2244, y: 1410, width: 32, height: 30)
+            let arrow = CGPoint(x: screen.frame.maxX - 300, y: screen.frame.maxY - 10)
+            let top = CGPoint(x: screen.frame.midX, y: screen.frame.maxY - 1)
+            func zone(_ point: CGPoint, policy: NotchPolicy) -> HoverZone? {
+                screen.hoverTarget(at: point, anchor: anchor, displays: screens,
+                                   settings: HoverSettings(policy: policy), otherApp: true)?.zone
+            }
+            #expect(zone(top, policy: .automatic) == nil)
+            #expect(zone(arrow, policy: .automatic) == .arrow)
+            #expect(zone(top, policy: .always) == .top)
+            #expect(zone(top, policy: .split) == nil)
+            #expect(zone(CGPoint(x: screen.splitRegion.midX, y: top.y), policy: .split) == .top)
+            let panel = screen.panelFrame(size: CGSize(width: 2000, height: 46), anchorX: top.x, besideNotch: true)
+            #expect(panel.minX >= screen.notchRegion.maxX)
+            #expect(screen.visibleFrame.contains(panel))
+        }
+        #expect(NotchApp.matches(bundleID: "theboringteam.boringnotch", name: nil))
+        #expect(NotchApp.matches(bundleID: "iordv.Droppy", name: nil))
+        #expect(NotchApp.matches(bundleID: nil, name: "OneNotch"))
+        #expect(!NotchApp.matches(bundleID: "theboringteam.boringnotch.helper", name: "BoringNotch Helper"))
+        #expect(!NotchApp.matches(bundleID: nil, name: "modaBar"))
+    }
+
+    @Test func hoverDwellAndLeaveAreIndependentOfCrossingsAndReentry() {
+        var tracker = HoverTracker()
+        let first = HoverTarget(displayID: desktop.id, zone: .top, region: desktop.notchRegion)
+        let second = HoverTarget(displayID: notebook.id, zone: .top, region: notebook.notchRegion)
+        func opens(_ target: HoverTarget?, at now: Double) -> Bool {
+            tracker.shouldOpen(target, now: now, delay: 250)
+        }
+        func closes(inside: Bool, at now: Double, delay: Int = 400) -> Bool {
+            tracker.shouldClose(inside: inside, now: now, delay: delay)
+        }
+        #expect(!opens(first, at: 0))
+        #expect(!opens(second, at: 0.2))
+        #expect(!opens(second, at: 0.4))
+        #expect(opens(second, at: 0.5))
+        #expect(!opens(second, at: 1))
+        tracker.suppress(second)
+        #expect(!opens(second, at: 2))
+        #expect(!opens(nil, at: 3))
+        #expect(!opens(second, at: 4))
+        #expect(opens(second, at: 4.3))
+        let panel = notebook.panelFrame(size: CGSize(width: 400, height: 46), anchorX: nil)
+        #expect(second.contains(CGPoint(x: panel.midX, y: panel.maxY + 2), drawer: panel))
+        #expect(!second.contains(CGPoint(x: panel.maxX + 2, y: panel.maxY + 2), drawer: panel))
+        #expect(!closes(inside: false, at: 5))
+        #expect(!closes(inside: true, at: 5.3))
+        #expect(!closes(inside: false, at: 5.7))
+        #expect(closes(inside: false, at: 6.2))
+        #expect(!closes(inside: false, at: 8, delay: 0))
+    }
+
+    @Test func fullScreenScopeUsesQuartzCoordinates() {
+        let bounds = CGRect(x: -1512, y: -182, width: 1512, height: 982)
+        var window: [String: Any] = [kCGWindowLayer as String: 0, kCGWindowBounds as String: bounds.dictionaryRepresentation]
+        #expect(notebook.coveredByFullScreen([window], primaryTop: 1440))
+        #expect(!desktop.coveredByFullScreen([window], primaryTop: 1440))
+        window[kCGWindowLayer as String] = 25
+        #expect(!notebook.coveredByFullScreen([window], primaryTop: 1440))
     }
 
     @Test func testAutoFoldRestartsAfterInteraction() {

@@ -26,6 +26,20 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @Published var hover = UserDefaults.standard.bool(forKey: "hover") {
         didSet { UserDefaults.standard.set(hover, forKey: "hover"); monitorHover() }
     }
+    @Published var hoverDelay = UserDefaults.standard.object(forKey: "hoverDelay") as? Int ?? 250 {
+        didSet { UserDefaults.standard.set(hoverDelay, forKey: "hoverDelay") }
+    }
+    @Published var leaveDelay = UserDefaults.standard.object(forKey: "leaveDelay") as? Int ?? 400 {
+        didSet { UserDefaults.standard.set(leaveDelay, forKey: "leaveDelay") }
+    }
+    @Published var pauseFullScreen = UserDefaults.standard.object(forKey: "pauseFullScreen") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(pauseFullScreen, forKey: "pauseFullScreen"); refreshHoverEnvironment() }
+    }
+    @Published private(set) var notchApp: String?
+    @Published private var hoverOptions: [String: HoverSettings] = {
+        guard let data = UserDefaults.standard.data(forKey: "hoverOptions") else { return [:] }
+        return (try? JSONDecoder().decode([String: HoverSettings].self, from: data)) ?? [:]
+    }()
     @Published var foldAtLaunch = UserDefaults.standard.object(forKey: "foldAtLaunch") as? Bool ?? true {
         didSet { UserDefaults.standard.set(foldAtLaunch, forKey: "foldAtLaunch") }
     }
@@ -49,8 +63,14 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var usingDrawer = false
     private var settings: SettingsWindow?
     private var hoverTimer: Timer?
-    private var hoverStart: TimeInterval?
-    private var hoverConsumed = false
+    private var hoverTracker = HoverTracker()
+    private var activeHover: HoverTarget?
+    private var pinned = false
+    private var fullScreenDisplays = Set<String>()
+    private var menuEnds: [String: CGFloat] = [:]
+    private var indicators: [String: TopIndicator] = [:]
+    private var environmentCheck: Task<Void, Never>?
+    private var escapeMonitor: Any?
     private var foldTimer: Timer?
     private var autoFold = AutoFold()
     private var pendingScan: Task<Void, Never>?
@@ -79,6 +99,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         picker.search.permission = { [weak self] in self?.requestAccess() }
         picker.search.refreshAccess = { [weak self] in self?.refreshAccess() }
         drawer.dismiss = { [weak self] in self?.collapse() }
+        drawer.togglePin = { [weak self] in
+            guard let self, self.activeHover != nil else { return }
+            self.pinned.toggle()
+            self.drawer.updatePin(self.pinned)
+            if self.pinned { self.drawer.makeKey() }
+        }
         drawer.search = { [weak self] in self?.togglePanel() }
         drawer.activate = { [weak self] entry, intent in self?.openFromDrawer(entry, intent: intent) }
         organizer.didRestore = { [weak self] entries in
@@ -117,6 +143,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 if self.editingLayout && self.access == .full { self.organizer.refresh(adopt: true) }
             }
         }
+        notchApp = otherNotchApp()
         conflict = otherManager()
         if conflict == nil { startStrip() }
         if login != .enabled || conflict != nil {
@@ -156,7 +183,23 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }?.localizedName
     }
 
+    private func otherNotchApp() -> String? {
+        let app = NSWorkspace.shared.runningApplications.first {
+            !$0.isTerminated && NotchApp.matches(bundleID: $0.bundleIdentifier, name: $0.localizedName)
+        }
+        return app?.localizedName ?? app?.bundleIdentifier
+    }
+
     func checkConflict() {
+        let other = otherNotchApp()
+        if notchApp != other {
+            notchApp = other
+            if let display = panelDisplay, usingDrawer, hoverSettings(for: display).policy == .automatic {
+                collapse()
+            }
+            hoverTracker = HoverTracker()
+            refreshHoverEnvironment()
+        }
         let current = otherManager()
         guard current != conflict else { return }
         conflict = current
@@ -237,6 +280,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         shortcuts.stop()
         strip.remove()
         hoverTimer?.invalidate()
+        environmentCheck?.cancel()
+        clearIndicators()
         foldTimer?.invalidate()
         folded = false
         editingLayout = false
@@ -261,6 +306,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         strip.prepare(displays: updated)
         if organizer.busy { organizer.cancel() }
         strip.setFolded(wasFolded, revealHidden: editingLayout)
+        hoverTracker = HoverTracker()
+        refreshHoverEnvironment()
         displayRecovery = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let self, self.displays == updated, self.conflict == nil,
@@ -283,6 +330,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @objc private func frontAppChanged() {
         drawerCache = nil
         crowded.removeAll()
+        refreshHoverEnvironment()
         if let display = inlineDisplay { evaluateSpace(on: display) }
     }
 
@@ -392,14 +440,26 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         UserDefaults.standard.set(modes, forKey: "modes")
     }
 
+    func hoverSettings(for display: Display) -> HoverSettings {
+        hoverOptions[display.id] ?? HoverSettings()
+    }
+
+    func setHoverSettings(_ options: HoverSettings, for display: Display) {
+        hoverOptions[display.id] = options
+        UserDefaults.standard.set(try? JSONEncoder().encode(hoverOptions), forKey: "hoverOptions")
+        if panelDisplay?.id == display.id, usingDrawer { collapse() }
+        hoverTracker = HoverTracker()
+        refreshHoverEnvironment()
+    }
+
     private var targetDisplay: Display? {
         let point = NSEvent.mouseLocation
-        return displays.first { $0.frame.contains(point) } ?? displays.first
+        return displays.first { $0.frame.containsPointer(point) } ?? displays.first
     }
 
     private func anchorX(on display: Display) -> CGFloat? {
         let cursor = NSEvent.mouseLocation
-        if display.menuRegion.contains(cursor) { return cursor.x }
+        if display.menuRegion.containsPointer(cursor) { return cursor.x }
         return display.anchorX(strip.anchorFrame, displays: displays)
     }
 
@@ -421,11 +481,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if folded { expand() } else { collapse() }
     }
 
-    private func expand() {
+    private func expand(hoverTarget: HoverTarget? = nil) {
         guard let display = targetDisplay else { return }
         refreshAccess()
-        if display.resolve(mode(for: display), access: access) == .panel {
-            showDrawer(on: display)
+        let centered = hoverTarget?.zone == .top
+        if (centered && access == .full) || display.resolve(mode(for: display), access: access) == .panel {
+            showDrawer(on: display, hoverTarget: hoverTarget)
         } else {
             revealInline()
             evaluateSpace(on: display)
@@ -440,6 +501,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         hidePanel()
         strip.setFolded(false, revealHidden: editingLayout)
         folded = false
+        clearIndicators()
         scheduleFold()
     }
 
@@ -453,7 +515,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         foldTimer?.invalidate()
         strip.setFolded(true)
         folded = true
-        hoverConsumed = true
+        hoverTracker.suppress(currentHoverTarget())
+        updateIndicators()
     }
 
     func editLayout() {
@@ -469,23 +532,24 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if access == .full { organizer.refresh() }
     }
 
-    func showDrawer(on display: Display) {
+    func showDrawer(on display: Display, hoverTarget: HoverTarget? = nil) {
         guard conflict == nil else { return }
         access = MenuAccess.current()
         guard access == .full else { showPanel(on: display, guideOnly: true); return }
         collapse()
+        activeHover = hoverTarget
         panelDisplay = display
         usingDrawer = true
         folded = false
         strip.drawerVisible = true
-        let x = anchorX(on: display)
+        let x = hoverTarget?.region.midX ?? anchorX(on: display)
         monitorPanel()
         if let cache = drawerCache, cache.display == display, now - cache.time < 30,
            cache.images.isEmpty == !CGPreflightScreenCaptureAccess() {
             presentDrawer(cache.entries, images: cache.images, on: display, anchorX: x)
             return
         }
-        drawer.present(on: display, anchorX: x, message: tr("正在读取图标…"))
+        drawPanel(on: display, anchorX: x, message: tr("正在读取图标…"))
         pendingScan = Task { [weak self] in
             guard let self else { return }
             let result = await self.drawerItems(on: display)
@@ -525,9 +589,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         return (resolved, region)
     }
 
+    private func drawPanel(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
+                           images: [UUID: NSImage] = [:], message: String) {
+        let beside = hoverSettings(for: display).yieldsCenter(otherApp: notchApp != nil)
+        drawer.present(on: display, anchorX: anchorX, entries: entries, images: images, message: message,
+                       besideNotch: beside, hovering: activeHover != nil, pinned: pinned)
+    }
+
     private func presentDrawer(_ entries: [MenuEntry], images: [UUID: NSImage], on display: Display,
                                anchorX: CGFloat?, message: String = tr("收纳区为空")) {
-        drawer.present(on: display, anchorX: anchorX, entries: entries, images: images, message: message)
+        drawPanel(on: display, anchorX: anchorX, entries: entries, images: images, message: message)
         scheduleFold()
         pendingScan = Task { [weak self] in
             while !Task.isCancelled {
@@ -589,7 +660,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if !sent {
                 self.drawerCache = nil
                 if !intent.flags.isEmpty && !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
-                    self.drawer.present(on: display, anchorX: self.anchorX(on: display), message: tr("修饰键已松开，本次点击已取消"))
+                    self.drawPanel(on: display, anchorX: self.anchorX(on: display), message: tr("修饰键已松开，本次点击已取消"))
                     self.usingDrawer = true
                     self.panelDisplay = display
                     self.folded = false
@@ -633,6 +704,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func monitorPanel() {
+        if activeHover != nil {
+            escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if event.keyCode == 53 { self?.collapse() }
+            }
+        }
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.panelDisplay != nil, !self.picker.search.awaitingGrant else { return }
             if !self.usingDrawer && !self.guideOnly && self.displays.contains(where: { $0.menuRegion.contains(NSEvent.mouseLocation) }) {
@@ -654,6 +730,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         readGeneration += 1
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
+        activeHover = nil
+        pinned = false
         mouseMonitor = nil
         localMouseMonitor = nil
         panelDisplay = nil
@@ -732,7 +812,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private func scheduleFold() {
         foldTimer?.invalidate()
-        guard !folded, !editingLayout, delay > 0, conflict == nil else { return }
+        guard !folded, !editingLayout, delay > 0, conflict == nil, activeHover == nil else { return }
         autoFold.reset(now: now, delay: delay)
         let timer = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkFold() }
@@ -746,7 +826,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let cursor = NSEvent.mouseLocation
         let busy = contextMenuVisible || picker.search.showingGuide
             || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
-            || displays.contains { $0.menuRegion.contains(cursor) }
+            || displays.contains { $0.menuRegion.containsPointer(cursor) }
             || (drawer.isVisible && drawer.frame.contains(cursor))
             || (picker.isVisible && (picker.frame.contains(cursor) || !picker.search.query.isEmpty))
         if autoFold.isDue(now: now, delay: delay, busy: busy) {
@@ -764,30 +844,108 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private func monitorHover() {
         hoverTimer?.invalidate()
-        hoverStart = nil
-        hoverConsumed = false
+        if activeHover != nil { collapse() }
+        hoverTracker = HoverTracker()
+        refreshHoverEnvironment()
         guard hover, conflict == nil else { return }
-        let timer = Timer(timeInterval: 0.13, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkHover() }
         }
-        timer.tolerance = 0.03
+        timer.tolerance = 0.01
         RunLoop.main.add(timer, forMode: .common)
         hoverTimer = timer
     }
 
-    private func checkHover() {
-        guard let display = targetDisplay else { return }
+    private func clearIndicators() {
+        for indicator in indicators.values { indicator.orderOut(nil) }
+        indicators.removeAll()
+    }
+
+    private func canUseTop(_ region: CGRect, on display: Display) -> Bool {
+        if display.hasCutout && region == display.notchRegion { return true }
+        if let end = menuEnds[display.id], end + 4 > region.minX { return false }
+        if let x = display.anchorX(strip.anchorFrame, displays: displays), x < region.maxX + 14 { return false }
+        return true
+    }
+
+    private func updateIndicators() {
+        guard hover, conflict == nil, folded || usingDrawer else { clearIndicators(); return }
+        var previous = indicators
+        for display in displays where !fullScreenDisplays.contains(display.id) {
+            let options = hoverSettings(for: display)
+            guard let region = options.topRegion(on: display, otherApp: notchApp != nil),
+                  canUseTop(region, on: display) else { continue }
+            let style: TopStyle = options.policy == .split ? .handle : options.style
+            guard style != .invisible, !display.hasCutout || options.policy == .split else { continue }
+            let indicator = previous.removeValue(forKey: display.id) ?? TopIndicator()
+            indicator.show(region: region, style: style)
+            indicators[display.id] = indicator
+        }
+        for (id, indicator) in previous {
+            indicator.orderOut(nil)
+            indicators[id] = nil
+        }
+    }
+
+    private func refreshHoverEnvironment() {
+        environmentCheck?.cancel()
+        updateIndicators()
+        guard hover, conflict == nil, let primary = displays.first else { return }
+        let screens = displays
+        let pid = access == .full ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+        let pause = pauseFullScreen
+        environmentCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let (full, ends) = await Task.detached(priority: .utility) {
+                let windows = pause ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                    kCGNullWindowID) as? [[String: Any]] ?? [] : []
+                var full = Set<String>()
+                var ends: [String: CGFloat] = [:]
+                for display in screens {
+                    if display.coveredByFullScreen(windows, primaryTop: primary.frame.maxY) { full.insert(display.id) }
+                    if let pid { ends[display.id] = MenuReader.menuEnd(pid: pid, region: display.quartzBar(primaryTop: primary.frame.maxY)) }
+                }
+                return (full, ends)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.fullScreenDisplays = full
+            self.menuEnds = ends
+            if let active = self.activeHover, full.contains(active.displayID) { self.collapse(); return }
+            self.updateIndicators()
+        }
+    }
+
+    private func currentHoverTarget() -> HoverTarget? {
         let point = NSEvent.mouseLocation
-        guard display.isHoverTarget(point, anchor: strip.anchorFrame, displays: displays) else {
-            hoverStart = nil
-            hoverConsumed = false
+        guard hover, let display = displays.first(where: { $0.frame.containsPointer(point) }),
+              !fullScreenDisplays.contains(display.id), point.y >= display.menuRegion.minY - 5 else { return nil }
+        let target = display.hoverTarget(at: point, anchor: strip.anchorFrame, displays: displays,
+                                         settings: hoverSettings(for: display), otherApp: notchApp != nil)
+        if let target, target.zone == .top, !canUseTop(target.region, on: display) { return nil }
+        return target
+    }
+
+    private func checkHover() {
+        let busy = contextMenuVisible || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
+        if let activeHover {
+            let inside = busy || pinned || activeHover.contains(NSEvent.mouseLocation, drawer: drawer.frame)
+            if hoverTracker.shouldClose(inside: inside, now: now, delay: leaveDelay) {
+                if menuIsOpen() {
+                    hoverTracker.suppress(nil)
+                } else {
+                    collapse()
+                    // 移到另一块屏幕后，该屏的入口应从头计时。
+                    hoverTracker = HoverTracker()
+                }
+            }
             return
         }
-        guard folded, !hoverConsumed, !contextMenuVisible, NSEvent.pressedMouseButtons == 0,
-              !NSEvent.modifierFlags.contains(.command) else { hoverStart = nil; return }
-        if let hoverStart {
-            if now - hoverStart >= 0.5 { hoverConsumed = true; expand() }
-        } else { hoverStart = now }
+        guard folded, panelDisplay == nil, !organizer.busy else { return }
+        let target = currentHoverTarget()
+        if busy { hoverTracker.suppress(target); return }
+        guard hoverTracker.shouldOpen(target, now: now, delay: hoverDelay), let target, !menuIsOpen() else { return }
+        expand(hoverTarget: target)
     }
 
     func showSettings() {

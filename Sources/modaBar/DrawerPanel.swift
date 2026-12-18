@@ -5,6 +5,8 @@ final class DrawerPanel: NSPanel {
     var activate: ((MenuEntry, MenuClickIntent) -> Void)?
     var dismiss: (() -> Void)?
     var search: (() -> Void)?
+    var togglePin: (() -> Void)?
+    private var pin: NSButton?
     private var buttons: [DrawerButton] = []
     private var selected: DrawerButton?
     override var canBecomeKey: Bool { true }
@@ -25,7 +27,9 @@ final class DrawerPanel: NSPanel {
     }
 
     func present(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
-                 images: [UUID: NSImage] = [:], message: String = tr("收纳区为空")) {
+                 images: [UUID: NSImage] = [:], message: String = tr("收纳区为空"),
+                 besideNotch: Bool = false, hovering: Bool = false, pinned: Bool = false) {
+        let animate = hovering && !isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         selected = nil
         let row = NSView()
         var x: CGFloat = 0
@@ -48,7 +52,9 @@ final class DrawerPanel: NSPanel {
             x = label.frame.maxX + 10
         }
         row.setFrameSize(CGSize(width: x, height: 36))
-        let placement = display.panelFrame(size: CGSize(width: x + 58, height: 46), anchorX: anchorX)
+        let controls: CGFloat = hovering ? 90 : 58
+        let placement = display.panelFrame(size: CGSize(width: x + controls, height: 46), anchorX: anchorX,
+                                           besideNotch: besideNotch)
         setFrame(placement, display: false)
         let background = NSVisualEffectView(frame: CGRect(origin: .zero, size: placement.size))
         background.material = .popover
@@ -60,7 +66,7 @@ final class DrawerPanel: NSPanel {
         background.layer?.masksToBounds = true
         background.layer?.borderColor = NSColor.black.withAlphaComponent(0.10).cgColor
         background.layer?.borderWidth = 0.5
-        let scroller = DrawerScrollView(frame: CGRect(x: 8, y: 5, width: placement.width - 58, height: 36))
+        let scroller = DrawerScrollView(frame: CGRect(x: 8, y: 5, width: max(1, placement.width - controls), height: 36))
         scroller.drawsBackground = false
         scroller.documentView = row
         background.addSubview(scroller)
@@ -74,8 +80,41 @@ final class DrawerPanel: NSPanel {
         find.frame = CGRect(x: placement.width - 41, y: 5, width: 34, height: 36)
         find.toolTip = tr("搜索菜单栏图标")
         background.addSubview(find)
+        if hovering {
+            let button = NSButton(frame: CGRect(x: placement.width - 73, y: 5, width: 32, height: 36))
+            button.isBordered = false
+            button.target = self
+            button.action = #selector(pinClicked)
+            pin = button
+            updatePin(pinned)
+            background.addSubview(button)
+        }
         contentView = background
-        makeKeyAndOrderFront(nil)
+        if animate {
+            let slide = CABasicAnimation(keyPath: "position.y")
+            slide.fromValue = 8
+            slide.toValue = 0
+            slide.isAdditive = true
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            let group = CAAnimationGroup()
+            group.animations = [slide, fade]
+            group.duration = 0.19
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            background.layer?.add(group, forKey: "reveal")
+        }
+        if hovering && !pinned { orderFrontRegardless() } else { makeKeyAndOrderFront(nil) }
+    }
+
+    @objc private func pinClicked() { togglePin?() }
+
+    func updatePin(_ pinned: Bool) {
+        let title = pinned ? tr("取消固定") : tr("固定第二菜单栏")
+        pin?.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: title)
+        pin?.contentTintColor = pinned ? .systemIndigo : .secondaryLabelColor
+        pin?.toolTip = title
+        pin?.setAccessibilityLabel(title)
     }
 
     func refresh(_ readings: [UUID: LiveReading]) {
@@ -86,6 +125,7 @@ final class DrawerPanel: NSPanel {
 
     func hide() {
         orderOut(nil)
+        pin = nil
         contentView = nil
         selected = nil
         buttons = []

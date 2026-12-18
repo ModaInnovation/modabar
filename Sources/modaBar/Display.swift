@@ -72,23 +72,17 @@ struct Display: Identifiable, Equatable {
         return x >= frame.maxX - statusWidth && x < frame.maxX ? x : nil
     }
 
-    func isHoverTarget(_ point: CGPoint, anchor: CGRect?, displays: [Display]) -> Bool {
-        if hasCutout && abs(point.x - frame.midX) <= 70 &&
-            (menuRegion.minY - 5...menuRegion.minY + 1).contains(point.y) { return true }
-        guard let anchor, menuRegion.contains(point), let x = anchorX(anchor, displays: displays) else { return false }
-        return abs(x - point.x) < anchor.width / 2 + 3
-    }
-
     // 辅助功能坐标以主屏左上为原点，AppKit 坐标以主屏左下为原点。
     func quartzBar(primaryTop: CGFloat) -> CGRect {
         CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: barHeight)
     }
 
-    func panelFrame(size: CGSize, anchorX: CGFloat?) -> CGRect {
+    func panelFrame(size: CGSize, anchorX: CGFloat?, besideNotch: Bool = false) -> CGRect {
         let bounds = visibleFrame.insetBy(dx: 10, dy: 8)
-        let width = min(size.width, bounds.width)
-        let targetX = hasCutout ? frame.midX : anchorX ?? bounds.maxX - width / 2
-        let x = min(max(targetX - width / 2, bounds.minX), bounds.maxX - width)
+        let left = besideNotch ? splitRegion.minX : bounds.minX
+        let width = min(size.width, bounds.maxX - left)
+        let targetX = hasCutout && !besideNotch ? notchRegion.midX : anchorX ?? bounds.maxX - width / 2
+        let x = min(max(targetX - width / 2, left), bounds.maxX - width)
         let top = min(bounds.maxY, menuRegion.minY - 8)
         let height = min(size.height, top - bounds.minY)
         return CGRect(x: x, y: top - height, width: width, height: height).integral

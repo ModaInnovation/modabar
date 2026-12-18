@@ -56,9 +56,13 @@ Choose **Organize Icons** in **Settings → Menu Bar**. Drag an icon to reorder 
 | Open or close | Return to open, Esc to close |
 | Switch settings tabs | ⌘1 through ⌘4 |
 
-Change global shortcuts in **Settings → Shortcuts**. Under **Settings → Menu Bar**, adjust the automatic hiding delay or enable **Show icons on hover**. Hover over the arrow or just below the notch for half a second to reveal icons.
+Change global shortcuts in **Settings → Shortcuts**. Under **Settings → Menu Bar**, adjust the automatic hiding delay or enable **Show icons on hover**.
 
 ## Displays and the Second Menu Bar
+
+With **Show icons on hover** enabled, choose **Arrow**, **Notch** or **Top center**, **Both**, or **Off** for each display. The arrow follows the display’s reveal mode. With full access, resting the pointer on the notch or at the top center of an external display opens the second bar after 250 ms. It hides 400 ms after you leave. Click the pin to keep it open. Adjust either delay in **Displays**. Hover pauses on full-screen displays by default.
+
+External displays offer **Invisible**, **Handle**, and **Virtual notch** styles. **Automatic** pauses the top edge while a recognized app such as Boring Notch, Droppy, or Alcove is running. **Side by side** moves the handle and bar to the right of center. **Always on** keeps the center available. Each display has its own compatibility setting.
 
 Choose **Auto**, **Inline**, or **Second Menu Bar** for each display in **Settings → Displays**. With full access, Auto opens the second bar below the camera on a notched MacBook. On external displays, icons expand inline until the active app’s menus take up too much room or the system shows the overflow control. A manual selection takes precedence. Shortcuts follow the pointer. Displays share the native icon order and collapsed state. modaBar recalculates the available space when displays change or your Mac wakes up.
 
