@@ -7,8 +7,8 @@
     <key>CFBundleDisplayName</key><string>modaBar</string>
     <key>CFBundleExecutable</key><string>modaBar</string>
     <key>CFBundleIconFile</key><string>modaBar.icns</string>
-    <key>CFBundleVersion</key><string>7</string>
-    <key>CFBundleShortVersionString</key><string>0.5.0</string>
+    <key>CFBundleVersion</key><string>8</string>
+    <key>CFBundleShortVersionString</key><string>0.6.0</string>
     <key>SUFeedURL</key><string>https://github.com/ModaInnovation/modabar/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>APEFygsjfVhMnp/1xXDW3FzvcoDV7YT3yGrPEoJWbl4=</string>
     <key>SURequireSignedFeed</key><true/>

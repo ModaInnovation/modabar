@@ -91,6 +91,8 @@ enum MenuClick {
         let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
         guard region.contains(point), MenuAccess.current() == .full else { return false }
         let tracking = MenuTracking(pid: item.pid, region: region)
+        let verified = await Task.detached(priority: .userInitiated) { item.containsTarget(at: point) }.value
+        guard verified else { return false }
         guard !Task.isCancelled, MenuAccess.current() == .full, NSEvent.pressedMouseButtons == 0,
               !NSEvent.modifierFlags.contains(.command),
               let source = CGEventSource(stateID: .combinedSessionState),

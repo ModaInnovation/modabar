@@ -4,6 +4,17 @@
 "菜单栏" = "Menu Bar";
 "显示器" = "Displays";
 "快捷键" = "Shortcuts";
+"常用" = "Favorites";
+"加入常用" = "Add to Favorites";
+"取消收藏" = "Remove from Favorites";
+"向左移" = "Move Left";
+"向右移" = "Move Right";
+"设置快捷键…" = "Set Shortcut…";
+"选择图标…" = "Choose Icon…";
+"选择快捷键目标" = "Choose a Shortcut Target";
+"第二栏显示最近使用" = "Show recent items in the second bar";
+"新图标先显示 15 秒" = "Show new icons for 15 seconds";
+"未能确认「%@」的位置，请确认应用已运行。" = "Couldn’t locate %@. Check that the app is running.";
 "更新" = "Updates";
 "软件更新" = "Software Update";
 "%@ 正在管理菜单栏，modaBar 已暂停。" = "modaBar is paused while %@ manages the menu bar.";
@@ -69,6 +80,7 @@
 "读取原图需要屏幕录制权限，当前使用 App 图标。" = "Menu bar icons require Screen Recording access. App icons are shown for now.";
 "授权…" = "Grant Access…";
 "撤销上次排列" = "Undo Last Arrangement";
+"恢复上次确认的布局" = "Restore Last Confirmed Layout";
 "恢复初始布局" = "Restore Original Layout";
 "刷新图标" = "Refresh Icons";
 "新图标默认位置" = "New icons go to";

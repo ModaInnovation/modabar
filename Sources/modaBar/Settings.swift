@@ -94,12 +94,14 @@ private struct SettingsView: View {
                     switch bar.page {
                     case .general:
                         if bar.editingLayout && bar.access == .full {
-                            LayoutEditor(organizer: bar.organizer, done: bar.editLayout)
+                            LayoutEditor(organizer: bar.organizer, quick: bar.quick, choosingShortcut: bar.choosingShortcut,
+                                         done: bar.editLayout, bind: bar.bindShortcut)
                         } else {
                             GeneralSettings(bar: bar)
                         }
                     case .displays: DisplaySettings(bar: bar)
-                    case .keys: KeySettings(keys: bar.shortcuts, enabled: bar.conflict == nil)
+                    case .keys: KeySettings(keys: bar.shortcuts, quick: bar.quick, enabled: bar.conflict == nil,
+                                            choose: bar.chooseShortcut)
                     case .updates: UpdatePreferences()
                     }
                     if let conflict = bar.conflict, bar.page != .updates {
@@ -129,7 +131,7 @@ private struct SettingsView: View {
         .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
         .background(Theme.canvas).foregroundStyle(Theme.ink)
         .tint(Theme.tint).preferredColorScheme(.light).ignoresSafeArea()
-        .onChange(of: bar.page) { bar.shortcuts.cancel() }
+        .onChange(of: bar.page) { if bar.page != .keys { bar.shortcuts.cancel() } }
     }
 }
 
@@ -236,6 +238,8 @@ private struct GeneralSettings: View {
         }
         VStack(spacing: 0) {
             IconStylePicker(organizer: bar.organizer)
+            Divider().padding(.leading, 35)
+            QuickSettings(quick: bar.quick)
             Divider().padding(.leading, 35)
             SettingRow(tr("语言"), "globe") {
                 Picker(tr("语言"), selection: $appLocale.preference) {

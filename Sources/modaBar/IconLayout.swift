@@ -35,7 +35,7 @@ enum StatModule: String, CaseIterable {
         labelKey.localizedStandardContains(query) || AppLocale.englishString(labelKey).localizedStandardContains(query)
     }
 
-    private var labelKey: String {
+    var labelKey: String {
         switch self {
         case .cpu: "CPU 占用"
         case .sensors: "温度"
@@ -49,6 +49,15 @@ enum StatModule: String, CaseIterable {
         case .gpu: "GPU 占用"
         case .fans: "风扇"
         }
+    }
+
+    static let channels = ["com.bjango.istatmenus.status", "com.bjango.istatmenus-setapp.status"]
+
+    static func alternateKey(_ key: String) -> String? {
+        let parts = key.split(separator: "/")
+        guard parts.count == 2, channels.contains(String(parts[0])),
+              let other = channels.first(where: { $0 != parts[0] }), StatModule(rawValue: String(parts[1])) != nil else { return nil }
+        return other + "/" + parts[1]
     }
 
     var symbol: String {
@@ -108,11 +117,8 @@ struct IconLayout: Codable, Equatable {
     // 发行渠道切换只迁移同一模块。两个版本同时运行时仍按各自的进程与完整标识区分。
     mutating func migrateModules(_ entries: [MenuEntry]) {
         let online = Set(entries.map(\.key))
-        let channels = ["com.bjango.istatmenus.status", "com.bjango.istatmenus-setapp.status"]
         for item in entries where item.canMove && item.stat != nil {
-            guard let module = item.stat, section(of: item.key) == nil else { continue }
-            let keys = channels.map { $0 + "/" + module.rawValue }
-            guard keys.contains(item.key), let old = keys.first(where: { $0 != item.key }),
+            guard section(of: item.key) == nil, let old = StatModule.alternateKey(item.key),
                   !online.contains(old), let section = section(of: old),
                   let index = order[section]?.firstIndex(of: old) else { continue }
             order[section]?[index] = item.key

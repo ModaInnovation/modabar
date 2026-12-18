@@ -23,10 +23,13 @@ final class MenuOrganizer: ObservableObject {
     private static let originalKey = "originalLayout.v1"
     @Published private(set) var previous: IconLayout?
     @Published private(set) var original: IconLayout?
+    @Published private(set) var checkpoint: IconLayout?
+    private static let checkpointKey = "confirmedLayout.v1"
+    var didAddItems: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
     private let overflow = SystemOverflow()
     private var work: Task<Void, Never>?
     private var generation = 0
-    var didRestore: (([MenuEntry]) -> Void)?
+    var didRestore: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
 
     init() {
         let preference = UserDefaults.standard.string(forKey: "menuIconStyle")
@@ -40,6 +43,7 @@ final class MenuOrganizer: ObservableObject {
         let first = load(Self.originalKey)
         previous = last
         original = first
+        checkpoint = load(Self.checkpointKey)
         layout = load(Self.storageKey) ?? last ?? first ?? IconLayout()
     }
 
@@ -129,6 +133,7 @@ final class MenuOrganizer: ObservableObject {
                 }
             } else { self.layout.merge(entries, applyDefault: false) }
             self.save(before: adopt ? before : nil)
+            if adopt || self.checkpoint == nil { self.confirm(entries) }
             await self.show(entries)
         }
     }
@@ -143,6 +148,16 @@ final class MenuOrganizer: ObservableObject {
             guard !Task.isCancelled, usesOriginals else { return }
             images = icons
         }
+    }
+
+    private func confirm(_ entries: [MenuEntry]) {
+        guard !entries.isEmpty, !entries.contains(where: { $0.obscured || $0.isOverflow }) else { return }
+        var snapshot = layout
+        snapshot.adopt(entries)
+        snapshot.arranged.formUnion(entries.filter(\.canMove).map(\.key))
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        checkpoint = snapshot
+        UserDefaults.standard.set(data, forKey: Self.checkpointKey)
     }
 
     private func artworkChanged() {
@@ -183,6 +198,7 @@ final class MenuOrganizer: ObservableObject {
                 self.layout.remember(move)
                 self.layout.arranged.insert(move.key)
                 self.save(before: before)
+                self.confirm(entries)
             } else {
                 self.message = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
             }
@@ -243,25 +259,30 @@ final class MenuOrganizer: ObservableObject {
             target.newItems = before.newItems
             self.layout = target
             self.save(before: before)
+            self.confirm(entries)
             await self.show(entries)
         }
     }
 
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
     func restore(owners: Set<pid_t>?, editing: Bool = false, finished: @escaping @MainActor () -> Void) {
-        guard configured, !busy, MenuAccess.current() == .full else { finished(); return }
+        guard configured || owners != nil, !busy, MenuAccess.current() == .full else { finished(); return }
         strip.setFolded(false, revealHidden: true)
         strip.prepareHidden()
         start { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { finished() } }
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(350))
             guard var entries = await self.snapshot() else { return }
             if entries.contains(where: \.isOverflow) {
                 if editing { await self.show(entries) }
                 return
             }
             self.layout.migrateModules(entries)
+            if self.checkpoint == nil { self.confirm(entries) }
+            let fresh = Set(entries.filter { item in
+                owners?.contains(item.pid) == true && !item.isSystem && item.canLink && self.layout.section(of: item.key) == nil
+            }.map(\.key))
             var desired = self.layout
             desired.merge(entries, applyDefault: true)
             let candidates = entries.filter { $0.canMove && (owners?.contains($0.pid) ?? true) }
@@ -285,7 +306,17 @@ final class MenuOrganizer: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.save()
-            self.didRestore?(entries)
+            var images: [UUID: MenuArtwork] = [:]
+            if !editing, self.usesOriginals, let geometry = self.geometry() {
+                images = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
+            }
+            guard !Task.isCancelled, MenuAccess.current() == .full else { return }
+            self.didRestore?(entries, images)
+            if !editing && !fresh.isEmpty {
+                let added = entries.filter { fresh.contains($0.key) && $0.section == .drawer }
+                let ids = Set(added.map(\.id))
+                self.didAddItems?(added, images.filter { ids.contains($0.key) })
+            }
             if editing { await self.show(entries) }
         }
     }

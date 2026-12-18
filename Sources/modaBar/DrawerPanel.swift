@@ -28,16 +28,29 @@ final class DrawerPanel: NSPanel {
 
     func present(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
                  images: [UUID: MenuArtwork] = [:], message: String = tr("收纳区为空"),
-                 besideNotch: Bool = false, hovering: Bool = false, pinned: Bool = false) {
+                 besideNotch: Bool = false, hovering: Bool = false, pinned: Bool = false,
+                 favorites: Int = 0, recent: Int = 0, passive: Bool = false) {
         let animate = hovering && !isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let lightIcons = images.values.filter(\.lightGlyph).count
         appearance = NSAppearance(named: lightIcons > images.count / 2 ? .darkAqua : .aqua)
         selected = nil
         let row = NSView()
+        let fixed = NSView()
         var x: CGFloat = 0
+        var fixedWidth: CGFloat = 0
         buttons = entries.map { entry in
             let button = DrawerButton(entry: entry, artwork: images[entry.id]?.image) { [weak self] intent in
                 self?.activate?(entry, intent)
+            }
+            if fixed.subviews.count < favorites {
+                button.setFrameOrigin(CGPoint(x: fixedWidth, y: 0))
+                fixed.addSubview(button)
+                fixedWidth += button.frame.width
+                return button
+            }
+            if recent > 0 && row.subviews.count == recent {
+                row.addSubview(Self.separator(at: x + 5))
+                x += 11
             }
             button.setFrameOrigin(CGPoint(x: x, y: 0))
             row.addSubview(button)
@@ -54,8 +67,10 @@ final class DrawerPanel: NSPanel {
             x = label.frame.maxX + 10
         }
         row.setFrameSize(CGSize(width: x, height: 36))
+        fixed.setFrameSize(CGSize(width: fixedWidth, height: 36))
+        let gap: CGFloat = fixedWidth > 0 && x > 0 ? 11 : 0
         let controls: CGFloat = hovering ? 90 : 58
-        let placement = display.panelFrame(size: CGSize(width: x + controls, height: 46), anchorX: anchorX,
+        let placement = display.panelFrame(size: CGSize(width: x + fixedWidth + gap + controls, height: 46), anchorX: anchorX,
                                            besideNotch: besideNotch)
         setFrame(placement, display: false)
         let background = NSVisualEffectView(frame: CGRect(origin: .zero, size: placement.size))
@@ -68,13 +83,19 @@ final class DrawerPanel: NSPanel {
         background.layer?.masksToBounds = true
         background.layer?.borderColor = NSColor.black.withAlphaComponent(0.10).cgColor
         background.layer?.borderWidth = 0.5
-        let scroller = DrawerScrollView(frame: CGRect(x: 8, y: 5, width: max(1, placement.width - controls), height: 36))
-        scroller.drawsBackground = false
-        scroller.documentView = row
-        background.addSubview(scroller)
-        let separator = NSBox(frame: CGRect(x: scroller.frame.maxX + 4, y: 12, width: 1, height: 22))
-        separator.boxType = .separator
-        background.addSubview(separator)
+        let available = max(1, placement.width - controls - gap)
+        let leading = min(fixedWidth, available - min(x, floor(available * 0.4)))
+        func addScroll(_ content: NSView, left: CGFloat, width: CGFloat) {
+            guard width > 0 else { return }
+            let scroll = DrawerScrollView(frame: CGRect(x: left, y: 5, width: width, height: 36))
+            scroll.drawsBackground = false
+            scroll.documentView = content
+            background.addSubview(scroll)
+        }
+        addScroll(fixed, left: 8, width: leading)
+        if gap > 0 { background.addSubview(Self.separator(at: 13 + leading, y: 12)) }
+        addScroll(row, left: 8 + leading + gap, width: available - leading)
+        background.addSubview(Self.separator(at: placement.width - controls + 12, y: 12))
         let find = NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: tr("搜索菜单栏图标"))!,
                             target: self, action: #selector(findItems))
         find.isBordered = false
@@ -106,10 +127,16 @@ final class DrawerPanel: NSPanel {
             group.timingFunction = CAMediaTimingFunction(name: .easeOut)
             background.layer?.add(group, forKey: "reveal")
         }
-        if hovering && !pinned { orderFrontRegardless() } else { makeKeyAndOrderFront(nil) }
+        if passive || (hovering && !pinned) { orderFrontRegardless() } else { makeKeyAndOrderFront(nil) }
     }
 
     @objc private func pinClicked() { togglePin?() }
+
+    private static func separator(at x: CGFloat, y: CGFloat = 7) -> NSBox {
+        let line = NSBox(frame: CGRect(x: x, y: y, width: 1, height: 22))
+        line.boxType = .separator
+        return line
+    }
 
     func updatePin(_ pinned: Bool) {
         let title = pinned ? tr("取消固定") : tr("固定第二菜单栏")

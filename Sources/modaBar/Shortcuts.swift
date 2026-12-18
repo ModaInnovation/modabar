@@ -1,10 +1,35 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum Action: String, CaseIterable, Codable {
-    case toggle, find
+enum Action: Hashable, Codable {
+    case toggle, find, item(String)
+    static let builtins: [Action] = [.toggle, .find]
 
-    var title: String { self == .toggle ? tr("展开或收起") : tr("搜索菜单栏图标") }
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        switch value {
+        case "toggle": self = .toggle
+        case "find": self = .find
+        default: self = .item(value)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .toggle: try container.encode("toggle")
+        case .find: try container.encode("find")
+        case .item(let key): try container.encode(key)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .toggle: tr("展开或收起")
+        case .find: tr("搜索菜单栏图标")
+        case .item(let key): ItemLink.title(key)
+        }
+    }
 
     var standard: KeyCombo {
         KeyCombo(code: UInt32(self == .toggle ? kVK_ANSI_B : kVK_ANSI_F),
@@ -97,7 +122,7 @@ final class Shortcuts: ObservableObject {
     private var monitor: Any?
     private let defaults: UserDefaults
     private static var standard: [Action: KeyCombo] {
-        Dictionary(uniqueKeysWithValues: Action.allCases.map { ($0, $0.standard) })
+        Dictionary(uniqueKeysWithValues: Action.builtins.map { ($0, $0.standard) })
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -181,9 +206,27 @@ final class Shortcuts: ObservableObject {
 
     func reset() {
         stop()
-        defaults.removeObject(forKey: "shortcuts")
-        bindings = Self.standard
+        bindings = bindings.filter { !Action.builtins.contains($0.key) }
+        for (action, combo) in Self.standard where !bindings.values.contains(where: { $0.id == combo.id }) {
+            bindings[action] = combo
+        }
+        defaults.set(try? JSONEncoder().encode(bindings), forKey: "shortcuts")
         start()
+    }
+
+    func migrate(_ changes: [String: String]) {
+        for (old, new) in changes {
+            let source = Action.item(old)
+            let destination = Action.item(new)
+            guard let combo = bindings[source], bindings[destination] == nil else { continue }
+            // Carbon 按组合键编号派发，迁移时保留已有注册。
+            bindings[source] = nil
+            bindings[destination] = combo
+            registrations[destination] = registrations.removeValue(forKey: source)
+            if failed.remove(source) != nil { failed.insert(destination) }
+            if editing == source { editing = destination }
+            defaults.set(try? JSONEncoder().encode(bindings), forKey: "shortcuts")
+        }
     }
 
     func cancel() {

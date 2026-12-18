@@ -1,19 +1,45 @@
 import SwiftUI
 
+struct QuickSettings: View {
+    @ObservedObject var quick: QuickAccess
+
+    var body: some View {
+        SettingRow(tr("第二栏显示最近使用"), "clock.arrow.circlepath") {
+            Toggle(tr("第二栏显示最近使用"), isOn: $quick.showRecent).labelsHidden()
+        }
+        Divider().padding(.leading, 35)
+        SettingRow(tr("新图标先显示 15 秒"), "sparkle") {
+            Toggle(tr("新图标先显示 15 秒"), isOn: $quick.previewNew).labelsHidden()
+        }
+    }
+}
+
 struct KeySettings: View {
     @ObservedObject var keys: Shortcuts
+    @ObservedObject var quick: QuickAccess
     let enabled: Bool
+    let choose: () -> Void
+
+    private var actions: [Action] {
+        var result = Action.builtins + quick.favorites.map(Action.item)
+        for action in keys.bindings.keys.sorted(by: { $0.title < $1.title }) where !result.contains(action) {
+            result.append(action)
+        }
+        if let editing = keys.editing, !result.contains(editing) { result.append(editing) }
+        return result
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(Action.allCases, id: \.self) { action in
+            ForEach(actions, id: \.self) { action in
                 let recording = keys.editing == action
                 let binding = keys.bindings[action]
                 HStack(spacing: 14) {
-                    Image(systemName: action == .toggle ? "menubar.rectangle" : "magnifyingglass")
+                    Image(systemName: action.symbol)
                         .font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.tint)
                         .frame(width: 30).accessibilityHidden(true)
-                    Text(action.title).font(.system(size: 15, weight: .medium))
+                    Text(action.title).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        .help(action.title)
                     Spacer(minLength: 8)
                     if keys.failed.contains(action) {
                         Text(tr("已占用")).font(.callout).foregroundStyle(Theme.warning)
@@ -44,10 +70,11 @@ struct KeySettings: View {
                     IconAction(title: recording ? tr("取消录制") : tr("清除%@快捷键", action.title), symbol: "xmark.circle.fill") {
                         if recording { keys.cancel() } else { keys.assign(nil, to: action) }
                     }.disabled(binding == nil && !recording).opacity(binding != nil || recording ? 1 : 0)
-                }.frame(minHeight: 76)
+                }.frame(minHeight: 58)
                 Divider()
             }
             HStack(spacing: 12) {
+                Button(tr("选择图标…"), systemImage: "plus", action: choose).buttonStyle(ActionStyle())
                 if !keys.message.isEmpty {
                     Label(keys.message, systemImage: "exclamationmark.circle.fill").foregroundStyle(Theme.warning)
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -56,5 +83,18 @@ struct KeySettings: View {
                 Button(tr("恢复默认"), action: keys.reset).buttonStyle(ActionStyle())
             }.padding(.top, 17)
         }.disabled(!enabled).padding(.horizontal, 9)
+    }
+}
+
+private extension Action {
+    var symbol: String {
+        switch self {
+        case .toggle: return "menubar.rectangle"
+        case .find: return "magnifyingglass"
+        case .item(let key):
+            if StatModule.alternateKey(key) != nil, let token = key.split(separator: "/").last,
+               let module = StatModule(rawValue: String(token)) { return module.symbol }
+            return "app"
+        }
     }
 }

@@ -2,7 +2,10 @@ import SwiftUI
 
 struct LayoutEditor: View {
     @ObservedObject var organizer: MenuOrganizer
+    @ObservedObject var quick: QuickAccess
+    let choosingShortcut: Bool
     let done: () -> Void
+    let bind: (String) -> Void
     @ViewState private var sections = [MenuSection: CGRect]()
     @ViewState private var frames = [UUID: CGRect]()
     @GestureState private var dragging: DragGesture.Value?
@@ -20,19 +23,16 @@ struct LayoutEditor: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Text(tr("整理图标")).font(.system(size: 17, weight: .semibold))
+                Text(choosingShortcut ? tr("选择快捷键目标") : tr("整理图标")).font(.system(size: 17, weight: .semibold))
                 if organizer.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                IconAction(title: tr("撤销上次排列"), symbol: "arrow.uturn.backward") {
-                    if let previous = organizer.previous { organizer.recover(previous) }
-                }.disabled(organizer.previous == nil || organizer.items.isEmpty)
-                IconAction(title: tr("恢复初始布局"), symbol: "clock.arrow.circlepath") {
-                    if let original = organizer.original { organizer.recover(original) }
-                }.disabled(organizer.original == nil || organizer.items.isEmpty)
+                if !choosingShortcut { layoutActions }
                 IconAction(title: tr("刷新图标"), symbol: "arrow.clockwise") { organizer.refresh() }
-                Button(tr("完成"), systemImage: "checkmark", action: done).buttonStyle(ActionStyle(prominent: true))
+                Button(choosingShortcut ? tr("取消") : tr("完成"), systemImage: choosingShortcut ? "xmark" : "checkmark", action: done)
+                    .buttonStyle(ActionStyle(prominent: !choosingShortcut))
             }.disabled(organizer.busy)
-            IconStylePicker(organizer: organizer).disabled(organizer.busy)
+            if !choosingShortcut { IconStylePicker(organizer: organizer).disabled(organizer.busy) }
+            if !choosingShortcut && !quick.favorites.isEmpty { favoriteRow }
             if !organizer.message.isEmpty {
                 Label(tr(organizer.message), systemImage: "exclamationmark.circle")
                     .font(.callout).foregroundStyle(Theme.warning).frame(maxWidth: .infinity, alignment: .leading)
@@ -40,14 +40,7 @@ struct LayoutEditor: View {
             ForEach(MenuSection.allCases, id: \.self) { section in
                 sectionView(section)
             }
-            HStack {
-                Label(tr("新图标默认位置"), systemImage: "plus.app").foregroundStyle(Theme.quiet)
-                Spacer()
-                Picker(tr("新图标默认位置"), selection: $organizer.newItems) {
-                    Text(tr("跟随系统")).tag(MenuSection?.none)
-                    ForEach(MenuSection.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-                }.labelsHidden().fixedSize().disabled(organizer.busy)
-            }.padding(.top, 2)
+            if !choosingShortcut { newItemRow }
         }.padding(.horizontal, 6)
         .coordinateSpace(name: space)
         .overlay(alignment: .topLeading) {
@@ -64,6 +57,51 @@ struct LayoutEditor: View {
         }
     }
 
+    @ViewBuilder private var layoutActions: some View {
+        IconAction(title: tr("恢复上次确认的布局"), symbol: "arrow.counterclockwise.circle") {
+            if let checkpoint = organizer.checkpoint { organizer.recover(checkpoint) }
+        }.disabled(organizer.checkpoint == nil || organizer.items.isEmpty)
+        IconAction(title: tr("撤销上次排列"), symbol: "arrow.uturn.backward") {
+            if let previous = organizer.previous { organizer.recover(previous) }
+        }.disabled(organizer.previous == nil || organizer.items.isEmpty)
+        IconAction(title: tr("恢复初始布局"), symbol: "clock.arrow.circlepath") {
+            if let original = organizer.original { organizer.recover(original) }
+        }.disabled(organizer.original == nil || organizer.items.isEmpty)
+    }
+
+    private var favoriteRow: some View {
+        HStack(spacing: 8) {
+            Label(tr("常用"), systemImage: "star.fill").fontWeight(.medium)
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(quick.favorites, id: \.self) { key in
+                        let entry = organizer.items.first { $0.key == key }
+                        HStack(spacing: 3) {
+                            Button { quick.move(key, by: -1) } label: { Image(systemName: "chevron.left") }
+                                .disabled(quick.favorites.first == key).help(tr("向左移"))
+                            Text(entry?.shortName ?? ItemLink.title(key)).lineLimit(1).frame(maxWidth: 112)
+                            Button { quick.move(key, by: 1) } label: { Image(systemName: "chevron.right") }
+                                .disabled(quick.favorites.last == key).help(tr("向右移"))
+                            Button { quick.toggle(key) } label: { Image(systemName: "xmark.circle.fill") }
+                                .foregroundStyle(Theme.quiet).help(tr("取消收藏"))
+                        }.padding(.horizontal, 8).frame(height: 30).background(Theme.well, in: Capsule())
+                    }
+                }.buttonStyle(.plain).font(.system(size: 12))
+            }.scrollBounceBehavior(.basedOnSize)
+        }.frame(height: 36).foregroundStyle(Theme.tint)
+    }
+
+    private var newItemRow: some View {
+        HStack {
+            Label(tr("新图标默认位置"), systemImage: "plus.app").foregroundStyle(Theme.quiet)
+            Spacer()
+            Picker(tr("新图标默认位置"), selection: $organizer.newItems) {
+                Text(tr("跟随系统")).tag(MenuSection?.none)
+                ForEach(MenuSection.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+            }.labelsHidden().fixedSize().disabled(organizer.busy)
+        }.padding(.top, 2)
+    }
+
     private func sectionView(_ section: MenuSection) -> some View {
         let items = organizer.items.filter { $0.section == section }
         return VStack(alignment: .leading, spacing: 6) {
@@ -73,13 +111,17 @@ struct LayoutEditor: View {
             }.padding(.leading, 2)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 8), spacing: 4) {
                 ForEach(items) { item in
-                    if item.canMove {
+                    if choosingShortcut {
+                        Button { bind(item.key) } label: { tile(item) }
+                            .buttonStyle(.plain).disabled(!item.canLink || organizer.busy)
+                            .accessibilityLabel(item.displayName)
+                    } else if item.canMove {
                         tile(item)
                             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { frames[item.id] = $0 }
                             .opacity(dragging.map { at($0.startLocation)?.id == item.id } == true ? 0.35 : 1)
                             .gesture(drag(item))
                             .contextMenu { moveOptions(item) }
-                    } else { tile(item) }
+                    } else { tile(item).contextMenu { moveOptions(item) } }
                 }
             }
             .padding(6).frame(maxWidth: .infinity, minHeight: 66)
@@ -107,27 +149,47 @@ struct LayoutEditor: View {
                 } else if let image = item.icon {
                     Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
                 } else { Image(systemName: "app.dashed") }
-            }.frame(maxWidth: 64, minHeight: 28, maxHeight: 28)
+            }.frame(maxWidth: item.canLink && !item.alwaysHidden ? 48 : 64, minHeight: 28, maxHeight: 28)
+                .offset(x: item.canLink && !item.alwaysHidden ? -4 : 0)
             Text(item.shortName).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
         }
         .frame(maxWidth: .infinity, minHeight: 54)
         .background(dragging.map { at($0.location)?.id == item.id } == true ? Theme.tint.opacity(0.14) : .clear,
                     in: RoundedRectangle(cornerRadius: 7))
         .overlay(alignment: .topTrailing) {
-            if !item.canMove { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.quiet).padding(3) }
+            if item.canLink && !item.alwaysHidden && !choosingShortcut {
+                let saved = quick.favorites.contains(item.key)
+                Button { quick.toggle(item.key) } label: {
+                    Image(systemName: saved ? "star.fill" : "star").font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(saved ? Theme.tint : Theme.quiet.opacity(0.62))
+                        .frame(width: 16, height: 18).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(saved ? tr("取消收藏") : tr("加入常用"))
+            } else if !item.canMove { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.quiet).padding(3) }
         }
         .contentShape(Rectangle())
         .help([item.displayName, item.detail, item.canMove ? tr("拖动排序，或右键移动") : tr("位置固定或暂时无法区分")]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore).accessibilityLabel(item.displayName)
-        .accessibilityValue(item.section.title).accessibilityActions { if item.canMove { moveOptions(item) } }
+        .accessibilityValue(item.section.title).accessibilityActions { moveOptions(item) }
     }
 
     @ViewBuilder private func moveOptions(_ item: MenuEntry) -> some View {
-        ForEach(MenuSection.allCases, id: \.self) { section in
-            Button(tr("移到%@", section.title), systemImage: section.symbol) {
-                organizer.move(LayoutMove(key: item.key, section: section, before: nil))
-            }.disabled(item.section == section || organizer.busy)
+        if item.canLink {
+            if !item.alwaysHidden {
+                let saved = quick.favorites.contains(item.key)
+                Button(saved ? tr("取消收藏") : tr("加入常用"), systemImage: saved ? "star.slash" : "star") {
+                    quick.toggle(item.key)
+                }
+            }
+            Button(tr("设置快捷键…"), systemImage: "keyboard") { bind(item.key) }.disabled(organizer.busy)
+        }
+        if item.canMove {
+            Divider()
+            ForEach(MenuSection.allCases, id: \.self) { section in
+                Button(tr("移到%@", section.title), systemImage: section.symbol) {
+                    organizer.move(LayoutMove(key: item.key, section: section, before: nil))
+                }.disabled(item.section == section || organizer.busy)
+            }
         }
     }
 

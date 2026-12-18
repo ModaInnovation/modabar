@@ -19,6 +19,10 @@ struct MenuEntry: Identifiable {
     var obscured = false
     var overflowExpanded = false
     var recovered = false
+    var ambiguous = false
+    var canLink: Bool {
+        !key.isEmpty && !ambiguous && !isOverflow && (canMove || (isSystem && !key.hasSuffix("/")))
+    }
     var section: MenuSection { alwaysHidden ? .hidden : (inDrawer ? .drawer : .visible) }
     var showsInDrawer: Bool { !alwaysHidden && (inDrawer || obscured) }
 
@@ -67,6 +71,11 @@ struct MenuEntry: Identifiable {
     func containsTarget(at point: CGPoint) -> Bool {
         guard !obscured, frame.contains(point), let current = AX.frame(element), current.contains(point),
               NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return false }
+        if let stat {
+            let id = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
+            let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute) as? String ?? ""
+            guard StatModule.identify(identifier: id, title: title) == stat else { return false }
+        }
         var hit: AXUIElement?
         let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
         guard result == .success, let hit else { return false }
@@ -81,7 +90,7 @@ struct MenuEntry: Identifiable {
             let title = AX.read(hit, kAXTitleAttribute) as? String ?? ""
             return StatModule.identify(identifier: identifier, title: title) == stat
         }
-        return bounds == current && identifier == (AX.read(element, kAXIdentifierAttribute) as? String ?? "")
+        return !ambiguous && bounds == current && identifier == (AX.read(element, kAXIdentifierAttribute) as? String ?? "")
     }
 
     func activate() -> Bool {
@@ -198,7 +207,10 @@ enum MenuReader {
         let groups = Dictionary(grouping: items, by: \.key)
         for index in items.indices {
             let key = items[index].key
-            if key.isEmpty || groups[key]?.count != 1 { items[index].canMove = false }
+            if key.isEmpty || groups[key]?.count != 1 {
+                items[index].ambiguous = true
+                items[index].canMove = false
+            }
         }
     }
 

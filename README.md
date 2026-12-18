@@ -46,6 +46,14 @@ Choose **Organize Icons** in **Settings → Menu Bar**. Drag an icon to reorder 
 - Arrange iStat Menus modules individually. When you switch between the Setapp and standalone editions, modaBar matches recognized modules to their saved positions. If you run both editions, it manages their icons separately.
 - Choose **Menu bar icons** or **Full-color app icons** in **Settings → Menu Bar → Icon style** or **Organize Icons**. Both controls set the style for the editor and Second Menu Bar. For original menu bar icons, choose **Grant Access…** to allow Screen Recording. Images stay in memory on your Mac. Full-color app icons work without this permission. The second bar keeps distinct symbols and live readings for iStat Menus modules.
 
+### Favorites and quick access
+
+In **Organize Icons**, click a star or right-click an icon and choose **Add to Favorites**. Use the arrows to reorder favorites. They stay on the left of the second bar and scroll independently. Items in Always Hidden stay out of the second bar.
+
+Right-click an icon and choose **Set Shortcut…**, or go to **Shortcuts → Choose Icon…**. Release the recorded keys to open the running menu item. You can favorite and bind individual iStat Menus modules such as CPU and Network. Ambiguous items cannot be bound. Press Escape to cancel recording or Delete to clear a binding. Search accepts names, pinyin, and initials.
+
+The optional recent section shows up to three hidden items used during this session. Turning it off clears the list. You can also preview new hidden icons for 15 seconds. Both options are off by default. Use **Restore Last Confirmed Layout** in the editor to recover a saved arrangement.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut or gesture |

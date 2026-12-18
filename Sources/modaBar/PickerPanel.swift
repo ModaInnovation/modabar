@@ -1,12 +1,30 @@
 import AppKit
 import SwiftUI
 
+struct PhoneticIndex {
+    let spelling: String
+    let initials: String
+
+    init(_ name: String) {
+        let chinese = name.filter { $0.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) } }
+        let latin = chinese.isEmpty ? "" : chinese.applyingTransform(.mandarinToLatin, reverse: false) ?? ""
+        let words = latin.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).split(separator: " ")
+        spelling = words.joined()
+        initials = String(words.compactMap(\.first))
+    }
+
+    func matches(_ query: String) -> Bool {
+        !query.isEmpty && (spelling.contains(query) || initials.hasPrefix(query))
+    }
+}
+
 @MainActor
 final class MenuSearch: ObservableObject {
     struct Choice: Identifiable {
         let entry: MenuEntry
         let icon: NSImage?
         let ordinal: Int?
+        let phonetic: PhoneticIndex
         var title: String {
             guard let ordinal else { return entry.displayName }
             return tr("%@（%ld）", entry.displayName, ordinal)
@@ -30,11 +48,13 @@ final class MenuSearch: ObservableObject {
     var permission: (() -> Void)?
     var refreshAccess: (() -> Void)?
     var inline: (() -> Void)?
+    private var phonetics: [String: PhoneticIndex] = [:]
 
     var filtered: [Choice] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let latin = key.lowercased().filter { !$0.isWhitespace }
         return key.isEmpty ? choices : choices.filter {
-            $0.title.localizedStandardContains(key) || $0.entry.stat?.matchesSearch(key) == true
+            $0.title.localizedStandardContains(key) || $0.entry.stat?.matchesSearch(key) == true || $0.phonetic.matches(latin)
         }
     }
 
@@ -69,8 +89,12 @@ final class MenuSearch: ObservableObject {
             counts[name, default: 0] += 1
             let ordinal = (totals[name]?.count ?? 0) > 1 ? counts[name] : nil
             let icon = entry.systemSymbol == nil ? NSRunningApplication(processIdentifier: entry.pid)?.icon : nil
-            return Choice(entry: entry, icon: icon, ordinal: ordinal)
+            let source = entry.stat?.labelKey ?? name
+            let phonetic = phonetics[source] ?? PhoneticIndex(source)
+            phonetics[source] = phonetic
+            return Choice(entry: entry, icon: icon, ordinal: ordinal, phonetic: phonetic)
         }
+        if phonetics.count > 256 { phonetics.removeAll(keepingCapacity: true) }
         selected = 0
         busy = false
         if entries.isEmpty && access == .limited { showingGuide = true }
