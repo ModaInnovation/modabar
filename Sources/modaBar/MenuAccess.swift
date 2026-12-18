@@ -5,9 +5,9 @@ enum MenuAccess {
 
     var title: String {
         switch self {
-        case .basic: "基础模式"
-        case .limited: "仅部分 App"
-        case .full: "已完整授权"
+        case .basic: tr("基础模式")
+        case .limited: tr("仅部分 App")
+        case .full: tr("已完整授权")
         }
     }
 
@@ -69,6 +69,8 @@ enum AccessPane: String {
     case deviceControl = "设备控制和数据访问"
     case protection = "系统与 App 保护覆盖"
 
+    var title: String { tr(rawValue) }
+
     static var current: AccessPane {
         if #available(macOS 27.3, *) { return .protection }
         if #available(macOS 27, *) { return .deviceControl }
@@ -77,16 +79,16 @@ enum AccessPane: String {
 
     func steps(for access: MenuAccess) -> [String] {
         guard self == .protection else {
-            return ["在列表中找到 modaBar。若未列出，点「＋」从「应用程序」添加。",
-                    "打开 modaBar 旁的开关，按系统提示确认。"]
+            return [tr("在列表中找到 modaBar。若未列出，点「＋」从「应用程序」添加。"),
+                    tr("打开 modaBar 旁的开关，按系统提示确认。")]
         }
         var steps = [String]()
         if access == .limited {
-            steps.append("选中 modaBar，点「−」移除原来的单独授权。")
+            steps.append(tr("选中 modaBar，点「−」移除原来的单独授权。"))
         }
-        steps.append("点「＋」选择 modaBar。若未列出，点「选取 App…」从「应用程序」添加。")
-        steps.append("选择「覆盖系统保护」，逐项阅读并确认。")
-        steps.append("点「允许系统与 App 保护覆盖」，按提示完成身份验证。")
+        steps.append(tr("点「＋」选择 modaBar。若未列出，点「选取 App…」从「应用程序」添加。"))
+        steps.append(tr("选择「覆盖系统保护」，逐项阅读并确认。"))
+        steps.append(tr("点「允许系统与 App 保护覆盖」，按提示完成身份验证。"))
         return steps
     }
 }

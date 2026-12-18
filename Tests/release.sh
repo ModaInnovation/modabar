@@ -31,6 +31,11 @@ try key.rawRepresentation.base64EncodedData().write(to: URL(fileURLWithPath: "ke
 print(key.publicKey.rawRepresentation.base64EncodedString())')
 plutil -replace SUPublicEDKey -string "$public_key" "$plist"
 ./build.sh
+resources="$MODABAR_OUTPUT_DIR/modaBar.app/Contents/Resources"
+for strings in en.lproj/Localizable.strings en.lproj/InfoPlist.strings zh-Hans.lproj/InfoPlist.strings; do
+    plutil -lint -s "$resources/$strings"
+    cmp "Resources/$strings" "$resources/$strings"
+done
 export MODABAR_SIGNING_DIR="$work/keys"
 bash Scripts/appcast.sh
 xml="$MODABAR_OUTPUT_DIR/appcast.xml"

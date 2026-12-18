@@ -47,7 +47,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @Published private var crowded: Set<String> = []
     private var drawerCache: (display: Display, time: TimeInterval, entries: [MenuEntry], images: [UUID: NSImage])?
     private var usingDrawer = false
-    private var settings: NSWindow?
+    private var settings: SettingsWindow?
     private var hoverTimer: Timer?
     private var hoverStart: TimeInterval?
     private var hoverConsumed = false
@@ -104,6 +104,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshPermissions),
             name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(systemLocaleChanged),
+            name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshLanguage),
+            name: AppLocale.changed, object: AppLocale.shared)
         dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
             guard event.modifierFlags.contains(.command) else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -118,6 +122,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if login != .enabled || conflict != nil {
             showSettings()
         }
+    }
+
+    @objc private func systemLocaleChanged() { AppLocale.shared.refresh() }
+
+    @objc private func refreshLanguage() {
+        settings?.refreshLanguage()
+        strip.refreshLanguage()
+        picker.title = tr("modaBar 搜索菜单栏图标")
+        drawer.title = tr("modaBar 第二菜单栏")
+        if drawer.isVisible, let display = panelDisplay { showDrawer(on: display) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -359,7 +373,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         loginError = ""
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch { loginError = "请将 modaBar 放入「应用程序」后重试。\(error.localizedDescription)" }
+        } catch { loginError = error.localizedDescription }
         login = SMAppService.mainApp.status
         if login == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
@@ -471,7 +485,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             presentDrawer(cache.entries, images: cache.images, on: display, anchorX: x)
             return
         }
-        drawer.present(on: display, anchorX: x, message: "正在读取图标…")
+        drawer.present(on: display, anchorX: x, message: tr("正在读取图标…"))
         pendingScan = Task { [weak self] in
             guard let self else { return }
             let result = await self.drawerItems(on: display)
@@ -485,7 +499,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.drawerCache = (display, self.now, result.entries, images)
             }
             self.presentDrawer(entries, images: images, on: display, anchorX: x,
-                               message: result == nil ? "暂时无法读取图标" : "收纳区为空")
+                               message: result == nil ? tr("暂时无法读取图标") : tr("收纳区为空"))
         }
     }
 
@@ -512,7 +526,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func presentDrawer(_ entries: [MenuEntry], images: [UUID: NSImage], on display: Display,
-                               anchorX: CGFloat?, message: String = "收纳区为空") {
+                               anchorX: CGFloat?, message: String = tr("收纳区为空")) {
         drawer.present(on: display, anchorX: anchorX, entries: entries, images: images, message: message)
         scheduleFold()
         pendingScan = Task { [weak self] in
@@ -575,7 +589,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if !sent {
                 self.drawerCache = nil
                 if !intent.flags.isEmpty && !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
-                    self.drawer.present(on: display, anchorX: self.anchorX(on: display), message: "修饰键已松开，本次点击已取消")
+                    self.drawer.present(on: display, anchorX: self.anchorX(on: display), message: tr("修饰键已松开，本次点击已取消"))
                     self.usingDrawer = true
                     self.panelDisplay = display
                     self.folded = false
@@ -681,7 +695,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.picker.search.update(includesHidden ? items : items.filter { !$0.alwaysHidden })
             } else {
                 self.picker.search.busy = false
-                self.picker.search.message = "系统拒绝读取菜单栏。请检查「\(AccessPane.current.rawValue)」，然后重新打开 modaBar。"
+                self.picker.search.message = tr("系统拒绝读取菜单栏。请检查「%@」，然后重新打开 modaBar。", AccessPane.current.title)
             }
             self.scheduleFold()
         }
@@ -711,7 +725,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard self.access == .full else { return }
             self.pendingScan?.cancel()
             self.picker.search.busy = false
-            self.picker.search.message = "这个图标已移动或暂时无法打开，请刷新后重试。"
+            self.picker.search.message = tr("这个图标已移动或暂时无法打开，请刷新后重试。")
             self.scheduleFold()
         }
     }
@@ -809,16 +823,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             item.target = self
         }
-        add(folded ? "展开收纳区" : "收起左侧图标", folded ? "chevron.left" : "chevron.right", #selector(toggleFromMenu))
-        add("第二菜单栏", "menubar.dock.rectangle", #selector(drawerFromMenu))
-        add("搜索菜单栏图标…", "magnifyingglass", #selector(findFromMenu))
-        add(editingLayout ? "完成整理并收起" : "整理图标…", editingLayout ? "checkmark" : "slider.horizontal.3", #selector(editFromMenu))
+        add(folded ? tr("展开收纳区") : tr("收起左侧图标"), folded ? "chevron.left" : "chevron.right", #selector(toggleFromMenu))
+        add(tr("第二菜单栏"), "menubar.dock.rectangle", #selector(drawerFromMenu))
+        add(tr("搜索菜单栏图标…"), "magnifyingglass", #selector(findFromMenu))
+        add(editingLayout ? tr("完成整理并收起") : tr("整理图标…"), editingLayout ? "checkmark" : "slider.horizontal.3", #selector(editFromMenu))
         menu.addItem(.separator())
-        add("modaBar 设置…", "gearshape", #selector(settingsFromMenu), key: ",")
-        let update = UpdateCenter.shared.availableVersion.map { "更新至 \($0)…" } ?? "检测更新…"
+        add(tr("modaBar 设置…"), "gearshape", #selector(settingsFromMenu), key: ",")
+        let update = UpdateCenter.shared.availableVersion.map { tr("更新至 %@…", $0) } ?? tr("检测更新…")
         add(update, "arrow.triangle.2.circlepath", #selector(checkUpdates))
         menu.addItem(.separator())
-        add("退出 modaBar", "power", #selector(quit), key: "q")
+        add(tr("退出 modaBar"), "power", #selector(quit), key: "q")
         contextMenuVisible = true
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         contextMenuVisible = false

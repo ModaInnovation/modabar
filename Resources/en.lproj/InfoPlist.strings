@@ -1,0 +1,2 @@
+"NSAccessibilityUsageDescription" = "modaBar uses this access to find and arrange menu bar icons and open the menus you select. Basic hiding works without it.";
+"NSScreenCaptureUsageDescription" = "Show the original menu bar icons in Organize Icons and the Second Menu Bar. Images stay in memory on this Mac.";

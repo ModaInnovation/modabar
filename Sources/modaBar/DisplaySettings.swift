@@ -11,33 +11,35 @@ struct DisplaySettings: View {
                 HStack(spacing: 22) {
                     ScreenPreview(display: display, mode: resolved)
                     VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(display.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-                            let type = display.hasCutout ? "刘海屏" : display.builtIn ? "内建屏" : "外接屏"
-                            let resolution = "\(Int(display.frame.width)) × \(Int(display.frame.height))"
-                            Text(verbatim: "\(type) · \(resolution) · \(resolved.title)")
-                                .font(.system(size: 12)).foregroundStyle(Theme.quiet).lineLimit(1)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(display.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                                let type = display.hasCutout ? tr("刘海屏") : display.builtIn ? tr("内建屏") : tr("外接屏")
+                                let resolution = "\(Int(display.frame.width)) × \(Int(display.frame.height))"
+                                Text(verbatim: "\(type) · \(resolution) · \(resolved.title)")
+                                    .font(.system(size: 12)).foregroundStyle(Theme.quiet).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            Button(tr("打开第二栏")) { bar.showDrawer(on: display) }
+                                .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
+                                .accessibilityLabel(tr("在%@上打开第二菜单栏", display.name))
                         }
-                        Picker("展开方式", selection: Binding(get: { bar.mode(for: display) }, set: { bar.setMode($0, for: display) })) {
+                        Picker(tr("展开方式"), selection: Binding(get: { bar.mode(for: display) }, set: { bar.setMode($0, for: display) })) {
                             ForEach(RevealMode.allCases, id: \.self) { option in
                                 Text(option.title).tag(option)
                             }
-                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                        }.labelsHidden().pickerStyle(.segmented)
                     }
-                    Spacer(minLength: 0)
-                    Button("打开第二栏") { bar.showDrawer(on: display) }
-                        .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
-                        .accessibilityLabel("在\(display.name)上打开第二菜单栏")
                 }.padding(.vertical, 18)
                 Divider()
             }
-            SettingRow("菜单栏访问权限", "lock.shield") {
+            SettingRow(tr("菜单栏访问权限"), "lock.shield") {
                 if bar.access == .full {
                     Label(bar.access.title, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                        .help(AccessPane.current.rawValue)
+                        .help(AccessPane.current.title)
                 } else {
                     Text(bar.access.title).foregroundStyle(bar.access == .limited ? Theme.warning : Theme.quiet)
-                    Button("授权指引…", action: bar.showAccessGuide).buttonStyle(ActionStyle())
+                    Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
                         .disabled(bar.conflict != nil)
                 }
             }.font(.system(size: 13, weight: .medium)).padding(.top, 7)
@@ -98,7 +100,7 @@ private struct ScreenPreview: View {
         }
         .frame(width: 150, height: 98)
         .animation(reducedMotion ? nil : .snappy(duration: 0.2), value: mode)
-        .accessibilityElement(children: .ignore).accessibilityLabel("当前模式，" + mode.title)
-        .help("当前模式，" + mode.title)
+        .accessibilityElement(children: .ignore).accessibilityLabel(tr("当前模式，%@", mode.title))
+        .help(tr("当前模式，%@", mode.title))
     }
 }

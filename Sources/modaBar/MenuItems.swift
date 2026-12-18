@@ -22,10 +22,28 @@ struct MenuEntry: Identifiable {
     var section: MenuSection { alwaysHidden ? .hidden : (inDrawer ? .drawer : .visible) }
     var showsInDrawer: Bool { !alwaysHidden && (inDrawer || obscured) }
 
+    // 缓存中只保留原始名称。应用自己的标题和系统项目在显示时按当前语言生成。
+    var displayName: String {
+        if let stat { return "iStat Menus · " + stat.label }
+        if isOverflow { return tr("更多图标") }
+        guard isSystem else { return name }
+        switch systemSymbol {
+        case "battery.75percent": return tr("电池")
+        case "switch.2": return tr("控制中心")
+        case "speaker.wave.2": return tr("声音")
+        case "moon": return tr("专注模式")
+        case "point.3.connected.trianglepath.dotted": return tr("蓝牙")
+        case "display": return tr("显示器")
+        case "clock": return tr("时钟")
+        default: return name.isEmpty ? tr("系统菜单") : name
+        }
+    }
+
     var shortName: String {
-        let parts = name.components(separatedBy: " · ")
-        if !detail.isEmpty { return parts.last ?? name }
-        return parts.first ?? name
+        if stat == .memory && AppLocale.shared.language == .english { return tr("内存") }
+        if let stat { return stat.label }
+        let title = displayName
+        return title.components(separatedBy: " · ").first ?? title
     }
 
     var icon: NSImage? {
@@ -305,12 +323,12 @@ enum MenuReader {
         let isStat = bundle.lowercased().hasPrefix("com.bjango.istatmenus")
         let title = AX.read(element, kAXTitleAttribute) as? String ?? ""
         let module = isStat ? StatModule.identify(identifier: identifier, title: title.isEmpty ? label ?? "" : title) : nil
-        let appName = app.localizedName ?? app.bundleIdentifier ?? "菜单栏项目"
+        let appName = app.localizedName ?? app.bundleIdentifier ?? tr("菜单栏项目")
         let name: String
-        if let module {
-            name = "iStat Menus · " + module.label
+        if module != nil {
+            name = "iStat Menus"
         } else if system {
-            name = label?.prefix { !"，,\n".contains($0) }.description ?? "系统菜单"
+            name = label?.prefix { !"，,\n".contains($0) }.description ?? ""
         } else if let label, !label.isEmpty, label.count < 32, label != appName, !label.contains("\n") {
             name = appName + " · " + label
         } else {

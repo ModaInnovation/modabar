@@ -55,8 +55,8 @@ struct LiveReading: Equatable {
     }
 
     init(cpu: String, memory: String) {
-        self.title = "CPU 占用 \(cpu)，内存压力 \(memory)"
-        self.value = "CPU \(cpu)\n内存 \(memory)"
+        self.title = tr("CPU 占用 %@，内存压力 %@", cpu, memory)
+        self.value = tr("CPU %@\n内存 %@", cpu, memory)
     }
 
     static func sample(_ entries: [MenuEntry]) -> [UUID: LiveReading] {

@@ -48,7 +48,8 @@ struct MenuSearchTests {
         model.update([entry("Paste", drawer: false), first, second])
         #expect(model.filtered.first?.id == first.id)
         model.query = "  istat "
-        #expect(model.filtered.map(\.title) == ["iStat（1）", "iStat（2）"])
+        let titles = AppLocale.shared.language == .english ? ["iStat (1)", "iStat (2)"] : ["iStat（1）", "iStat（2）"]
+        #expect(model.filtered.map(\.title) == titles)
         var chosen: UUID?
         model.activate = { chosen = $0.id }
         model.move(by: -1)
@@ -87,6 +88,24 @@ struct MenuSearchTests {
         selected = nil
         model.choose()
         #expect(selected == nil)
+    }
+
+    @Test func findStatModuleInEitherLanguage() {
+        let model = MenuSearch()
+        var network = entry("iStat Menus", drawer: true)
+        network.stat = .network
+        network.key = "com.bjango.istatmenus-setapp.status/network"
+        var weather = entry("iStat Menus", drawer: true)
+        weather.stat = .weather
+        model.update([network, weather, entry("Paste", drawer: false)])
+        for query in ["网络", "Network", "network"] {
+            model.query = query
+            #expect(model.filtered.map(\.id) == [network.id])
+            #expect(model.filtered.first?.entry.key == network.key)
+        }
+        model.query = "天气"
+        #expect(model.filtered.map(\.id) == [weather.id])
+        #expect(model.filtered.first?.title == "iStat Menus · " + StatModule.weather.label)
     }
 
     @Test func duplicateShortcutDoesNotReplaceBinding() throws {

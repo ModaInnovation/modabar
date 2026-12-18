@@ -20,12 +20,12 @@ final class DrawerPanel: NSPanel {
         level = .popUpMenu
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        title = "modaBar 第二菜单栏"
+        title = tr("modaBar 第二菜单栏")
         isMovable = false
     }
 
     func present(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
-                 images: [UUID: NSImage] = [:], message: String = "收纳区为空") {
+                 images: [UUID: NSImage] = [:], message: String = tr("收纳区为空")) {
         selected = nil
         let row = NSView()
         var x: CGFloat = 0
@@ -67,12 +67,12 @@ final class DrawerPanel: NSPanel {
         let separator = NSBox(frame: CGRect(x: scroller.frame.maxX + 4, y: 12, width: 1, height: 22))
         separator.boxType = .separator
         background.addSubview(separator)
-        let find = NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "搜索菜单栏图标")!,
+        let find = NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: tr("搜索菜单栏图标"))!,
                             target: self, action: #selector(findItems))
         find.isBordered = false
         find.contentTintColor = .secondaryLabelColor
         find.frame = CGRect(x: placement.width - 41, y: 5, width: 34, height: 36)
-        find.toolTip = "搜索菜单栏图标"
+        find.toolTip = tr("搜索菜单栏图标")
         background.addSubview(find)
         contentView = background
         makeKeyAndOrderFront(nil)
@@ -156,7 +156,7 @@ private final class DrawerButton: NSButton {
         target = self
         action = #selector(press)
         update(LiveReading(entry: entry, title: entry.metric ?? entry.detail))
-        setAccessibilityLabel(entry.name)
+        setAccessibilityLabel(entry.displayName)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
@@ -178,7 +178,7 @@ private final class DrawerButton: NSButton {
             imagePosition = .imageOnly
         }
         let detail = entry.stat == nil ? next.value : next.title
-        toolTip = detail.isEmpty ? entry.name : entry.name + "\n" + detail
+        toolTip = detail.isEmpty ? entry.displayName : entry.displayName + "\n" + detail
         setAccessibilityValue(next.value)
     }
 

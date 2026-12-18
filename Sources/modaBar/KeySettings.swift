@@ -16,7 +16,7 @@ struct KeySettings: View {
                     Text(action.title).font(.system(size: 15, weight: .medium))
                     Spacer(minLength: 8)
                     if keys.failed.contains(action) {
-                        Text("已占用").font(.callout).foregroundStyle(Theme.warning)
+                        Text(tr("已占用")).font(.callout).foregroundStyle(Theme.warning)
                     }
                     Button {
                         if recording { keys.cancel() } else { keys.begin(action) }
@@ -24,7 +24,7 @@ struct KeySettings: View {
                         if recording {
                             HStack(spacing: 8) {
                                 Image(systemName: "keyboard")
-                                Text("录制中")
+                                Text(tr("录制中"))
                             }.padding(.horizontal, 14).frame(height: 33).foregroundStyle(Theme.tint)
                                 .background(Theme.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.tint))
@@ -39,9 +39,9 @@ struct KeySettings: View {
                                 .background(Theme.well, in: RoundedRectangle(cornerRadius: 7))
                         }
                     }.buttonStyle(.plain)
-                        .accessibilityLabel(action.title + "，" + (recording ? "录制中" : binding?.display ?? "未设置"))
-                        .help(recording ? "取消录制（Esc）" : "录制快捷键")
-                    IconAction(title: recording ? "取消录制" : "清除" + action.title + "快捷键", symbol: "xmark.circle.fill") {
+                        .accessibilityLabel(tr("%@，%@", action.title, recording ? tr("录制中") : binding?.display ?? tr("未设置")))
+                        .help(recording ? tr("取消录制（Esc）") : tr("录制快捷键"))
+                    IconAction(title: recording ? tr("取消录制") : tr("清除%@快捷键", action.title), symbol: "xmark.circle.fill") {
                         if recording { keys.cancel() } else { keys.assign(nil, to: action) }
                     }.disabled(binding == nil && !recording).opacity(binding != nil || recording ? 1 : 0)
                 }.frame(minHeight: 76)
@@ -53,7 +53,7 @@ struct KeySettings: View {
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button("恢复默认", action: keys.reset).buttonStyle(ActionStyle())
+                Button(tr("恢复默认"), action: keys.reset).buttonStyle(ActionStyle())
             }.padding(.top, 17)
         }.disabled(!enabled).padding(.horizontal, 9)
     }

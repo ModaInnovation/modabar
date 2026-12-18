@@ -1,51 +1,84 @@
-<img src="Resources/modaBar.png" width="104" alt="modaBar 应用图标">
+<h1 align="center">
+  <img src="Resources/modaBar.png" width="80" alt=""><br>
+  modaBar
+</h1>
 
-# modaBar
+<p align="center">
+  <strong>A native menu bar manager for Mac</strong><br>
+  Apple silicon · macOS 15 or later · Free and open source
+</p>
 
-modaBar 是一款面向 Apple 芯片 Mac 的菜单栏管理器，使用 Swift、AppKit 和 SwiftUI 构建。自动模式下，完整授权的刘海屏在摄像头下方打开第二菜单栏。外接显示器优先原位展开，前台应用菜单占用过多空间或系统出现溢出入口时切换到第二菜单栏。
+<p align="center">
+  <a href="https://github.com/ModaInnovation/modabar/releases/latest"><strong>Download for Mac</strong></a> ·
+  <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">Build history</a> ·
+  <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
+</p>
 
-[下载最新版](https://github.com/ModaInnovation/modabar/releases/latest) · [构建记录](https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml)
+Keep network speed in sight and bring up CPU usage when you need it. In **Settings → Menu Bar → Organize Icons**, drag the iStat Menus Network icon to **Always Visible**, CPU Usage to **Hidden**, and Weather to **Always Hidden**. Press **⌃⌥B** to show hidden icons or **⌃⌥F** to search for “Weather” or “天气” and open the original panel.
 
-## 安装和使用
+[Installation and updates](#installation-and-updates) · [Keyboard shortcuts](#keyboard-shortcuts) · [Displays and the Second Menu Bar](#displays-and-the-second-menu-bar) · [Menu bar access](#menu-bar-access) · [Build from source](#build-from-source)
 
-需要 macOS 15 或更新版本。打开 DMG，将 modaBar 拖入「应用程序」再启动。当前版本使用项目自签名证书，尚未通过 Apple 公证。正在使用 iBar Pro 时，退出它即可让 modaBar 接管菜单栏。
+## Installation and updates
 
-- 在「设置 → 菜单栏」中点「整理图标」，拖动图标调整顺序或移到其他区域，也可用右键菜单移动。点「完成」结束整理并收起图标。基础模式下可按住 ⌘ 在系统菜单栏拖动。
-- 常驻区一直显示，收纳区随箭头展开，始终隐藏区可通过 ⌃⌥F 搜索或重新整理。手动排列时，双竖线左侧为始终隐藏区，双竖线与单竖线之间为收纳区，箭头右侧为常驻区。
-- 首次整理会记住当前布局。之后新图标默认进入收纳区，可在整理页更改默认位置。系统固定项和无法唯一识别的项目带锁。iStat Menus 按模块区分，动态读数只在当前会话中显示。
-- 在整理页点「显示原始图标…」可选授予屏幕录制权限，整理页和第二菜单栏可显示读取时的图标原图。图像仅在内存中保留。跳过时使用 App 图标和模块符号。
-- 点击箭头或按 ⌃⌥B 展开或收起图标，右键点箭头打开菜单。默认 15 秒自动收起，支持悬停展开和自定义快捷键。
-- 按 ⌃⌥F 或按住 ⌥ 点箭头搜索图标。首次搜索会按系统版本显示授权指引，也可以点「先用基础收纳」原位展开。
-- 在「设置 → 显示器」中为每块屏幕选择展开方式。手动指定的方式优先，快捷键跟随指针所在屏幕。各屏共用原生图标顺序和收起状态，切屏或唤醒后重新计算可用区域。
-- iStat Menus 的网络、CPU、天气等模块可以分开放置。整理页可撤销上一次排列，或恢复首次记录的布局。从 Setapp 版切换到独立版时，按已识别的模块匹配原有位置。两个版本同时运行时分别管理。
+1. [Download the latest DMG](https://github.com/ModaInnovation/modabar/releases/latest), open it, and drag **modaBar** to **Applications**.
+2. Open modaBar from **Applications**. The app is self-signed and has not been notarized by Apple. If macOS blocks the first launch, go to **System Settings → Privacy & Security** and choose **Open Anyway** for modaBar.
+3. Click the menu bar arrow to show or hide icons. Right-click it to open Settings. If iBar Pro is running, quit it to let modaBar manage the menu bar.
 
-## 第二菜单栏
+**Language.** Go to **Settings → Menu Bar → Language** and choose **Follow System**, **简体中文**, or **English**. The change takes effect immediately and persists across launches. Follow System uses the first Chinese or English entry in your preferred languages and falls back to English.
 
-右键点箭头选择「第二菜单栏」，或在「设置 → 显示器」中为当前屏幕选中「第二菜单栏」，之后可直接点箭头或按 ⌃⌥B 打开。横排浮窗显示收纳区，滚轮和触控板可横向浏览，点放大镜可搜索所有区域。
+Since version 0.1.1, modaBar checks for updates daily by default using Sparkle. Right-click the arrow and choose **Check for Updates…** or go to **Settings → Updates**. Choose **Install and Relaunch** to download, verify, and install an update. If you’re using 0.1.0, install a newer DMG manually once.
 
-左键、右键或按住 Control 点击图标时，系统栏会临时展开。modaBar 重新定位图标，转发点击并将指针送回原处。菜单关闭后自动收起。要使用 Option 或 Shift，请按住对应按键直到菜单打开。macOS 27 会重新检查键盘状态，提前松开可能取消该次操作。键盘也可用左右方向键选择，回车打开，Esc 关闭。
+## Organize icons
 
-macOS 27 的「更多图标」可能把多个项目叠在同一位置。第二栏会保留可识别的项目，点击时临时展开系统入口并核实目标。系统省略坐标时，已确认的原生项目可尝试普通左键操作。需要右键或无法定位时，可以通过「更多图标」直接展开系统入口。
+Choose **Organize Icons** in **Settings → Menu Bar**. Drag an icon to reorder it or right-click to move it to another section. Click **Done** to finish and hide the icons. In Basic Mode, hold ⌘ and drag icons directly in the system menu bar.
 
-浮窗打开期间每秒读取一次 iStat Menus 各模块公开的数值。「综合」在 CPU 与内存压力均可用时显示两项摘要。其他 App 公开的计时、百分比和速率等短标题也会更新。仅提供图像的图标显示最近一次采集的外观。
+| Section | When icons appear | Position in the system menu bar |
+| --- | --- | --- |
+| Always Visible | During normal use | Right of the arrow |
+| Hidden | When you click the arrow, for 15 seconds by default | Between the double and single dividers |
+| Always Hidden | In search and the layout editor | Left of the double divider |
 
-## 菜单栏访问权限
+- modaBar remembers your initial layout. Undo the last arrangement or restore the original layout in the editor. New icons go to Hidden by default. You can change this in the editor. A lock marks a fixed item or one that modaBar can’t uniquely identify.
+- Arrange iStat Menus modules individually. When you switch between the Setapp and standalone editions, modaBar matches recognized modules to their saved positions. If you run both editions, it manages their icons separately.
+- Choose **Show Original Icons…** to allow Screen Recording and display the original artwork in the editor and Second Menu Bar. Images stay in memory on your Mac. You can also use app icons and module symbols without this permission.
 
-在「设置 → 显示器」查看授权范围。基础收纳可直接使用。完整授权允许 modaBar 控制整台 Mac 和所有 App，用于读取、排列菜单栏图标并打开选中的菜单。新安装的 App 通常也在授权范围内。
+## Keyboard shortcuts
 
-- macOS 27.3 及以上，在「隐私与安全 → 系统与 App 保护覆盖」点「＋」，选择「应用程序」中的 modaBar。若决定授予完整权限，选择「覆盖系统保护」，阅读并确认各项内容，再点「允许系统与 App 保护覆盖」并完成身份验证。
-- 选择特定 App 时，面板仅显示系统允许读取的项目。需要切换到完整授权时，可先移除原来的 modaBar 条目，再重新添加。详见 [Apple 的权限说明](https://support.apple.com/zh-cn/149699)。
-- macOS 27.0 至 27.2 在「设备控制和数据访问」中开启，较早系统在「辅助功能」中开启。
+| Action | Shortcut or gesture |
+| --- | --- |
+| Show or hide icons | ⌃⌥B or click the arrow |
+| Search all sections | ⌃⌥F or Option-click the arrow |
+| Select an icon | ← or → in the Second Menu Bar, ↑ or ↓ in search |
+| Open or close | Return to open, Esc to close |
+| Switch settings tabs | ⌘1 through ⌘4 |
 
-从搜索面板进入授权时，保留指引窗口，完成后会在原屏幕恢复搜索。若系统要求重启应用，请重新打开 modaBar。
+Change global shortcuts in **Settings → Shortcuts**. Under **Settings → Menu Bar**, adjust the automatic hiding delay or enable **Show icons on hover**. Hover over the arrow or just below the notch for half a second to reveal icons.
 
-## 软件更新
+## Displays and the Second Menu Bar
 
-从 0.1.1 开始，modaBar 默认每天通过 Sparkle 检测更新。右键点菜单栏箭头选择「检测更新」，或打开「设置 → 更新」。选择「安装并重启」后，应用会下载更新、校验签名并完成安装。使用 0.1.0 的用户需先手动安装一次新版。
+Choose **Auto**, **Inline**, or **Second Menu Bar** for each display in **Settings → Displays**. With full access, Auto opens the second bar below the camera on a notched MacBook. On external displays, icons expand inline until the active app’s menus take up too much room or the system shows the overflow control. A manual selection takes precedence. Shortcuts follow the pointer. Displays share the native icon order and collapsed state. modaBar recalculates the available space when displays change or your Mac wakes up.
 
-## 本机构建
+Right-click the arrow and choose **Second Menu Bar** to open it temporarily. Scroll horizontally using a mouse or trackpad, or click the magnifying glass to search all sections.
 
-在 Apple 芯片 Mac 上安装带 macOS 26 SDK 的 Xcode 26.3 或更新的开发工具，在仓库根目录执行以下命令。首次运行会下载 Sparkle 2.11.0 并校验 SHA-256。
+When you click, right-click, or Control-click an icon, modaBar briefly expands the system menu bar, locates the original icon, forwards the click, and returns the pointer. The bar folds away when the menu closes. Hold Option or Shift until the menu opens. macOS 27 checks the current keyboard state and releasing a modifier early may cancel the click.
+
+On macOS 27, **More Icons** can stack several items at the same position. modaBar keeps identifiable items in the second bar and opens the overflow control to verify the target before clicking. If the system omits an icon’s coordinates, a regular click may still work through its accessibility action. For a right-click or an item that can’t be located, open **More Icons** directly.
+
+While the second bar is open, modaBar reads the values exposed by iStat Menus once per second. **Combined** shows CPU usage and memory pressure when both are available. Short timers, percentages, and transfer rates from other apps also update. Image-only icons show the last captured artwork.
+
+## Menu bar access
+
+Check your access level in **Settings → Displays**. Basic hiding works immediately. Full access lets modaBar control your Mac and all apps, including newly installed apps in most cases. It uses this permission to read and arrange icons and open the menus you select.
+
+- **macOS 27.3 and later.** Open **System Settings → Privacy & Security → System & App Protection Override**. Click **+** and choose modaBar from Applications. For full access, choose **Bypass System Protections**, review and confirm each permission, then click **Allow System & App Protection Override** and authenticate.
+- **Selected apps.** Search shows the items macOS allows modaBar to read. To switch to full access, remove the existing modaBar entry and add it again. [Apple’s guide to these permissions](https://support.apple.com/en-us/149699)
+- **macOS 27.0 through 27.2.** Enable modaBar in **Device Control & Data Access**. On earlier versions, use **Accessibility**.
+
+If you opened the access guide from search, keep it open while granting permission. Search resumes on the original display. Reopen modaBar if macOS asks you to restart it.
+
+## Build from source
+
+On an Apple silicon Mac, install Xcode 26.3 or newer developer tools with the macOS 26 SDK. Run these commands from the repository root. The first build downloads Sparkle 2.11.0 and verifies its SHA-256 digest.
 
 ```bash
 bash Tests/run.sh
@@ -53,18 +86,18 @@ bash Tests/run.sh
 ./build.sh
 ```
 
-`setup-signing.sh` 创建专用自签名身份，后续构建直接运行 `./build.sh`。签名材料默认存放在 `~/agent-output/secrets/modaBar/build`，应用和安装包默认写入 `~/agent-output/apps/modaBar`。可通过 `MODABAR_SIGNING_DIR` 和 `MODABAR_OUTPUT_DIR` 覆盖这些位置。使用已有签名身份时设置 `MODABAR_SIGN_IDENTITY`。
+`setup-signing.sh` creates a dedicated self-signed identity. Run `./build.sh` for subsequent builds. Signing materials default to `~/agent-output/secrets/modaBar/build` and build products to `~/agent-output/apps/modaBar`. Override these with `MODABAR_SIGNING_DIR` and `MODABAR_OUTPUT_DIR`. Set `MODABAR_SIGN_IDENTITY` to use an existing signing identity.
 
-## 发布
+## Releases
 
-推送分支或提交 PR 时，GitHub Actions 并行编译和运行测试，再使用临时证书及更新密钥验证 DMG、清单签名和版本递增。主分支通过验证的编译产物保留 7 天。手动运行工作流可演练打包。
+GitHub Actions builds and tests pushes and pull requests in parallel, then uses temporary credentials to verify packaging, update signatures, and version ordering. Verified main-branch binaries are kept for seven days. You can also start a packaging rehearsal manually.
 
-检查主分支通过后，在对应提交上推送递增的 `v主版本.次版本.修订号` 标签。发布工作流核对标签和主分支历史，只复用同一仓库、同一提交、已通过主分支检查且摘要匹配的产物。缓存缺失时会重新测试和编译。
+Once the main-branch checks pass, push an increasing `vMAJOR.MINOR.PATCH` tag on the verified commit. The release workflow checks the tag and main-branch history. It reuses a verified binary only from a successful main-branch run in the same repository at the same commit with a matching digest. Otherwise it runs the tests and compiler again.
 
-首次发布的版本取自 `Resources/Info.plist`，后续版本取自标签。构建号在上一份已验签清单的基础上加一。若项目配置的构建号更高，则沿用项目配置。工作流用项目证书签名应用，用独立的 Ed25519 密钥签署安装包与 `appcast.xml`，并在核对 GitHub 草稿中的文件摘要后公开版本。
+The first release uses the version in `Resources/Info.plist`. Later releases use the tag and increment the build number in the previous signed feed, keeping the project’s build number if it’s higher. The workflow signs the app with the project certificate and signs the DMG and `appcast.xml` with a separate Ed25519 key. It verifies the uploaded draft assets before publishing.
 
-`macos-release` 环境限定版本标签，使用 `MODABAR_KEYCHAIN_BASE64`、`MODABAR_KEYCHAIN_PASSWORD` 和 `SPARKLE_PRIVATE_KEY` 三个环境密钥。独立发行时需在应用中配置自己的更新源和公钥，同时调整工作流中的仓库 ID 与发布测试中的下载地址。
+The `macos-release` environment is restricted to version tags and uses `MODABAR_KEYCHAIN_BASE64`, `MODABAR_KEYCHAIN_PASSWORD`, and `SPARKLE_PRIVATE_KEY`. For independent distribution, configure your own update feed and public key, then change the repository ID in the workflow and the download URLs in the release tests.
 
-## 许可证
+## License
 
 [Apache License 2.0](LICENSE)

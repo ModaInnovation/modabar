@@ -5,9 +5,9 @@ enum RevealMode: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .automatic: "自动"
-        case .inline: "原位展开"
-        case .panel: "第二菜单栏"
+        case .automatic: tr("自动")
+        case .inline: tr("原位展开")
+        case .panel: tr("第二菜单栏")
         }
     }
 }

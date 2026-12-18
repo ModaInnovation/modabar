@@ -6,7 +6,11 @@ final class MenuSearch: ObservableObject {
     struct Choice: Identifiable {
         let entry: MenuEntry
         let icon: NSImage?
-        let title: String
+        let ordinal: Int?
+        var title: String {
+            guard let ordinal else { return entry.displayName }
+            return tr("%@（%ld）", entry.displayName, ordinal)
+        }
         var id: UUID { entry.id }
     }
 
@@ -29,7 +33,9 @@ final class MenuSearch: ObservableObject {
 
     var filtered: [Choice] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? choices : choices.filter { $0.title.localizedStandardContains(key) }
+        return key.isEmpty ? choices : choices.filter {
+            $0.title.localizedStandardContains(key) || $0.entry.stat?.matchesSearch(key) == true
+        }
     }
 
     var panelHeight: CGFloat {
@@ -53,19 +59,17 @@ final class MenuSearch: ObservableObject {
     }
 
     func update(_ entries: [MenuEntry]) {
-        let totals = Dictionary(grouping: entries, by: \.name)
+        let totals = Dictionary(grouping: entries, by: \.displayName)
         var counts: [String: Int] = [:]
         let ordered = [MenuSection.drawer, .visible, .hidden].flatMap { section in
             entries.filter { $0.section == section }
         }
         choices = ordered.map { entry in
-            counts[entry.name, default: 0] += 1
-            var title = entry.name
-            if (totals[entry.name]?.count ?? 0) > 1 {
-                title += "（\(counts[entry.name] ?? 1)）"
-            }
+            let name = entry.displayName
+            counts[name, default: 0] += 1
+            let ordinal = (totals[name]?.count ?? 0) > 1 ? counts[name] : nil
             let icon = entry.systemSymbol == nil ? NSRunningApplication(processIdentifier: entry.pid)?.icon : nil
-            return Choice(entry: entry, icon: icon, title: title)
+            return Choice(entry: entry, icon: icon, ordinal: ordinal)
         }
         selected = 0
         busy = false
@@ -112,7 +116,7 @@ final class PickerPanel: NSPanel {
         level = .popUpMenu
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        title = "modaBar 搜索菜单栏图标"
+        title = tr("modaBar 搜索菜单栏图标")
         isMovable = false
     }
 
@@ -121,7 +125,8 @@ final class PickerPanel: NSPanel {
         isMovable = false
         isMovableByWindowBackground = false
         func placement(_ height: CGFloat) -> CGRect {
-            display.panelFrame(size: CGSize(width: 402, height: height), anchorX: anchorX)
+            let width: CGFloat = search.showingGuide && AppLocale.shared.language == .english ? 470 : 402
+            return display.panelFrame(size: CGSize(width: width, height: height), anchorX: anchorX)
         }
         setFrame(placement(search.panelHeight), display: false)
         let host = NSHostingView(rootView: SearchView(model: search) { [weak self] height in
@@ -132,7 +137,7 @@ final class PickerPanel: NSPanel {
                 next.origin.y = max(display.visibleFrame.minY, self.frame.maxY - next.height)
             }
             if self.frame != next { self.setFrame(next, display: true) }
-        })
+        }.appLocale())
         host.sizingOptions = []
         contentView = host
         makeKeyAndOrderFront(nil)
@@ -191,18 +196,18 @@ private struct SearchView: View {
                 Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 15)
                 HStack {
                     Button { model.inline?() } label: {
-                        Label("原位展开", systemImage: "menubar.rectangle")
+                        Label(tr("原位展开"), systemImage: "menubar.rectangle")
                     }.buttonStyle(.plain).foregroundStyle(Theme.quiet)
                     Spacer()
                     if model.access == .limited {
                         Button { model.showingGuide = true } label: {
-                            Label("仅部分 App", systemImage: "lock.shield")
-                        }.buttonStyle(.plain).foregroundStyle(Theme.tint).help("查看完整授权指引")
+                            Label(tr("仅部分 App"), systemImage: "lock.shield")
+                        }.buttonStyle(.plain).foregroundStyle(Theme.tint).help(tr("查看完整授权指引"))
                         Spacer()
                     }
                     if !model.filtered.isEmpty {
                         Button { model.choose() } label: {
-                            HStack(spacing: 7) { Text("打开"); KeyCap(text: "↩", compact: true) }
+                            HStack(spacing: 7) { Text(tr("打开")); KeyCap(text: "↩", compact: true) }
                         }.buttonStyle(.plain).foregroundStyle(Theme.ink)
                     }
                 }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 18).frame(height: PanelLayout.footerHeight)
@@ -235,13 +240,13 @@ private struct SearchView: View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.quiet)
                 .font(.system(size: 17, weight: .medium)).accessibilityHidden(true)
-            TextField("搜索菜单栏图标", text: $model.query)
+            TextField(tr("搜索菜单栏图标"), text: $model.query)
                 .font(.system(size: 16)).textFieldStyle(.plain).focused($focused).onSubmit { model.choose() }
             HStack(spacing: 1) {
                 if !model.query.isEmpty {
-                    IconAction(title: "清空搜索", symbol: "xmark.circle.fill") { model.query = ""; focused = true }
+                    IconAction(title: tr("清空搜索"), symbol: "xmark.circle.fill") { model.query = ""; focused = true }
                 }
-                IconAction(title: "刷新图标", symbol: "arrow.clockwise") { model.reload?(); focused = true }
+                IconAction(title: tr("刷新图标"), symbol: "arrow.clockwise") { model.reload?(); focused = true }
                     .disabled(model.busy)
                 closeButton
             }
@@ -249,22 +254,22 @@ private struct SearchView: View {
     }
 
     private var closeButton: some View {
-        IconAction(title: "关闭并收起", symbol: "xmark") { model.dismiss?() }
+        IconAction(title: tr("关闭并收起"), symbol: "xmark") { model.dismiss?() }
     }
 
     @ViewBuilder private var results: some View {
         let rows = model.filtered
         if model.busy {
-            ProgressView("正在读取菜单栏…").controlSize(.small).frame(maxHeight: .infinity)
+            ProgressView(tr("正在读取菜单栏…")).controlSize(.small).frame(maxHeight: .infinity)
         } else if !model.message.isEmpty || rows.isEmpty {
             VStack(spacing: 12) {
                 let retry = model.choices.isEmpty || !model.message.isEmpty
                 Image(systemName: retry ? "menubar.rectangle" : "magnifyingglass")
                     .font(.title).foregroundStyle(Theme.quiet)
-                Text(!model.message.isEmpty ? model.message : retry ? "暂未找到可操作的图标" : "没有匹配的图标")
+                Text(!model.message.isEmpty ? model.message : retry ? tr("暂未找到可操作的图标") : tr("没有匹配的图标"))
                     .multilineTextAlignment(.center).foregroundStyle(Theme.quiet)
                 if retry {
-                    Button("重新读取") { model.reload?() }.buttonStyle(ActionStyle())
+                    Button(tr("重新读取")) { model.reload?() }.buttonStyle(ActionStyle())
                 }
             }.padding(16).frame(maxHeight: .infinity)
         } else {
@@ -281,8 +286,9 @@ private struct SearchView: View {
                                 resultRow(choice, at: index)
                             }.id(choice.id)
                         }
-                    }.padding(PanelLayout.inset)
+                    }.padding(.horizontal, PanelLayout.inset)
                 }
+                .padding(.vertical, PanelLayout.inset)
                 .scrollBounceBehavior(.basedOnSize)
                 .onChange(of: model.selected) { _, index in
                     if rows.indices.contains(index) { proxy.scrollTo(rows[index].id) }
@@ -307,7 +313,7 @@ private struct SearchView: View {
                 }
                 Text(choice.title).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 3)
-                if choice.entry.isOverflow { Text("系统菜单").font(.caption).foregroundStyle(Theme.quiet) }
+                if choice.entry.isOverflow { Text(tr("系统菜单")).font(.caption).foregroundStyle(Theme.quiet) }
                 Image(systemName: "return").font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.tint).opacity(selected ? 1 : 0).accessibilityHidden(true)
             }

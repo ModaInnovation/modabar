@@ -5,9 +5,9 @@ enum MenuSection: String, CaseIterable, Codable {
 
     var title: String {
         switch self {
-        case .visible: "常驻区"
-        case .drawer: "收纳区"
-        case .hidden: "始终隐藏"
+        case .visible: tr("常驻区")
+        case .drawer: tr("收纳区")
+        case .hidden: tr("始终隐藏")
         }
     }
 
@@ -29,7 +29,13 @@ enum MenuSection: String, CaseIterable, Codable {
 enum StatModule: String, CaseIterable {
     case cpu, sensors, disks, battery, memory, network, weather, combined, time, gpu, fans
 
-    var label: String {
+    var label: String { tr(labelKey) }
+
+    func matchesSearch(_ query: String) -> Bool {
+        labelKey.localizedStandardContains(query) || AppLocale.englishString(labelKey).localizedStandardContains(query)
+    }
+
+    private var labelKey: String {
         switch self {
         case .cpu: "CPU 占用"
         case .sensors: "温度"

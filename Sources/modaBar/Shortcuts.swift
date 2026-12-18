@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 enum Action: String, CaseIterable, Codable {
     case toggle, find
 
-    var title: String { self == .toggle ? "展开或收起" : "搜索菜单栏图标" }
+    var title: String { self == .toggle ? tr("展开或收起") : tr("搜索菜单栏图标") }
 
     var standard: KeyCombo {
         KeyCombo(code: UInt32(self == .toggle ? kVK_ANSI_B : kVK_ANSI_F),
@@ -28,7 +28,7 @@ struct KeyCombo: Codable, Equatable {
         for (mask, symbol) in [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")] {
             if modifiers & UInt32(mask) != 0 { result.append(symbol) }
         }
-        return result + [name]
+        return result + [code == UInt32(kVK_Space) ? tr("空格") : name]
     }
 
     static func read(_ event: NSEvent) throws -> KeyCombo {
@@ -52,14 +52,14 @@ struct KeyCombo: Codable, Equatable {
             name = "F\(index + 1)"
         } else {
             guard !flags.intersection([.command, .control, .option]).isEmpty else {
-                throw KeyError("请搭配 ⌘、⌥ 或 ⌃，也可以单独使用功能键。")
+                throw KeyError(tr("请搭配 ⌘、⌥ 或 ⌃，也可以单独使用功能键。"))
             }
             if let symbol = special[code] {
                 name = symbol
             } else {
                 guard let text = event.characters(byApplyingModifiers: []) ?? event.charactersIgnoringModifiers,
                     text.count == 1, text.rangeOfCharacter(from: .controlCharacters) == nil
-                else { throw KeyError("请换一个按键。") }
+                else { throw KeyError(tr("请换一个按键。")) }
                 name = text.uppercased()
             }
         }
@@ -68,7 +68,7 @@ struct KeyCombo: Codable, Equatable {
             kVK_ANSI_W, kVK_ANSI_Q, kVK_ANSI_Comma, kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_Equal, kVK_ANSI_Minus,
         ]
         if (flags == .command && editing.contains(code)) || (flags == [.command, .shift] && code == kVK_ANSI_Z) {
-            throw KeyError("这个组合键用于编辑或窗口操作，请换一个。")
+            throw KeyError(tr("这个组合键用于编辑或窗口操作，请换一个。"))
         }
         return KeyCombo(code: UInt32(code), modifiers: mods, name: name)
     }
@@ -162,13 +162,13 @@ final class Shortcuts: ObservableObject {
 
     func assign(_ combo: KeyCombo?, to action: Action) {
         if let combo, let other = bindings.first(where: { $0.key != action && $0.value.id == combo.id }) {
-            message = "这个组合键已用于「\(other.key.title)」。"
+            message = tr("这个组合键已用于「%@」。", other.key.title)
             return
         }
         if bindings[action] == combo && !failed.contains(action) { cancel(); return }
         var replacement: EventHotKeyRef?
         if let combo {
-            guard let ref = register(combo) else { message = "这个组合键已被占用，请换一个。"; return }
+            guard let ref = register(combo) else { message = tr("这个组合键已被占用，请换一个。"); return }
             replacement = ref
         }
         if let old = registrations[action] { UnregisterEventHotKey(old) }

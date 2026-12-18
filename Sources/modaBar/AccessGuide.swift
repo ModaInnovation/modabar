@@ -10,16 +10,17 @@ struct AccessGuide: View {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.shield.fill").foregroundStyle(Theme.tint)
                         .font(.system(size: 23)).accessibilityHidden(true)
-                    Text(model.access == .limited ? "已授权部分 App" : "允许访问菜单栏图标")
+                    Text(model.access == .limited ? tr("已授权部分 App") : tr("允许访问菜单栏图标"))
                         .font(.system(size: 17, weight: .semibold))
                 }.padding(.trailing, 28)
                 Text(pane == .protection
-                     ? "完整授权允许 modaBar 控制整台 Mac 和所有 App，用于查找、排列图标并打开你选中的菜单。"
-                     : "允许 modaBar 读取其他 App 的菜单栏图标，打开你选中的菜单。")
+                     ? tr("完整授权允许 modaBar 控制整台 Mac 和所有 App，用于查找、排列图标并打开你选中的菜单。")
+                     : tr("允许 modaBar 读取其他 App 的菜单栏图标，打开你选中的菜单。"))
                     .foregroundStyle(Theme.quiet)
                 Divider()
-                Label("隐私与安全 → " + pane.rawValue, systemImage: "gearshape")
+                Label(tr("隐私与安全 → %@", pane.title), systemImage: "gearshape")
                     .font(.system(size: 13, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(pane.steps(for: model.access).enumerated()), id: \.offset) { index, text in
                         HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -30,19 +31,15 @@ struct AccessGuide: View {
                     }
                 }
                 if model.settingsUnavailable {
-                    Text("请手动打开「系统设置」，按上方路径授权。")
+                    Text(tr("请手动打开「系统设置」，按上方路径授权。"))
                         .foregroundStyle(Theme.warning)
                 } else if model.awaitingGrant {
-                    Label("正在等待系统确认…", systemImage: "clock")
+                    Label(tr("正在等待系统确认…"), systemImage: "clock")
                         .foregroundStyle(Theme.quiet)
                 }
-                HStack(spacing: 10) {
-                    Button("先用基础收纳") { model.inline?() }.buttonStyle(ActionStyle())
-                        .help("使用基础收纳，稍后再授权")
-                    Spacer(minLength: 0)
-                    Button(model.awaitingGrant ? "重新打开系统设置" : "打开系统设置",
-                           systemImage: "arrow.up.forward") { model.permission?() }
-                        .buttonStyle(ActionStyle(prominent: true))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { actions }
+                    VStack(alignment: .trailing, spacing: 10) { actions }
                 }.padding(.top, 3)
             }
             .font(.system(size: 13)).lineSpacing(2)
@@ -50,5 +47,14 @@ struct AccessGuide: View {
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { model.guideHeight = ceil($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(tr("先用基础收纳")) { model.inline?() }.buttonStyle(ActionStyle())
+            .help(tr("使用基础收纳，稍后再授权"))
+        Spacer(minLength: 0)
+        Button(model.awaitingGrant ? tr("重新打开系统设置") : tr("打开系统设置"),
+               systemImage: "arrow.up.forward") { model.permission?() }
+            .buttonStyle(ActionStyle(prominent: true))
     }
 }

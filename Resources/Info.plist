@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key><string>modaBar</string>
     <key>CFBundleExecutable</key><string>modaBar</string>
     <key>CFBundleIconFile</key><string>modaBar.icns</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>CFBundleShortVersionString</key><string>0.4.0</string>
     <key>SUFeedURL</key><string>https://github.com/ModaInnovation/modabar/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>APEFygsjfVhMnp/1xXDW3FzvcoDV7YT3yGrPEoJWbl4=</string>
@@ -19,7 +19,8 @@
     <key>SUAllowsAutomaticUpdates</key><false/>
     <key>SUEnableSystemProfiling</key><false/>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>

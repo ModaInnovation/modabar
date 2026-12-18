@@ -1,0 +1,2 @@
+"NSAccessibilityUsageDescription" = "modaBar 使用此权限查找和排列菜单栏图标，并打开你选中的菜单。基础收纳可直接使用。";
+"NSScreenCaptureUsageDescription" = "在第二菜单栏和整理图标时读取菜单栏图标的外观，图像仅在本机内存中使用。";

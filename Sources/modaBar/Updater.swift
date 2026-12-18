@@ -20,7 +20,7 @@ final class UpdateCenter: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUse
     @Published private(set) var canCheck = false
     @Published private(set) var lastCheck: Date?
     @Published private(set) var automatic = false
-    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+    var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? tr("开发版") }
 
     var availableVersion: String? {
         if case .available(let version) = phase { return version }
@@ -155,6 +155,7 @@ final class UpdateCenter: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUse
 
 struct UpdatePreferences: View {
     @ObservedObject var center = UpdateCenter.shared
+    @Environment(\.locale) private var locale
 
     var body: some View {
         VStack(spacing: 0) {
@@ -162,7 +163,7 @@ struct UpdatePreferences: View {
                 Image(nsImage: Theme.appIcon).resizable().frame(width: 92, height: 92)
                     .shadow(color: Theme.ink.opacity(0.08), radius: 6, y: 3).accessibilityHidden(true)
                 BrandName(size: 26)
-                Text("版本 \(center.version)").font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.quiet)
+                Text(tr("版本 %@", center.version)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.quiet)
             }.padding(.vertical, 15)
             status.font(.system(size: 13)).foregroundStyle(Theme.quiet)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -171,17 +172,17 @@ struct UpdatePreferences: View {
             }
             HStack(spacing: 12) { controls }.frame(minHeight: 34).padding(.top, 14).padding(.bottom, 24)
             Divider()
-            SettingRow("每天自动检测更新", "arrow.triangle.2.circlepath") {
-                Toggle("每天自动检测更新", isOn: Binding(get: { center.automatic }, set: center.setAutomatic))
+            SettingRow(tr("每天自动检测更新"), "arrow.triangle.2.circlepath") {
+                Toggle(tr("每天自动检测更新"), isOn: Binding(get: { center.automatic }, set: center.setAutomatic))
                     .labelsHidden()
             }
             Divider()
             HStack(spacing: 26) {
                 Link(destination: URL(string: "https://github.com/ModaInnovation/modabar/releases")!) {
-                    HStack(spacing: 4) { Text("版本记录"); Image(systemName: "arrow.up.right").font(.caption) }
+                    HStack(spacing: 4) { Text(tr("版本记录")); Image(systemName: "arrow.up.right").font(.caption) }
                 }
                 Link(destination: URL(string: "https://github.com/ModaInnovation/modabar")!) {
-                    HStack(spacing: 4) { Text("GitHub 仓库"); Image(systemName: "arrow.up.right").font(.caption) }
+                    HStack(spacing: 4) { Text(tr("GitHub 仓库")); Image(systemName: "arrow.up.right").font(.caption) }
                 }
             }.font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.quiet).padding(.top, 17)
         }.padding(.horizontal, 9)
@@ -191,17 +192,17 @@ struct UpdatePreferences: View {
         switch center.phase {
         case .idle:
             if let last = center.lastCheck {
-                Text("上次检测　\(last.formatted(date: .abbreviated, time: .shortened))")
+                Text(tr("上次检测　%@", last.formatted(.dateTime.year().month().day().hour().minute().locale(locale))))
             }
-        case .checking: Text("正在检测更新…")
-        case .current: Label("已是最新版本", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-        case .available(let version): Text("发现新版本 \(version)").foregroundStyle(Theme.tint)
-        case .downloading: Text("正在下载更新…")
-        case .extracting: Text("正在准备安装…")
-        case .ready: Text("更新已就绪")
-        case .installing: Text("正在安装更新…")
-        case .installed: Text("更新已安装")
-        case .failed(let message): Text(message).foregroundStyle(Theme.warning)
+        case .checking: Text(tr("正在检测更新…"))
+        case .current: Label(tr("已是最新版本"), systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
+        case .available(let version): Text(tr("发现新版本 %@", version)).foregroundStyle(Theme.tint)
+        case .downloading: Text(tr("正在下载更新…"))
+        case .extracting: Text(tr("正在准备安装…"))
+        case .ready: Text(tr("更新已就绪"))
+        case .installing: Text(tr("正在安装更新…"))
+        case .installed: Text(tr("更新已安装"))
+        case .failed(let message): Text(tr(message)).foregroundStyle(Theme.warning)
         }
     }
 
@@ -209,14 +210,14 @@ struct UpdatePreferences: View {
         switch center.phase {
         case .checking, .downloading:
             if center.progress == nil { ProgressView().controlSize(.small) }
-            Button("取消", action: center.cancel).buttonStyle(ActionStyle())
+            Button(tr("取消"), action: center.cancel).buttonStyle(ActionStyle())
         case .available, .ready:
-            Button("稍后", action: center.cancel).buttonStyle(ActionStyle())
-            Button("安装并重启", action: center.install).buttonStyle(ActionStyle(prominent: true))
+            Button(tr("稍后"), action: center.cancel).buttonStyle(ActionStyle())
+            Button(tr("安装并重启"), action: center.install).buttonStyle(ActionStyle(prominent: true))
         case .extracting, .installing:
             if center.progress == nil { ProgressView().controlSize(.small) }
         case .idle, .current, .installed, .failed:
-            Button("检测更新", action: center.check)
+            Button(tr("检测更新"), action: center.check)
                 .buttonStyle(ActionStyle(prominent: true)).disabled(!center.canCheck)
         }
     }

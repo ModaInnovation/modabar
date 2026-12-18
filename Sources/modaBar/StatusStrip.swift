@@ -73,8 +73,6 @@ final class StatusStrip: NSObject {
             item.autosaveName = name
             item.isVisible = true
             item.button?.setAccessibilityIdentifier(name)
-            item.button?.setAccessibilityLabel("始终隐藏分隔线")
-            item.button?.toolTip = "始终隐藏区在双竖线左侧"
             item.button?.target = self
             item.button?.action = #selector(click)
             hiddenItems.append(item)
@@ -119,12 +117,16 @@ final class StatusStrip: NSObject {
         draw()
     }
 
+    func refreshLanguage() { draw() }
+
     private func draw() {
         guard let plan else { return }
         for (index, item) in hiddenItems.enumerated() {
+            item.button?.setAccessibilityLabel(tr("始终隐藏分隔线"))
+            item.button?.toolTip = tr("始终隐藏区在双竖线左侧")
             if showingAll {
                 item.length = index == 0 ? 9 : 2
-                item.button?.image = index == 0 ? NSImage(systemSymbolName: "pause.fill", accessibilityDescription: "始终隐藏分隔线") : Self.separator(edge: false)
+                item.button?.image = index == 0 ? NSImage(systemSymbolName: "pause.fill", accessibilityDescription: tr("始终隐藏分隔线")) : Self.separator(edge: false)
             } else {
                 item.button?.image = nil
                 item.length = folded ? 1 : plan.length
@@ -135,19 +137,19 @@ final class StatusStrip: NSObject {
             let title: String
             if item === anchor {
                 item.length = 16
-                title = drawerVisible ? "收起第二菜单栏" : (folded ? "展开收纳区" : "收起左侧图标")
+                title = drawerVisible ? tr("收起第二菜单栏") : (folded ? tr("展开收纳区") : tr("收起左侧图标"))
                 let symbol = drawerVisible ? "chevron.up" : (folded ? "chevron.left" : "chevron.right")
                 let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
                 button.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .bold))
-                button.toolTip = "modaBar · " + title + "，右键打开菜单"
+                button.toolTip = tr("modaBar · %@，右键打开菜单", title)
             } else if folded {
-                title = "展开收纳区"
+                title = tr("展开收纳区")
                 button.image = nil
                 button.toolTip = nil
                 item.length = plan.length
             } else {
                 let edge = item === marker
-                title = edge ? "收纳区分隔线，按住 ⌘ 拖动图标到左边" : "分隔点"
+                title = edge ? tr("收纳区分隔线，按住 ⌘ 拖动图标到左边") : tr("分隔点")
                 item.length = edge ? 5 : 2
                 button.image = Self.separator(edge: edge)
                 button.toolTip = title

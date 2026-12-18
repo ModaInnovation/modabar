@@ -20,35 +20,35 @@ struct LayoutEditor: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Text("整理图标").font(.system(size: 17, weight: .semibold))
+                Text(tr("整理图标")).font(.system(size: 17, weight: .semibold))
                 if organizer.busy { ProgressView().controlSize(.small) }
                 Spacer()
                 if !organizer.canCapture {
-                    Button("显示原始图标…", systemImage: "camera.viewfinder", action: organizer.requestArtwork)
+                    Button(tr("显示原始图标…"), systemImage: "camera.viewfinder", action: organizer.requestArtwork)
                         .buttonStyle(.plain).foregroundStyle(Theme.tint)
-                        .help("允许屏幕录制后，整理图标和第二菜单栏可显示菜单栏原图")
+                        .help(tr("允许屏幕录制后，整理图标和第二菜单栏可显示菜单栏原图"))
                 }
-                IconAction(title: "撤销上次排列", symbol: "arrow.uturn.backward") {
+                IconAction(title: tr("撤销上次排列"), symbol: "arrow.uturn.backward") {
                     if let previous = organizer.previous { organizer.recover(previous) }
                 }.disabled(organizer.previous == nil || organizer.items.isEmpty)
-                IconAction(title: "恢复初始布局", symbol: "clock.arrow.circlepath") {
+                IconAction(title: tr("恢复初始布局"), symbol: "clock.arrow.circlepath") {
                     if let original = organizer.original { organizer.recover(original) }
                 }.disabled(organizer.original == nil || organizer.items.isEmpty)
-                IconAction(title: "刷新图标", symbol: "arrow.clockwise") { organizer.refresh() }
-                Button("完成", systemImage: "checkmark", action: done).buttonStyle(ActionStyle(prominent: true))
+                IconAction(title: tr("刷新图标"), symbol: "arrow.clockwise") { organizer.refresh() }
+                Button(tr("完成"), systemImage: "checkmark", action: done).buttonStyle(ActionStyle(prominent: true))
             }.disabled(organizer.busy)
             if !organizer.message.isEmpty {
-                Label(organizer.message, systemImage: "exclamationmark.circle")
+                Label(tr(organizer.message), systemImage: "exclamationmark.circle")
                     .font(.callout).foregroundStyle(Theme.warning).frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(MenuSection.allCases, id: \.self) { section in
                 sectionView(section)
             }
             HStack {
-                Label("新图标默认位置", systemImage: "plus.app").foregroundStyle(Theme.quiet)
+                Label(tr("新图标默认位置"), systemImage: "plus.app").foregroundStyle(Theme.quiet)
                 Spacer()
-                Picker("新图标默认位置", selection: $organizer.newItems) {
-                    Text("跟随系统").tag(MenuSection?.none)
+                Picker(tr("新图标默认位置"), selection: $organizer.newItems) {
+                    Text(tr("跟随系统")).tag(MenuSection?.none)
                     ForEach(MenuSection.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }.labelsHidden().fixedSize().disabled(organizer.busy)
             }.padding(.top, 2)
@@ -120,14 +120,15 @@ struct LayoutEditor: View {
             if !item.canMove { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.quiet).padding(3) }
         }
         .contentShape(Rectangle())
-        .help([item.name, item.detail, item.canMove ? "拖动排序，或右键移动" : "位置固定或暂时无法区分"].filter { !$0.isEmpty }.joined(separator: "\n"))
-        .accessibilityElement(children: .ignore).accessibilityLabel(item.name)
+        .help([item.displayName, item.detail, item.canMove ? tr("拖动排序，或右键移动") : tr("位置固定或暂时无法区分")]
+            .filter { !$0.isEmpty }.joined(separator: "\n"))
+        .accessibilityElement(children: .ignore).accessibilityLabel(item.displayName)
         .accessibilityValue(item.section.title).accessibilityActions { if item.canMove { moveOptions(item) } }
     }
 
     @ViewBuilder private func moveOptions(_ item: MenuEntry) -> some View {
         ForEach(MenuSection.allCases, id: \.self) { section in
-            Button("移到" + section.title, systemImage: section.symbol) {
+            Button(tr("移到%@", section.title), systemImage: section.symbol) {
                 organizer.move(LayoutMove(key: item.key, section: section, before: nil))
             }.disabled(item.section == section || organizer.busy)
         }

@@ -16,10 +16,13 @@ if let archive = ProcessInfo.processInfo.environment["MODABAR_SPARKLE_ARCHIVE"] 
 
 let package = Package(
     name: "modaBar",
+    defaultLocalization: "en",
     platforms: [.macOS(.v15)],
     targets: [
         sparkle,
-        .executableTarget(name: "modaBar", dependencies: ["Sparkle"]),
+        .executableTarget(name: "modaBar", dependencies: ["Sparkle"], resources: [
+            .process("../../Resources/en.lproj/Localizable.strings"),
+        ]),
         .testTarget(name: "modaBarTests", dependencies: ["modaBar"]),
     ],
     swiftLanguageModes: [.v5]

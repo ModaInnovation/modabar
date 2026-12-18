@@ -10,8 +10,8 @@ struct DesktopPreview: View {
     private var folded: Bool { bar.conflict == nil ? bar.folded : demoFolded }
     private var hasCutout: Bool { bar.settingsDisplay?.hasCutout == true }
     private var toggleLabel: String {
-        if bar.conflict != nil { return folded ? "预览展开" : "预览收起" }
-        return folded ? "展开收纳区" : "收起图标"
+        if bar.conflict != nil { return folded ? tr("预览展开") : tr("预览收起") }
+        return folded ? tr("展开收纳区") : tr("收起图标")
     }
 
     private func toggle() {
@@ -45,7 +45,7 @@ struct DesktopPreview: View {
                         Text(display.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).opacity(0.60)
                     }.frame(maxWidth: 190, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("显示器设置")
+                }.buttonStyle(.plain).help(tr("显示器设置"))
             }
             Spacer()
             HStack(spacing: hasCutout ? 10 : 15) {
@@ -59,7 +59,7 @@ struct DesktopPreview: View {
             .frame(width: hasCutout ? 62 : 137, height: 36).accessibilityHidden(true)
             .opacity(folded ? 0 : 1).offset(x: folded && !reducedMotion ? 84 : 0).clipped()
             .overlay(alignment: .bottom) {
-                if bar.editingLayout { zone("收纳区").offset(y: 37) }
+                if bar.editingLayout { zone(tr("收纳区")).offset(y: 37) }
             }
             HStack(spacing: 7) {
                 Capsule().frame(width: 1.5, height: 15).opacity(folded ? 0 : 0.55)
@@ -82,7 +82,7 @@ struct DesktopPreview: View {
             }
             .frame(height: 36).accessibilityHidden(true)
             .overlay(alignment: .bottom) {
-                if bar.editingLayout { zone("常驻区").offset(y: 37) }
+                if bar.editingLayout { zone(tr("常驻区")).offset(y: 37) }
             }
         }
         .font(.system(size: 14, weight: .medium))
@@ -104,10 +104,10 @@ struct DesktopPreview: View {
     private var controls: some View {
         HStack(spacing: 1) {
             if bar.editingLayout {
-                Label("整理中", systemImage: "command").padding(.horizontal, 12)
-                    .help("按住 ⌘ 拖动系统菜单栏的图标")
-                Button("完成", systemImage: "checkmark", action: bar.editLayout)
-                    .buttonStyle(ActionStyle(prominent: true)).help("完成整理并收起")
+                Label(tr("整理中"), systemImage: "command").padding(.horizontal, 12)
+                    .help(tr("按住 ⌘ 拖动系统菜单栏的图标"))
+                Button(tr("完成"), systemImage: "checkmark", action: bar.editLayout)
+                    .buttonStyle(ActionStyle(prominent: true)).help(tr("完成整理并收起"))
             } else {
                 Button(action: toggle) {
                     Label(toggleLabel, systemImage: folded ? "arrow.left" : "arrow.right.to.line.compact")
@@ -116,11 +116,11 @@ struct DesktopPreview: View {
                     Divider().frame(height: 15)
                     Button(action: bar.togglePanel) {
                         Image(systemName: "magnifyingglass")
-                    }.buttonStyle(DesktopButton()).help("搜索菜单栏图标").accessibilityLabel("搜索菜单栏图标")
+                    }.buttonStyle(DesktopButton()).help(tr("搜索菜单栏图标")).accessibilityLabel(tr("搜索菜单栏图标"))
                     Divider().frame(height: 15)
-                    Button("整理图标", systemImage: "slider.horizontal.3", action: bar.editLayout)
+                    Button(tr("整理图标"), systemImage: "slider.horizontal.3", action: bar.editLayout)
                         .buttonStyle(DesktopButton())
-                        .help("在常驻区、收纳区和始终隐藏区之间拖动图标")
+                        .help(tr("在常驻区、收纳区和始终隐藏区之间拖动图标"))
                 }
             }
         }

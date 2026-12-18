@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 final class SettingsWindow: NSWindow {
-    private static let width: CGFloat = 656
+    private static var width: CGFloat { AppLocale.shared.language == .english ? 720 : 656 }
     private unowned let controller: BarController
 
     init(controller: BarController) {
@@ -11,7 +11,7 @@ final class SettingsWindow: NSWindow {
         let initial = CGSize(width: Self.width, height: 502)
         super.init(contentRect: CGRect(origin: .zero, size: initial),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
-        title = "modaBar 设置"
+        title = tr("modaBar 设置")
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .none
@@ -23,19 +23,25 @@ final class SettingsWindow: NSWindow {
         backgroundColor = NSColor(Theme.canvas)
         let host = NSHostingView(rootView: SettingsView(bar: controller) { [weak self] height in
             self?.resize(to: height)
-        })
+        }.appLocale())
         host.safeAreaRegions = []
         host.sizingOptions = []
         contentView = host
         center()
     }
 
+    func refreshLanguage() {
+        title = tr("modaBar 设置")
+        resize(to: frame.height)
+    }
+
     // 切页时保持标题栏和鼠标下的导航位置稳定。
     private func resize(to height: CGFloat) {
         let limit = (screen ?? NSScreen.main)?.visibleFrame ?? frame
         let height = min(ceil(height), limit.height)
-        guard height > 0, abs(height - frame.height) >= 1 else { return }
-        let next = CGRect(x: frame.minX, y: max(frame.maxY - height, limit.minY), width: Self.width, height: height)
+        guard height > 0, abs(height - frame.height) >= 1 || frame.width != Self.width else { return }
+        let left = min(max(frame.minX, limit.minX), limit.maxX - Self.width)
+        let next = CGRect(x: left, y: max(frame.maxY - height, limit.minY), width: Self.width, height: height)
         setFrame(next, display: true, animate: isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
@@ -61,6 +67,8 @@ enum SettingsPage: String, CaseIterable {
     case displays = "显示器"
     case keys = "快捷键"
     case updates = "更新"
+
+    var title: String { tr(rawValue) }
 
     var icon: String {
         switch self {
@@ -97,10 +105,10 @@ private struct SettingsView: View {
                     if let conflict = bar.conflict, bar.page != .updates {
                         HStack(spacing: 9) {
                             Image(systemName: "pause.circle.fill").foregroundStyle(Theme.warning)
-                            Text("\(conflict) 正在管理菜单栏，modaBar 已暂停。")
+                            Text(tr("%@ 正在管理菜单栏，modaBar 已暂停。", conflict))
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
-                            IconAction(title: "重新检测", symbol: "arrow.clockwise", action: bar.checkConflict)
+                            IconAction(title: tr("重新检测"), symbol: "arrow.clockwise", action: bar.checkConflict)
                         }
                         .font(.system(size: 12)).foregroundStyle(Theme.quiet)
                         .padding(.horizontal, 10).padding(.vertical, 4)
@@ -147,11 +155,13 @@ private struct SettingsToolbar: View {
                         HStack(spacing: 6) {
                             Image(systemName: page.icon).font(.system(size: 14, weight: .medium))
                                 .frame(width: 18).accessibilityHidden(true)
-                            Text(page.rawValue).font(.system(size: 13, weight: current ? .semibold : .medium))
+                            Text(page.title).font(.system(size: 13, weight: current ? .semibold : .medium))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(current ? Theme.tint : Theme.quiet)
-                        .frame(width: page == .updates ? 77 : 89, height: 32)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: page == .updates ? 77 : 89, minHeight: 32)
+                        .fixedSize()
                         .background {
                             if current {
                                 Capsule().fill(.white)
@@ -168,22 +178,22 @@ private struct SettingsToolbar: View {
                     }
                     .buttonStyle(.plain).onHover { hover = $0 ? page : nil }
                     .accessibilityAddTraits(current ? .isSelected : [])
-                    .help(page == .updates ? "软件更新" : page.rawValue)
+                    .help(page == .updates ? tr("软件更新") : page.title)
                 }
             }
             .padding(3).background(Theme.well, in: Capsule())
             .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: bar.page)
             Menu {
-                Button("搜索菜单栏图标…", systemImage: "magnifyingglass", action: bar.togglePanel)
+                Button(tr("搜索菜单栏图标…"), systemImage: "magnifyingglass", action: bar.togglePanel)
                     .disabled(bar.conflict != nil)
-                Button("检测更新…", systemImage: "arrow.triangle.2.circlepath", action: bar.checkUpdates)
+                Button(tr("检测更新…"), systemImage: "arrow.triangle.2.circlepath", action: bar.checkUpdates)
                 Divider()
-                Button("退出 modaBar", systemImage: "power", action: bar.quit)
+                Button(tr("退出 modaBar"), systemImage: "power", action: bar.quit)
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold))
+                Label(tr("更多操作"), systemImage: "ellipsis").labelStyle(.iconOnly).font(.system(size: 15, weight: .bold))
                     .frame(width: 32, height: 32).background(Theme.well, in: Circle()).contentShape(Circle())
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(Theme.quiet)
-                .help("更多操作").accessibilityLabel("更多操作")
+                .help(tr("更多操作")).accessibilityLabel(tr("更多操作"))
         }
         .padding(.leading, 90).padding(.trailing, 21).padding(.bottom, 8)
     }
@@ -191,40 +201,50 @@ private struct SettingsToolbar: View {
 
 private struct GeneralSettings: View {
     @ObservedObject var bar: BarController
+    @Bindable private var appLocale = AppLocale.shared
 
     var body: some View {
         DesktopPreview(bar: bar)
         if bar.editingLayout {
-            SettingRow("在设置中拖拽图标", "hand.draw") {
-                Button("授权指引…", action: bar.showAccessGuide).buttonStyle(ActionStyle())
+            SettingRow(tr("在设置中拖拽图标"), "hand.draw") {
+                Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
             }.padding(.horizontal, 9)
         }
         VStack(spacing: 0) {
-            SettingRow("自动收起", "timer") {
-                Picker("自动收起", selection: $bar.delay) {
+            SettingRow(tr("语言"), "globe") {
+                Picker(tr("语言"), selection: $appLocale.preference) {
+                    Text(tr("跟随系统")).tag(AppLanguage.system)
+                    Text(verbatim: "简体中文").tag(AppLanguage.chinese)
+                    Text(verbatim: "English").tag(AppLanguage.english)
+                }.labelsHidden().fixedSize()
+            }
+            Divider().padding(.leading, 35)
+            SettingRow(tr("自动收起"), "timer") {
+                Picker(tr("自动收起"), selection: $bar.delay) {
                     ForEach([5, 10, 15, 30, 60, 0], id: \.self) { seconds in
-                        Text(seconds == 0 ? "从不" : "\(seconds) 秒后").tag(seconds)
+                        Text(seconds == 0 ? tr("从不") : tr("%ld 秒后", seconds)).tag(seconds)
                     }
                 }.labelsHidden().fixedSize().controlSize(.regular)
             }
             Divider().padding(.leading, 35)
-            SettingRow("悬停展开", "cursorarrow.rays", value: bar.hover ? "0.5 秒" : nil) {
-                Toggle("悬停展开", isOn: $bar.hover).labelsHidden()
-                    .help("鼠标停在菜单栏箭头或刘海下沿 0.5 秒后展开")
+            SettingRow(tr("悬停展开"), "cursorarrow.rays", value: bar.hover ? tr("0.5 秒") : nil) {
+                Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
+                    .help(tr("鼠标停在菜单栏箭头或刘海下沿 0.5 秒后展开"))
             }
             Divider().padding(.leading, 35)
-            SettingRow("启动时收起图标", "arrow.right.to.line.compact") {
-                Toggle("启动时收起图标", isOn: $bar.foldAtLaunch).labelsHidden()
+            SettingRow(tr("启动时收起图标"), "arrow.right.to.line.compact") {
+                Toggle(tr("启动时收起图标"), isOn: $bar.foldAtLaunch).labelsHidden()
             }
             Divider().padding(.leading, 35)
-            SettingRow("登录时启动", "power") {
+            SettingRow(tr("登录时启动"), "power") {
                 if bar.login == .requiresApproval {
-                    Button("前往批准") { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link)
+                    Button(tr("前往批准")) { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link)
                 }
-                Toggle("登录时启动", isOn: Binding(get: { bar.login == .enabled }, set: bar.setLogin)).labelsHidden()
+                Toggle(tr("登录时启动"), isOn: Binding(get: { bar.login == .enabled }, set: bar.setLogin)).labelsHidden()
             }
             if !bar.loginError.isEmpty {
-                Text(bar.loginError).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(tr("请将 modaBar 放入「应用程序」后重试。%@", bar.loginError))
+                    .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(.horizontal, 9)
     }
