@@ -11,7 +11,9 @@ struct MenuEntry: Identifiable {
     let inDrawer: Bool
 
     func activate() -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+        guard MenuAccess.current().permits(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier) else {
+            return false
+        }
         var currentPID: pid_t = 0
         guard AXUIElementGetPid(element, &currentPID) == .success, currentPID == pid,
               AX.read(element, kAXRoleAttribute) != nil else { return false }
@@ -48,13 +50,20 @@ private enum AX {
 }
 
 enum MenuReader {
-    static func entries(in region: CGRect, dividerX: CGFloat?) -> [MenuEntry] {
-        guard AXIsProcessTrusted() else { return [] }
-        if let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first {
-            let entries = agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX)
-            if !entries.isEmpty { return entries }
+    enum ReadError: Error { case accessDenied }
+
+    static func entries(in region: CGRect, dividerX: CGFloat?, access: MenuAccess) throws -> [MenuEntry] {
+        guard access != .basic else { throw ReadError.accessDenied }
+        let agentID = "com.apple.MenuBarAgent"
+        if let agent = NSRunningApplication.runningApplications(withBundleIdentifier: agentID).first {
+            if access.permits(agentID) {
+                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX, access: access)
+                if !entries.isEmpty { return entries }
+            }
             // 切换空间、自动隐藏菜单栏时，系统菜单栏窗口可能暂时没有尺寸。
-            let owners = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
+            let owners = NSWorkspace.shared.runningApplications.filter {
+                $0.activationPolicy != .prohibited && $0.bundleIdentifier != agentID && access.permits($0.bundleIdentifier)
+            }
             return applicationEntries(owners.map(\.processIdentifier), region: region, dividerX: dividerX)
         }
         let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
@@ -62,13 +71,17 @@ enum MenuReader {
             guard window[kCGWindowLayer as String] as? Int == NSWindow.Level.statusBar.rawValue else { return nil }
             return window[kCGWindowOwnerPID as String] as? pid_t
         })
-        return applicationEntries(Array(owners), region: region, dividerX: dividerX)
+        let permitted = owners.filter { access.permits(NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) }
+        return applicationEntries(Array(permitted), region: region, dividerX: dividerX)
     }
 
-    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?) -> [MenuEntry] {
+    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?, access: MenuAccess) throws -> [MenuEntry] {
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.35)
-        let windows = AX.read(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &value)
+        if status == .apiDisabled && access == .full { throw ReadError.accessDenied }
+        let windows = value as? [AXUIElement] ?? []
         var candidates: [(element: AXUIElement, rect: CGRect)] = []
         var overflow: MenuEntry?
         var boundary = dividerX
@@ -94,7 +107,7 @@ enum MenuReader {
                     guard let control = AX.children(child).first,
                           AX.read(control, kAXRoleAttribute) as? String == kAXMenuBarItemRole else { continue }
                     candidates.append((control, rect))
-                } else {
+                } else if access == .full || access.permits(NSRunningApplication(processIdentifier: owner)?.bundleIdentifier) {
                     candidates.append((child, rect))
                 }
             }

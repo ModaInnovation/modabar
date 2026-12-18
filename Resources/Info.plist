@@ -24,6 +24,6 @@
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSAccessibilityUsageDescription</key><string>在图标面板中查找菜单栏项目，并打开你选择的菜单。</string>
+    <key>NSAccessibilityUsageDescription</key><string>modaBar 使用此权限查找各个 App 的菜单栏图标，并打开你选中的菜单。基础收纳可直接使用。</string>
 </dict>
 </plist>

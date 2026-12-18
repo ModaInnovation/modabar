@@ -16,6 +16,9 @@ struct DisplayTests {
     @Test func testRoutingFollowsHardware() {
         #expect(desktop.resolve(.automatic) == .inline)
         #expect(notebook.resolve(.automatic) == .panel)
+        #expect(notebook.resolve(.automatic, access: .basic) == .inline)
+        #expect(notebook.resolve(.automatic, access: .limited) == .inline)
+        #expect(notebook.resolve(.panel, access: .basic) == .panel)
         #expect(desktop.resolve(.panel) == .panel)
         #expect(notebook.resolve(.inline) == .inline)
         let flat = Display(id: "b", name: "内建", builtIn: true, frame: desktop.frame,

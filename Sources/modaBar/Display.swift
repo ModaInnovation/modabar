@@ -43,8 +43,9 @@ struct Display: Identifiable, Equatable {
         return frame.width
     }
 
-    func resolve(_ mode: RevealMode) -> RevealMode {
-        mode == .automatic ? (hasCutout ? .panel : .inline) : mode
+    func resolve(_ mode: RevealMode, access: MenuAccess = .full) -> RevealMode {
+        guard mode == .automatic else { return mode }
+        return hasCutout && access == .full ? .panel : .inline
     }
 
     func isHoverTarget(_ point: CGPoint, anchor: CGRect?, displays: [Display]) -> Bool {

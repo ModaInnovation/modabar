@@ -8,7 +8,7 @@ struct DisplaySettings: View {
         VStack(spacing: 0) {
             ForEach(bar.displays) { display in
                 let mode = bar.mode(for: display)
-                let resolved = display.resolve(mode)
+                let resolved = display.resolve(mode, access: bar.access)
                 HStack(spacing: 22) {
                     ScreenPreview(display: display, mode: resolved)
                     VStack(alignment: .leading, spacing: 12) {
@@ -32,16 +32,18 @@ struct DisplaySettings: View {
                 }.padding(.vertical, 18)
                 Divider()
             }
-            SettingRow("辅助功能", "accessibility") {
-                if bar.trusted {
-                    Label("已开启", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                        .font(.system(size: 13, weight: .medium))
+            SettingRow("图标搜索权限", "lock.shield") {
+                if bar.access == .full {
+                    Label(bar.access.title, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
+                        .help(AccessPane.current.rawValue)
                 } else {
-                    Button("打开系统设置", action: bar.requestAccess).buttonStyle(ActionStyle())
-                        .help("允许 modaBar 读取菜单栏图标并打开菜单")
+                    Text(bar.access.title).foregroundStyle(bar.access == .limited ? Theme.warning : Theme.quiet)
+                    Button("授权指引…", action: bar.showAccessGuide).buttonStyle(ActionStyle())
+                        .disabled(bar.conflict != nil)
                 }
-            }.padding(.top, 7)
+            }.font(.system(size: 13, weight: .medium)).padding(.top, 7)
         }.padding(.horizontal, 9)
+            .onAppear { bar.refreshAccess() }
     }
 }
 

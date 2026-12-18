@@ -9,6 +9,38 @@ struct MenuSearchTests {
             element: AXUIElementCreateApplication(getpid()), isOverflow: false, inDrawer: drawer)
     }
 
+    @Test func scopedTrustIsNotFullAccess() {
+        #expect(MenuAccess.resolve(trusted: false, allApps: false) == .basic)
+        #expect(MenuAccess.resolve(trusted: true, allApps: false) == .limited)
+        #expect(MenuAccess.resolve(trusted: true, allApps: true) == .full)
+        #expect(MenuAccess.resolve(trusted: true, allApps: nil) == .full)
+        #expect(MenuAccess.resolve(trusted: false, allApps: nil) == .basic)
+        #expect(!MenuAccess.basic.permits("com.apple.MenuBarAgent"))
+        #expect(!MenuAccess.limited.permits(nil))
+    }
+
+    @Test func guideClearsStaleResultsAndRestoresQuery() {
+        let model = MenuSearch()
+        let paste = entry("Paste", drawer: true)
+        model.prepare(access: .limited, guideOnly: false, query: "paste")
+        model.update([paste])
+        #expect(!model.showingGuide)
+        #expect(model.filtered.count == 1)
+        model.prepare(access: .basic, guideOnly: false, query: model.query)
+        #expect(model.showingGuide && !model.busy && model.choices.isEmpty)
+        model.prepare(access: .limited, guideOnly: false, query: model.query)
+        model.update([])
+        #expect(model.showingGuide)
+        model.awaitingGrant = true
+        model.prepare(access: .full, guideOnly: false, query: model.query)
+        #expect(!model.showingGuide && !model.awaitingGrant && model.busy)
+        #expect(model.query == "paste")
+        model.update([paste])
+        #expect(model.filtered.first?.id == paste.id)
+        model.prepare(access: .limited, guideOnly: true, query: "")
+        #expect(model.showingGuide)
+    }
+
     @Test func findMultipleItemsOfOneApp() {
         let model = MenuSearch()
         let first = entry("iStat", drawer: true)
@@ -33,7 +65,7 @@ struct MenuSearchTests {
 
     @Test func filteredPanelFollowsVisibleGroupsAndSelection() {
         let model = MenuSearch()
-        model.trusted = true
+        model.access = .full
         let paste = entry("Paste", drawer: true)
         let others = (1...6).map { entry("Tool \($0)", drawer: false) }
         model.update([paste] + others)

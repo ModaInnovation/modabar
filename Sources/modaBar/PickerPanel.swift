@@ -15,11 +15,16 @@ final class MenuSearch: ObservableObject {
     @Published var busy = false
     @Published var choices: [Choice] = []
     @Published var message = ""
-    @Published var trusted = AXIsProcessTrusted()
+    @Published var access: MenuAccess = .basic
+    @Published var showingGuide = false
+    @Published var awaitingGrant = false
+    @Published var settingsUnavailable = false
+    @Published var guideHeight: CGFloat = 362
     var reload: (() -> Void)?
     var activate: ((MenuEntry) -> Void)?
     var dismiss: (() -> Void)?
     var permission: (() -> Void)?
+    var refreshAccess: (() -> Void)?
     var inline: (() -> Void)?
 
     var filtered: [Choice] {
@@ -28,12 +33,23 @@ final class MenuSearch: ObservableObject {
     }
 
     var panelHeight: CGFloat {
-        guard trusted else { return 184 }
+        if showingGuide { return guideHeight }
         let visible = filtered.prefix(6)
         guard !busy, message.isEmpty, !visible.isEmpty else { return 222 }
         let groups = visible.first?.entry.inDrawer == visible.last?.entry.inDrawer ? 1 : 2
         return PanelLayout.fixedHeight + CGFloat(visible.count) * PanelLayout.rowHeight
             + CGFloat(groups) * PanelLayout.headingHeight
+    }
+
+    func prepare(access: MenuAccess, guideOnly: Bool, query: String) {
+        self.access = access
+        self.query = query
+        showingGuide = guideOnly || access == .basic
+        awaitingGrant = false
+        settingsUnavailable = false
+        message = ""
+        busy = !showingGuide
+        choices = []
     }
 
     func update(_ entries: [MenuEntry]) {
@@ -51,6 +67,7 @@ final class MenuSearch: ObservableObject {
         }
         selected = 0
         busy = false
+        if entries.isEmpty && access == .limited { showingGuide = true }
     }
 
     func move(by offset: Int) {
@@ -60,6 +77,7 @@ final class MenuSearch: ObservableObject {
     }
 
     func choose() {
+        guard !showingGuide else { return }
         let results = filtered
         guard results.indices.contains(selected) else { return }
         activate?(results[selected].entry)
@@ -97,18 +115,20 @@ final class PickerPanel: NSPanel {
     }
 
     func present(on display: Display, anchorX: CGFloat?) {
-        search.trusted = AXIsProcessTrusted()
-        search.query = ""
-        search.message = ""
-        search.busy = search.trusted
-        search.choices = []
+        level = .popUpMenu
+        isMovable = false
+        isMovableByWindowBackground = false
         func placement(_ height: CGFloat) -> CGRect {
             display.panelFrame(size: CGSize(width: 402, height: height), anchorX: anchorX)
         }
         setFrame(placement(search.panelHeight), display: false)
         let host = NSHostingView(rootView: SearchView(model: search) { [weak self] height in
             guard let self, self.isVisible else { return }
-            let next = placement(height)
+            var next = placement(height)
+            if self.search.awaitingGrant {
+                next.origin.x = self.frame.minX
+                next.origin.y = max(display.visibleFrame.minY, self.frame.maxY - next.height)
+            }
             if self.frame != next { self.setFrame(next, display: true) }
         })
         host.sizingOptions = []
@@ -129,6 +149,14 @@ final class PickerPanel: NSPanel {
         }
     }
 
+    func moveBesideSettings(on display: Display) {
+        level = .floating
+        isMovable = true
+        isMovableByWindowBackground = true
+        let bounds = display.visibleFrame.insetBy(dx: 12, dy: 12)
+        setFrameTopLeftPoint(NSPoint(x: max(bounds.minX, bounds.maxX - frame.width), y: bounds.maxY))
+    }
+
     func hide() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
@@ -137,6 +165,8 @@ final class PickerPanel: NSPanel {
         search.choices = []
         search.query = ""
         search.busy = false
+        search.awaitingGrant = false
+        search.showingGuide = false
     }
 }
 
@@ -149,7 +179,10 @@ private struct SearchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.trusted {
+            if model.showingGuide {
+                AccessGuide(model: model)
+                    .overlay(alignment: .topTrailing) { closeButton.padding(11) }
+            } else {
                 searchField
                 Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 15)
                 results
@@ -159,14 +192,18 @@ private struct SearchView: View {
                         Label("原位展开", systemImage: "menubar.rectangle")
                     }.buttonStyle(.plain).foregroundStyle(Theme.quiet)
                     Spacer()
+                    if model.access == .limited {
+                        Button { model.showingGuide = true } label: {
+                            Label("仅部分 App", systemImage: "lock.shield")
+                        }.buttonStyle(.plain).foregroundStyle(Theme.tint).help("查看完整授权指引")
+                        Spacer()
+                    }
                     if !model.filtered.isEmpty {
                         Button { model.choose() } label: {
                             HStack(spacing: 7) { Text("打开"); KeyCap(text: "↩", compact: true) }
                         }.buttonStyle(.plain).foregroundStyle(Theme.ink)
                     }
                 }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 18).frame(height: PanelLayout.footerHeight)
-            } else {
-                permission
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -181,8 +218,15 @@ private struct SearchView: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
             .strokeBorder(Theme.line, lineWidth: 0.6).allowsHitTesting(false))
         .tint(Theme.tint).preferredColorScheme(.light).foregroundStyle(Theme.ink)
-        .onAppear { focused = model.trusted }
-        .onChange(of: model.panelHeight) { _, height in resize(height) }
+        .onAppear { focused = !model.showingGuide }
+        .onChange(of: model.panelHeight, initial: true) { _, height in resize(height) }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                model.refreshAccess?()
+            }
+        }
     }
 
     private var searchField: some View {
@@ -204,19 +248,6 @@ private struct SearchView: View {
 
     private var closeButton: some View {
         IconAction(title: "关闭并收起", symbol: "xmark") { model.dismiss?() }
-    }
-
-    private var permission: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "accessibility").font(.system(size: 30, weight: .medium))
-                .foregroundStyle(Theme.tint).accessibilityHidden(true)
-            Text("图标搜索需要辅助功能权限").font(.system(size: 16, weight: .semibold))
-            HStack(spacing: 10) {
-                Button("原位展开") { model.inline?() }.buttonStyle(ActionStyle())
-                Button("打开系统设置") { model.permission?() }.buttonStyle(ActionStyle(prominent: true))
-            }.padding(.top, 6)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .topTrailing) { closeButton.padding(11) }
     }
 
     @ViewBuilder private var results: some View {

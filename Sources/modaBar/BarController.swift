@@ -13,7 +13,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @Published private(set) var editingLayout = false
     @Published private(set) var conflict: String?
     @Published var page = SettingsPage.general
-    @Published private(set) var trusted = AXIsProcessTrusted()
+    @Published private(set) var access = MenuAccess.current()
     @Published private(set) var login = SMAppService.mainApp.status
     @Published var loginError = ""
     @Published var delay = UserDefaults.standard.object(forKey: "delay") as? Int ?? 15 {
@@ -37,6 +37,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var autoFold = AutoFold()
     private var pendingScan: Task<Void, Never>?
     private var panelDisplay: Display?
+    private var guideOnly = false
     private var mouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var dragMonitor: Any?
@@ -53,11 +54,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard let self else { return }
             if action == .find { self.togglePanel() } else { self.toggle() }
         }
-        picker.search.dismiss = { [weak self] in self?.collapse() }
+        picker.search.dismiss = { [weak self] in self?.dismissPanel() }
         picker.search.inline = { [weak self] in self?.revealInline() }
         picker.search.activate = { [weak self] entry in self?.open(entry) }
         picker.search.reload = { [weak self] in self?.readPanel() }
         picker.search.permission = { [weak self] in self?.requestAccess() }
+        picker.search.refreshAccess = { [weak self] in self?.refreshAccess() }
         let workspace = NSWorkspace.shared.notificationCenter
         // 仅驻留菜单栏的应用可能没有普通应用的启动和退出通知。
         runningApps = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
@@ -138,7 +140,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let updated = Display.current()
         guard !updated.isEmpty else { return }
         let wasFolded = folded
-        if panelDisplay != nil { hidePanel() }
+        let keepGuide = picker.search.awaitingGrant && updated.contains { $0 == panelDisplay }
+        if panelDisplay != nil && !keepGuide { hidePanel() }
         displays = updated
         settingsScreen = settings?.screen?.frame
         guard conflict == nil else { return }
@@ -148,20 +151,46 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     @objc func refreshPermissions() {
-        trusted = AXIsProcessTrusted()
         login = SMAppService.mainApp.status
         checkConflict()
+        refreshAccess()
     }
 
-    func requestAccess() {
-        if panelDisplay != nil { revealInline() }
-        if !AXIsProcessTrusted() {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                NSWorkspace.shared.open(url)
-            }
+    func refreshAccess() {
+        let updated = MenuAccess.current()
+        guard updated != access else { return }
+        access = updated
+        guard let display = panelDisplay else { return }
+        if guideOnly && updated == .full {
+            dismissPanel()
+        } else if picker.search.showingGuide && (guideOnly || updated == .basic) {
+            picker.search.access = updated
+            picker.search.choices = []
+        } else {
+            showPanel(on: display, query: picker.search.query)
         }
+    }
+
+    func showAccessGuide() {
+        guard let display = settingsDisplay else { return }
+        showPanel(on: display, guideOnly: true)
+    }
+
+    private func dismissPanel() {
+        if guideOnly {
+            hidePanel()
+            scheduleFold()
+        } else {
+            collapse()
+        }
+    }
+
+    private func requestAccess() {
+        refreshAccess()
+        guard let display = panelDisplay, picker.search.showingGuide else { return }
+        picker.search.awaitingGrant = true
+        picker.moveBesideSettings(on: display)
+        picker.search.settingsUnavailable = !MenuAccess.openSettings()
     }
 
     func setLogin(_ enabled: Bool) {
@@ -210,7 +239,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private func expand() {
         guard let display = targetDisplay else { return }
-        if display.resolve(mode(for: display)) == .panel { showPanel(on: display) } else { revealInline() }
+        refreshAccess()
+        if display.resolve(mode(for: display), access: access) == .panel {
+            showPanel(on: display)
+        } else {
+            revealInline()
+        }
     }
 
     func revealInline() {
@@ -246,24 +280,27 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if panelDisplay != nil { collapse() } else { showPanel(on: display) }
     }
 
-    func showPanel(on display: Display) {
+    func showPanel(on display: Display, guideOnly: Bool = false, query: String = "") {
         guard conflict == nil else { return }
-        revealInline()
+        access = MenuAccess.current()
+        guard !guideOnly || access != .full else { return }
+        if guideOnly { hidePanel() } else { revealInline() }
         foldTimer?.invalidate()
-        trusted = AXIsProcessTrusted()
+        self.guideOnly = guideOnly
         panelDisplay = display
+        picker.search.prepare(access: access, guideOnly: guideOnly, query: query)
         picker.present(on: display, anchorX: anchorX(on: display))
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.panelDisplay != nil else { return }
-            if self.displays.contains(where: { $0.menuRegion.contains(NSEvent.mouseLocation) }) {
+            guard let self, self.panelDisplay != nil, !self.picker.search.awaitingGrant else { return }
+            if !self.guideOnly && self.displays.contains(where: { $0.menuRegion.contains(NSEvent.mouseLocation) }) {
                 self.revealInline()
-            } else { self.collapse() }
+            } else { self.dismissPanel() }
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            if let self, event.window !== self.picker, event.window === self.settings { self.collapse() }
+            if let self, event.window !== self.picker, event.window === self.settings { self.dismissPanel() }
             return event
         }
-        if trusted { readPanel(afterExpansion: true) } else { scheduleFold() }
+        if !picker.search.showingGuide { readPanel(afterExpansion: true) }
     }
 
     private func hidePanel() {
@@ -275,11 +312,14 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         mouseMonitor = nil
         localMouseMonitor = nil
         panelDisplay = nil
+        guideOnly = false
         picker.hide()
     }
 
     private func readPanel(afterExpansion: Bool = false) {
         guard let display = panelDisplay, let primary = displays.first else { return }
+        let scope = access
+        guard scope == MenuAccess.current() else { refreshAccess(); return }
         pendingScan?.cancel()
         readGeneration += 1
         let generation = readGeneration
@@ -294,22 +334,31 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let boundary = self.strip.markerFrame.flatMap { $0.intersects(display.menuRegion) ? $0.midX : nil }
             let region = display.quartzBar(primaryTop: primary.frame.maxY)
             let result = await Task.detached(priority: .userInitiated) {
-                MenuReader.entries(in: region, dividerX: boundary)
+                try? MenuReader.entries(in: region, dividerX: boundary, access: scope)
             }.value
             guard !Task.isCancelled, self.readGeneration == generation else { return }
-            self.picker.search.update(result)
+            guard scope == MenuAccess.current() else { self.refreshAccess(); return }
+            if let result {
+                self.picker.search.update(result)
+            } else {
+                self.picker.search.busy = false
+                self.picker.search.message = "系统拒绝读取菜单栏。请检查「\(AccessPane.current.rawValue)」，然后重新打开 modaBar。"
+            }
             self.scheduleFold()
         }
     }
 
     private func open(_ entry: MenuEntry) {
         guard let display = panelDisplay else { return }
+        guard access == MenuAccess.current() else { refreshAccess(); return }
+        let previousQuery = picker.search.query
         revealInline()
         let generation = readGeneration
         Task { @MainActor [weak self] in
             let success = await Task.detached(priority: .userInitiated) { entry.activate() }.value
             guard let self, !success, self.readGeneration == generation else { return }
-            self.showPanel(on: display)
+            self.showPanel(on: display, query: previousQuery)
+            guard self.access == .full else { return }
             self.pendingScan?.cancel()
             self.picker.search.busy = false
             self.picker.search.message = "这个图标已移动或暂时无法打开，请刷新后重试。"
@@ -331,7 +380,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private func checkFold() {
         let cursor = NSEvent.mouseLocation
-        let busy = contextMenuVisible || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
+        let busy = contextMenuVisible || picker.search.showingGuide
+            || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
             || displays.contains { $0.menuRegion.contains(cursor) }
             || (picker.isVisible && (picker.frame.contains(cursor) || !picker.search.query.isEmpty))
         if autoFold.isDue(now: now, delay: delay, busy: busy) {
@@ -389,6 +439,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     func windowWillClose(_ notification: Notification) {
         shortcuts.cancel()
+        if guideOnly { dismissPanel() }
         if editingLayout { collapse() }
     }
 
