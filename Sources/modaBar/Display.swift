@@ -1,0 +1,119 @@
+import AppKit
+
+enum RevealMode: String, CaseIterable {
+    case automatic, inline, panel
+
+    var title: String {
+        switch self {
+        case .automatic: "自动"
+        case .inline: "原位展开"
+        case .panel: "图标面板"
+        }
+    }
+}
+
+struct Display: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let builtIn: Bool
+    let frame: CGRect
+    let visibleFrame: CGRect
+    let topInset: CGFloat
+    let rightArea: CGRect?
+    let leftArea: CGRect?
+
+    var hasCutout: Bool {
+        if topInset > 0 { return true }
+        guard let leftArea, let rightArea, !leftArea.isEmpty, !rightArea.isEmpty else { return false }
+        return leftArea.maxX < rightArea.minX
+    }
+
+    var barHeight: CGFloat {
+        let inset = frame.maxY - visibleFrame.maxY
+        let reserved = (18...64).contains(inset) ? inset : 0
+        return max(reserved, topInset, 24)
+    }
+
+    var menuRegion: CGRect {
+        CGRect(x: frame.minX, y: frame.maxY - barHeight, width: frame.width, height: barHeight)
+    }
+
+    var statusWidth: CGFloat {
+        if hasCutout, let rightArea, rightArea.width > 0 { return min(rightArea.width, frame.width) }
+        return frame.width
+    }
+
+    func resolve(_ mode: RevealMode) -> RevealMode {
+        mode == .automatic ? (hasCutout ? .panel : .inline) : mode
+    }
+
+    func isHoverTarget(_ point: CGPoint, anchor: CGRect?, displays: [Display]) -> Bool {
+        if hasCutout && abs(point.x - frame.midX) <= 70 &&
+            (menuRegion.minY - 5...menuRegion.minY + 1).contains(point.y) { return true }
+        guard let anchor, menuRegion.contains(point),
+              let source = displays.first(where: { $0.menuRegion.intersects(anchor) }) else { return false }
+        // NSStatusItem 只返回一个窗口。副屏镜像的箭头同样按距右边缘的位置命中。
+        let distance = source.frame.maxX - anchor.midX
+        return abs(frame.maxX - distance - point.x) < anchor.width / 2 + 3
+    }
+
+    // 辅助功能坐标以主屏左上为原点，AppKit 坐标以主屏左下为原点。
+    func quartzBar(primaryTop: CGFloat) -> CGRect {
+        CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: barHeight)
+    }
+
+    func panelFrame(size: CGSize, anchorX: CGFloat?) -> CGRect {
+        let bounds = visibleFrame.insetBy(dx: 10, dy: 8)
+        let width = min(size.width, bounds.width)
+        let targetX = hasCutout ? frame.midX : anchorX ?? bounds.maxX - width / 2
+        let x = min(max(targetX - width / 2, bounds.minX), bounds.maxX - width)
+        let top = min(bounds.maxY, menuRegion.minY - 8)
+        let height = min(size.height, top - bounds.minY)
+        return CGRect(x: x, y: top - height, width: width, height: height).integral
+    }
+
+    static func current() -> [Display] {
+        NSScreen.screens.map { screen in
+            let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 ?? 0
+            let builtin = CGDisplayIsBuiltin(number) != 0
+            let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
+            let identity = uuid.map { CFUUIDCreateString(nil, $0) as String } ?? String(number)
+            return Display(
+                id: builtin ? "builtin" : identity, name: screen.localizedName, builtIn: builtin,
+                frame: screen.frame, visibleFrame: screen.visibleFrame, topInset: screen.safeAreaInsets.top,
+                rightArea: screen.auxiliaryTopRightArea, leftArea: screen.auxiliaryTopLeftArea)
+        }
+    }
+}
+
+struct DividerPlan: Equatable {
+    let count: Int
+    let length: CGFloat
+
+    init(displays: [Display], modern: Bool) {
+        // 同一组状态项会复制到各屏。27 会忽略宽度（含间距）超过半屏的单项。
+        let narrow = displays.map(\.frame.width).min() ?? 1440
+        let span = displays.map(\.statusWidth).max() ?? 1440
+        if modern {
+            length = max(1, floor(narrow / 2) - 32)
+            count = min(8, max(1, Int(ceil((span - 128) / length))))
+        } else {
+            length = max(10000, span + 100)
+            count = 1
+        }
+    }
+}
+
+struct AutoFold {
+    var deadline: TimeInterval?
+
+    mutating func reset(now: TimeInterval, delay: Int) {
+        deadline = delay > 0 ? now + Double(delay) : nil
+    }
+
+    mutating func isDue(now: TimeInterval, delay: Int, busy: Bool) -> Bool {
+        if busy { reset(now: now, delay: delay) }
+        guard let deadline else { return false }
+        return now >= deadline
+    }
+}

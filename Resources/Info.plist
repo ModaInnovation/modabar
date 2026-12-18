@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.modainnovation.modabar</string>
+    <key>CFBundleName</key><string>modaBar</string>
+    <key>CFBundleDisplayName</key><string>modaBar</string>
+    <key>CFBundleExecutable</key><string>modaBar</string>
+    <key>CFBundleIconFile</key><string>modaBar.icns</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>SUFeedURL</key><string>https://github.com/ModaInnovation/modabar/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>APEFygsjfVhMnp/1xXDW3FzvcoDV7YT3yGrPEoJWbl4=</string>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUEnableSystemProfiling</key><false/>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSAccessibilityUsageDescription</key><string>在图标面板中查找菜单栏项目，并打开你选择的菜单。</string>
+</dict>
+</plist>

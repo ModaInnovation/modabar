@@ -1,0 +1,175 @@
+import AppKit
+
+struct MenuEntry: Identifiable {
+    let id = UUID()
+    let pid: pid_t
+    let name: String
+    let systemSymbol: String?
+    let frame: CGRect
+    let element: AXUIElement
+    let isOverflow: Bool
+    let inDrawer: Bool
+
+    func activate() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        var currentPID: pid_t = 0
+        guard AXUIElementGetPid(element, &currentPID) == .success, currentPID == pid,
+              AX.read(element, kAXRoleAttribute) != nil else { return false }
+        AXUIElementSetMessagingTimeout(element, 1.5)
+        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        // 有些应用会等菜单跟踪结束才响应，超时后重复点击会立即合上菜单。
+        return result == .success || result == .cannotComplete
+    }
+}
+
+private enum AX {
+    static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success else { return nil }
+        return result
+    }
+
+    static func children(_ element: AXUIElement) -> [AXUIElement] {
+        read(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    }
+
+    static func frame(_ element: AXUIElement) -> CGRect? {
+        guard let value = read(element, "AXFrame"), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var frame = CGRect.zero
+        guard AXValueGetValue(value as! AXValue, .cgRect, &frame), !frame.isEmpty else { return nil }
+        return frame
+    }
+
+    static func supportsPress(_ element: AXUIElement) -> Bool {
+        var actions: CFArray?
+        AXUIElementCopyActionNames(element, &actions)
+        return (actions as? [String])?.contains(kAXPressAction) == true
+    }
+}
+
+enum MenuReader {
+    static func entries(in region: CGRect, dividerX: CGFloat?) -> [MenuEntry] {
+        guard AXIsProcessTrusted() else { return [] }
+        if let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first {
+            let entries = agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX)
+            if !entries.isEmpty { return entries }
+            // 切换空间、自动隐藏菜单栏时，系统菜单栏窗口可能暂时没有尺寸。
+            let owners = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
+            return applicationEntries(owners.map(\.processIdentifier), region: region, dividerX: dividerX)
+        }
+        let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+        let owners = Set(windows.compactMap { window -> pid_t? in
+            guard window[kCGWindowLayer as String] as? Int == NSWindow.Level.statusBar.rawValue else { return nil }
+            return window[kCGWindowOwnerPID as String] as? pid_t
+        })
+        return applicationEntries(Array(owners), region: region, dividerX: dividerX)
+    }
+
+    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?) -> [MenuEntry] {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.35)
+        let windows = AX.read(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        var candidates: [(element: AXUIElement, rect: CGRect)] = []
+        var overflow: MenuEntry?
+        var boundary = dividerX
+        for window in windows {
+            guard let frame = AX.frame(window), frame.height <= 72, frame.intersects(region) else { continue }
+            for group in AX.children(window) {
+                guard let rect = AX.frame(group), region.contains(CGPoint(x: rect.midX, y: rect.midY)) else { continue }
+                let identifier = AX.read(group, kAXIdentifierAttribute) as? String ?? ""
+                if identifier.hasPrefix("menu-bar-overflow-indicator") {
+                    overflow = MenuEntry(pid: pid, name: "更多图标", systemSymbol: "chevron.left.2", frame: rect,
+                        element: group, isOverflow: true, inDrawer: true)
+                    continue
+                }
+                guard AX.read(group, kAXRoleAttribute) as? String == kAXGroupRole,
+                      let child = AX.children(group).first else { continue }
+                var owner: pid_t = 0
+                guard AXUIElementGetPid(child, &owner) == .success else { continue }
+                if owner == getpid() {
+                    boundary = min(boundary ?? rect.midX, rect.midX)
+                    continue
+                }
+                if owner == pid {
+                    guard let control = AX.children(child).first,
+                          AX.read(control, kAXRoleAttribute) as? String == kAXMenuBarItemRole else { continue }
+                    candidates.append((control, rect))
+                } else {
+                    candidates.append((child, rect))
+                }
+            }
+        }
+        // 27 会把放不下的图标堆在同一个系统溢出按钮下。只保留可打开的系统入口。
+        var result = candidates.compactMap { element, rect -> MenuEntry? in
+            if let overflow, rect.intersects(overflow.frame) { return nil }
+            return entry(for: element, frame: rect, boundary: boundary, agent: pid)
+        }
+        result.sort { $0.frame.minX < $1.frame.minX }
+        if let overflow { result.insert(overflow, at: 0) }
+        return result
+    }
+
+    private static func applicationEntries(_ owners: [pid_t], region: CGRect, dividerX: CGFloat?) -> [MenuEntry] {
+        var result: [MenuEntry] = []
+        // 每组串行查询，限制并发，避免一个无响应的进程挡住后面的菜单项。
+        let lock = NSLock()
+        let groups = min(6, owners.count)
+        DispatchQueue.concurrentPerform(iterations: groups) { group in
+            var found: [MenuEntry] = []
+            for index in stride(from: group, to: owners.count, by: groups) {
+                let pid = owners[index]
+                guard pid != getpid() else { continue }
+                found += items(of: pid, in: region, dividerX: dividerX)
+            }
+            lock.withLock { result.append(contentsOf: found) }
+        }
+        return result.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    private static func items(of pid: pid_t, in region: CGRect, dividerX: CGFloat?) -> [MenuEntry] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.07)
+        guard let extras = AX.read(app, kAXExtrasMenuBarAttribute), CFGetTypeID(extras) == AXUIElementGetTypeID()
+        else { return [] }
+        return AX.children(extras as! AXUIElement).compactMap { item in
+            guard let frame = AX.frame(item), frame.intersects(region) else { return nil }
+            return entry(for: item, frame: frame, boundary: dividerX, agent: nil)
+        }
+    }
+
+    private static func entry(for element: AXUIElement, frame: CGRect, boundary: CGFloat?, agent: pid_t?) -> MenuEntry? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
+        AXUIElementSetMessagingTimeout(element, 0.18)
+        guard AX.supportsPress(element), let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
+        let identifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
+        let label = AX.read(element, kAXDescriptionAttribute) as? String
+        let appName = app.localizedName ?? app.bundleIdentifier ?? "菜单栏项目"
+        let name: String
+        if system {
+            name = label?.prefix { !"，,\n".contains($0) }.description ?? "系统菜单"
+        } else if let label, !label.isEmpty, label.count < 32, label != appName, !label.contains("\n") {
+            name = appName + " · " + label
+        } else {
+            name = appName
+        }
+        let symbol = system ? systemSymbol(identifier) : nil
+        return MenuEntry(pid: pid, name: name, systemSymbol: symbol, frame: frame, element: element,
+                         isOverflow: false, inDrawer: boundary.map { frame.midX < $0 } ?? false)
+    }
+
+    private static func systemSymbol(_ identifier: String) -> String {
+        switch identifier.split(separator: ".").last {
+        case "battery": "battery.75percent"
+        case "wifi": "wifi"
+        case "clock": "clock"
+        case "controlcenter": "switch.2"
+        case "sound": "speaker.wave.2"
+        case "focusmode": "moon"
+        case "bluetooth": "point.3.connected.trianglepath.dotted"
+        case "display": "display"
+        default: "menubar.rectangle"
+        }
+    }
+}
