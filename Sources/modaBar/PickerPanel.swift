@@ -27,6 +27,15 @@ final class MenuSearch: ObservableObject {
         return key.isEmpty ? choices : choices.filter { $0.title.localizedStandardContains(key) }
     }
 
+    var panelHeight: CGFloat {
+        guard trusted else { return 184 }
+        let visible = filtered.prefix(6)
+        guard !busy, message.isEmpty, !visible.isEmpty else { return 222 }
+        let groups = visible.first?.entry.inDrawer == visible.last?.entry.inDrawer ? 1 : 2
+        return PanelLayout.fixedHeight + CGFloat(visible.count) * PanelLayout.rowHeight
+            + CGFloat(groups) * PanelLayout.headingHeight
+    }
+
     func update(_ entries: [MenuEntry]) {
         let totals = Dictionary(grouping: entries, by: \.name)
         var counts: [String: Int] = [:]
@@ -57,6 +66,15 @@ final class MenuSearch: ObservableObject {
     }
 }
 
+private enum PanelLayout {
+    static let fieldHeight: CGFloat = 52
+    static let footerHeight: CGFloat = 41
+    static let rowHeight: CGFloat = 40
+    static let headingHeight: CGFloat = 26
+    static let inset: CGFloat = 8
+    static let fixedHeight = fieldHeight + footerHeight + 2 * inset + 2
+}
+
 @MainActor
 final class PickerPanel: NSPanel {
     let search = MenuSearch()
@@ -84,15 +102,22 @@ final class PickerPanel: NSPanel {
         search.message = ""
         search.busy = search.trusted
         search.choices = []
-        let size = CGSize(width: 402, height: search.trusted ? 364 : 200)
-        setFrame(display.panelFrame(size: size, anchorX: anchorX), display: false)
-        let host = NSHostingView(rootView: SearchView(model: search))
+        func placement(_ height: CGFloat) -> CGRect {
+            display.panelFrame(size: CGSize(width: 402, height: height), anchorX: anchorX)
+        }
+        setFrame(placement(search.panelHeight), display: false)
+        let host = NSHostingView(rootView: SearchView(model: search) { [weak self] height in
+            guard let self, self.isVisible else { return }
+            let next = placement(height)
+            if self.frame != next { self.setFrame(next, display: true) }
+        })
         host.sizingOptions = []
         contentView = host
         makeKeyAndOrderFront(nil)
         if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, self.isKeyWindow else { return event }
+                if let editor = self.firstResponder as? NSTextView, editor.hasMarkedText() { return event }
                 switch event.keyCode {
                 case 53: self.search.dismiss?()
                 case 125: self.search.move(by: 1)
@@ -117,53 +142,81 @@ final class PickerPanel: NSPanel {
 
 private struct SearchView: View {
     @ObservedObject var model: MenuSearch
+    let resize: (CGFloat) -> Void
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.tint).font(.system(size: 16, weight: .medium))
-                if model.trusted {
-                    TextField("搜索菜单栏图标", text: $model.query)
-                        .font(.system(size: 15)).textFieldStyle(.plain).focused($focused).onSubmit { model.choose() }
-                    if !model.query.isEmpty {
-                        Button { model.query = ""; focused = true } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("清空搜索")
-                    }
-                    Button { model.reload?() } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(model.busy).help("刷新图标").accessibilityLabel("刷新图标")
-                } else {
-                    Text("搜索菜单栏图标").font(.headline)
-                    Spacer()
-                }
-                Button { model.dismiss?() } label: { Image(systemName: "xmark") }.help("关闭并收起").accessibilityLabel("关闭并收起")
-            }
-            .buttonStyle(.plain).padding(.horizontal, 17).frame(height: 48)
-            Divider()
-            if !model.trusted {
-                VStack(spacing: 14) {
-                    Text("允许 modaBar 使用「辅助功能」后，就能从这里查找并打开原菜单。也可以直接在菜单栏操作。")
-                        .lineSpacing(4).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button("原位展开") { model.inline?() }
-                        Spacer()
-                        Button("打开辅助功能设置") { model.permission?() }.buttonStyle(.borderedProminent)
-                    }
-                }.padding(20).frame(maxHeight: .infinity)
-            } else {
+            if model.trusted {
+                searchField
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 15)
                 results
-                Divider()
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 15)
                 HStack {
-                    Text("↑ ↓ 选择　↩ 打开").foregroundStyle(.secondary)
+                    Button { model.inline?() } label: {
+                        Label("原位展开", systemImage: "menubar.rectangle")
+                    }.buttonStyle(.plain).foregroundStyle(Theme.quiet)
                     Spacer()
-                    Button("原位展开") { model.inline?() }.buttonStyle(.link)
-                }.font(.system(size: 12)).padding(.horizontal, 16).frame(height: 33)
+                    if !model.filtered.isEmpty {
+                        Button { model.choose() } label: {
+                            HStack(spacing: 7) { Text("打开"); KeyCap(text: "↩", compact: true) }
+                        }.buttonStyle(.plain).foregroundStyle(Theme.ink)
+                    }
+                }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 18).frame(height: PanelLayout.footerHeight)
+            } else {
+                permission
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.line))
-        .tint(Theme.tint).preferredColorScheme(.light).onAppear { focused = true }
+        .background {
+            if opaque {
+                Theme.canvas
+            } else {
+                Rectangle().fill(.regularMaterial).overlay(.white.opacity(0.50))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .strokeBorder(Theme.line, lineWidth: 0.6).allowsHitTesting(false))
+        .tint(Theme.tint).preferredColorScheme(.light).foregroundStyle(Theme.ink)
+        .onAppear { focused = model.trusted }
+        .onChange(of: model.panelHeight) { _, height in resize(height) }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.quiet)
+                .font(.system(size: 17, weight: .medium)).accessibilityHidden(true)
+            TextField("搜索菜单栏图标", text: $model.query)
+                .font(.system(size: 16)).textFieldStyle(.plain).focused($focused).onSubmit { model.choose() }
+            HStack(spacing: 1) {
+                if !model.query.isEmpty {
+                    IconAction(title: "清空搜索", symbol: "xmark.circle.fill") { model.query = ""; focused = true }
+                }
+                IconAction(title: "刷新图标", symbol: "arrow.clockwise") { model.reload?(); focused = true }
+                    .disabled(model.busy)
+                closeButton
+            }
+        }.padding(.leading, 18).padding(.trailing, 11).frame(height: PanelLayout.fieldHeight)
+    }
+
+    private var closeButton: some View {
+        IconAction(title: "关闭并收起", symbol: "xmark") { model.dismiss?() }
+    }
+
+    private var permission: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "accessibility").font(.system(size: 30, weight: .medium))
+                .foregroundStyle(Theme.tint).accessibilityHidden(true)
+            Text("图标搜索需要辅助功能权限").font(.system(size: 16, weight: .semibold))
+            HStack(spacing: 10) {
+                Button("原位展开") { model.inline?() }.buttonStyle(ActionStyle())
+                Button("打开系统设置") { model.permission?() }.buttonStyle(ActionStyle(prominent: true))
+            }.padding(.top, 6)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topTrailing) { closeButton.padding(11) }
     }
 
     @ViewBuilder private var results: some View {
@@ -172,46 +225,64 @@ private struct SearchView: View {
             ProgressView("正在读取菜单栏…").controlSize(.small).frame(maxHeight: .infinity)
         } else if !model.message.isEmpty || rows.isEmpty {
             VStack(spacing: 12) {
-                Image(systemName: "menubar.rectangle").font(.title).foregroundStyle(.secondary)
-                Text(!model.message.isEmpty ? model.message : model.choices.isEmpty ? "暂未找到可操作的图标" : "没有匹配的图标")
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                if model.choices.isEmpty || !model.message.isEmpty {
-                    Button("重新读取") { model.reload?() }
+                let retry = model.choices.isEmpty || !model.message.isEmpty
+                Image(systemName: retry ? "menubar.rectangle" : "magnifyingglass")
+                    .font(.title).foregroundStyle(Theme.quiet)
+                Text(!model.message.isEmpty ? model.message : retry ? "暂未找到可操作的图标" : "没有匹配的图标")
+                    .multilineTextAlignment(.center).foregroundStyle(Theme.quiet)
+                if retry {
+                    Button("重新读取") { model.reload?() }.buttonStyle(ActionStyle())
                 }
             }.padding(16).frame(maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, choice in
-                            Button { model.activate?(choice.entry) } label: {
-                                HStack(spacing: 10) {
-                                    if let icon = choice.icon {
-                                        Image(nsImage: icon).resizable().frame(width: 24, height: 24)
-                                    } else {
-                                        Image(systemName: choice.entry.systemSymbol ?? "app")
-                                            .font(.system(size: 16)).frame(width: 24, height: 24).foregroundStyle(Theme.tint)
-                                    }
-                                    Text(choice.title).lineLimit(1)
-                                    Spacer()
-                                    if choice.entry.isOverflow {
-                                        Text("系统溢出菜单").font(.caption).foregroundStyle(.secondary)
-                                    } else if choice.entry.inDrawer {
-                                        Text("收纳区").font(.caption).foregroundStyle(Theme.tint)
-                                    }
-                                    Image(systemName: "return").font(.caption).opacity(i == model.selected ? 0.65 : 0)
+                    VStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, choice in
+                            VStack(alignment: .leading, spacing: 0) {
+                                if index == 0 || rows[index - 1].entry.inDrawer != choice.entry.inDrawer {
+                                    Text(choice.entry.inDrawer ? "收纳区" : "常驻区")
+                                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.quiet)
+                                        .padding(.horizontal, 12).frame(height: PanelLayout.headingHeight)
                                 }
-                                .padding(.horizontal, 10).frame(height: 37).contentShape(Rectangle())
-                                .background(i == model.selected ? Theme.tint.opacity(0.1) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 9))
-                            }
-                            .id(i).buttonStyle(.plain).onHover { if $0 { model.selected = i } }
+                                resultRow(choice, at: index)
+                            }.id(choice.id)
                         }
-                    }.padding(7)
+                    }.padding(PanelLayout.inset)
                 }
-                .onChange(of: model.selected) { _, index in proxy.scrollTo(index) }
-                .onChange(of: model.query) { proxy.scrollTo(0, anchor: .top) }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: model.selected) { _, index in
+                    if rows.indices.contains(index) { proxy.scrollTo(rows[index].id) }
+                }
+                .onChange(of: model.query) {
+                    if let first = rows.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
             }
         }
+    }
+
+    private func resultRow(_ choice: MenuSearch.Choice, at index: Int) -> some View {
+        let selected = model.selected == index
+        return Button { model.activate?(choice.entry) } label: {
+            HStack(spacing: 10) {
+                if let icon = choice.icon {
+                    Image(nsImage: icon).resizable().frame(width: 26, height: 26).accessibilityHidden(true)
+                } else {
+                    Image(systemName: choice.entry.systemSymbol ?? "app")
+                        .font(.system(size: 16, weight: .medium)).frame(width: 26, height: 26)
+                        .foregroundStyle(Theme.quiet).accessibilityHidden(true)
+                }
+                Text(choice.title).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 3)
+                if choice.entry.isOverflow { Text("系统菜单").font(.caption).foregroundStyle(Theme.quiet) }
+                Image(systemName: "return").font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.tint).opacity(selected ? 1 : 0).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10).frame(height: PanelLayout.rowHeight).contentShape(Rectangle())
+            .background(selected ? Theme.tint.opacity(0.105) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.10), value: selected)
+        .onHover { if $0 { model.selected = index } }
     }
 }

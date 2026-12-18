@@ -30,6 +30,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/modaBar.icns"
 cp -X Resources/Info.plist "$app/Contents/Info.plist"
+cp -X Resources/Outfit.ttf Resources/Outfit-OFL.txt Resources/Coast.jpg "$app/Contents/Resources/"
 ditto --noextattr --norsrc --arch arm64 "$sparkle/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp -X "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 codesign --verify --strict --deep "$app/Contents/Frameworks/Sparkle.framework"

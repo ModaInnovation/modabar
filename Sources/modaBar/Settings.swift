@@ -2,32 +2,41 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-private typealias ViewState<Value> = SwiftUI.State<Value>
-
-enum Theme {
-    static let tint = Color(red: 0.32, green: 0.35, blue: 0.86)
-    static let ink = Color(red: 0.13, green: 0.15, blue: 0.23)
-    static let quiet = Color(red: 0.38, green: 0.41, blue: 0.49)
-    static let sidebar = Color(red: 0.956, green: 0.962, blue: 0.982)
-    static let line = Color.black.opacity(0.10)
-}
-
 final class SettingsWindow: NSWindow {
+    private static let width: CGFloat = 656
+    private unowned let controller: BarController
+
     init(controller: BarController) {
-        let host = NSHostingView(rootView: SettingsView(bar: controller))
-        host.safeAreaRegions = []
-        host.sizingOptions = []
-        super.init(contentRect: CGRect(origin: .zero, size: CGSize(width: 730, height: 538)),
+        self.controller = controller
+        let initial = CGSize(width: Self.width, height: 502)
+        super.init(contentRect: CGRect(origin: .zero, size: initial),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         title = "modaBar 设置"
         titleVisibility = .hidden
-        isMovableByWindowBackground = true
         titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .none
+        toolbarStyle = .unified
+        toolbar = NSToolbar(identifier: "modaBar.settings")
+        isMovableByWindowBackground = true
         isReleasedWhenClosed = false
         appearance = NSAppearance(named: .aqua)
-        backgroundColor = .white
+        backgroundColor = NSColor(Theme.canvas)
+        let host = NSHostingView(rootView: SettingsView(bar: controller) { [weak self] height in
+            self?.resize(to: height)
+        })
+        host.safeAreaRegions = []
+        host.sizingOptions = []
         contentView = host
         center()
+    }
+
+    // 切页时保持标题栏和鼠标下的导航位置稳定。
+    private func resize(to height: CGFloat) {
+        let limit = (screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let height = min(ceil(height), limit.height)
+        guard height > 0, abs(height - frame.height) >= 1 else { return }
+        let next = CGRect(x: frame.minX, y: max(frame.maxY - height, limit.minY), width: Self.width, height: height)
+        setFrame(next, display: true, animate: isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -35,6 +44,11 @@ final class SettingsWindow: NSWindow {
             switch event.charactersIgnoringModifiers {
             case "w": performClose(nil); return true
             case "q": NSApp.terminate(nil); return true
+            case let key?:
+                if let index = Int(key), (1...SettingsPage.allCases.count).contains(index) {
+                    controller.page = SettingsPage.allCases[index - 1]
+                    return true
+                }
             default: break
             }
         }
@@ -46,7 +60,7 @@ enum SettingsPage: String, CaseIterable {
     case general = "菜单栏"
     case displays = "显示器"
     case keys = "快捷键"
-    case updates = "软件更新"
+    case updates = "更新"
 
     var icon: String {
         switch self {
@@ -60,302 +74,148 @@ enum SettingsPage: String, CaseIterable {
 
 private struct SettingsView: View {
     @ObservedObject var bar: BarController
-    @ObservedObject private var updates = UpdateCenter.shared
-    @ViewState private var previewFolded = false
+    let resize: (CGFloat) -> Void
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    private let headerHeight: CGFloat = 62
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(bar.page.rawValue).font(.system(size: 23, weight: .semibold))
-                    Spacer()
-                    if bar.page == .general {
-                        Button(bar.editingLayout ? "完成并收起" : "整理图标", action: bar.editLayout)
-                            .buttonStyle(.borderedProminent).disabled(bar.conflict != nil)
+        VStack(spacing: 0) {
+            SettingsToolbar(bar: bar).frame(height: headerHeight)
+            ScrollView {
+                VStack(spacing: 14) {
+                    switch bar.page {
+                    case .general: GeneralSettings(bar: bar)
+                    case .displays: DisplaySettings(bar: bar)
+                    case .keys: KeySettings(keys: bar.shortcuts, enabled: bar.conflict == nil)
+                    case .updates: UpdatePreferences()
                     }
-                }.frame(height: 30)
-                if let conflict = bar.conflict {
-                    HStack(spacing: 9) {
-                        Image(systemName: "pause.circle.fill").font(.title3).foregroundStyle(Color.orange)
-                        Text("\(conflict) 正在管理菜单栏。退出它后，modaBar 会自动接管。")
-                            .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        Button("重新检测", action: bar.checkConflict).controlSize(.small)
-                    }.padding(11).background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
+                    if let conflict = bar.conflict, bar.page != .updates {
+                        HStack(spacing: 9) {
+                            Image(systemName: "pause.circle.fill").foregroundStyle(Theme.warning)
+                            Text("\(conflict) 正在管理菜单栏，modaBar 已暂停。")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            IconAction(title: "重新检测", symbol: "arrow.clockwise", action: bar.checkConflict)
+                        }
+                        .font(.system(size: 12)).foregroundStyle(Theme.quiet)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Theme.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }
-                switch bar.page {
-                case .general: general
-                case .displays: DisplaySettings(bar: bar)
-                case .keys: KeySettings(keys: bar.shortcuts, enabled: bar.conflict == nil)
-                case .updates: UpdatePreferences()
+                .padding(.horizontal, 20).padding(.bottom, 18)
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    resize(height + headerHeight)
                 }
-                Spacer(minLength: 0)
-            }.padding(.horizontal, 27).padding(.top, 38).padding(.bottom, 18)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.automatic)
+            .id(bar.page)
+            .transition(reducedMotion ? .identity : .opacity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity).background(.white).foregroundStyle(Theme.ink)
+        .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
+        .background(Theme.canvas).foregroundStyle(Theme.ink)
         .tint(Theme.tint).preferredColorScheme(.light).ignoresSafeArea()
         .onChange(of: bar.page) { bar.shortcuts.cancel() }
-        .onChange(of: bar.editingLayout) { if bar.editingLayout { previewFolded = false } }
     }
+}
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 7) {
-                Image(nsImage: NSImage(named: "modaBar") ?? NSApp.applicationIconImage)
-                    .resizable().frame(width: 40, height: 40)
-                Text("modaBar").font(.system(size: 19, weight: .bold, design: .rounded))
-            }.padding(.horizontal, 5).padding(.bottom, 21)
-            ForEach(SettingsPage.allCases, id: \.self) { item in
-                Button { bar.page = item } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: item.icon).frame(width: 21).font(.system(size: 15, weight: .medium))
-                        Text(item.rawValue).font(.system(size: 14, weight: bar.page == item ? .semibold : .regular))
-                        Spacer()
-                        if item == .updates, let version = updates.availableVersion {
-                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.tint)
-                                .accessibilityLabel("新版本 \(version)")
+private struct SettingsToolbar: View {
+    @ObservedObject var bar: BarController
+    @ObservedObject private var updates = UpdateCenter.shared
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @ViewState private var hover: SettingsPage?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 5) {
+                Image(nsImage: Theme.appIcon).resizable().frame(width: 32, height: 32)
+                    .shadow(color: Theme.ink.opacity(0.10), radius: 2, y: 1).accessibilityHidden(true)
+                BrandName(size: 19)
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                ForEach(SettingsPage.allCases, id: \.self) { page in
+                    let current = page == bar.page
+                    Button { bar.page = page } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: page.icon).font(.system(size: 14, weight: .medium))
+                                .frame(width: 18).accessibilityHidden(true)
+                            Text(page.rawValue).font(.system(size: 13, weight: current ? .semibold : .medium))
+                                .lineLimit(1)
                         }
+                        .foregroundStyle(current ? Theme.tint : Theme.quiet)
+                        .frame(width: page == .updates ? 77 : 89, height: 32)
+                        .background {
+                            if current {
+                                Capsule().fill(.white)
+                                    .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "selection", in: selection)
+                            } else if hover == page { Capsule().fill(.white.opacity(0.55)) }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if page == .updates, updates.availableVersion != nil {
+                                Circle().fill(Theme.tint).frame(width: 6, height: 6).padding(5)
+                            }
+                        }
+                        .contentShape(Capsule())
                     }
-                    .padding(.horizontal, 11).frame(height: 36)
-                    .foregroundStyle(bar.page == item ? Theme.tint : Theme.ink)
-                    .background(bar.page == item ? Theme.tint.opacity(0.105) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(bar.page == item ? .isSelected : [])
-            }
-            Spacer()
-            HStack {
-                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                    .font(.system(size: 12, design: .rounded)).monospacedDigit()
-                Spacer()
-                Button(action: bar.quit) { Image(systemName: "power").frame(width: 26, height: 26) }
-                    .buttonStyle(.plain).help("退出 modaBar").accessibilityLabel("退出 modaBar")
-            }.foregroundStyle(Theme.quiet).padding(.horizontal, 9)
-        }.padding(.horizontal, 12).padding(.top, 51).padding(.bottom, 18)
-            .frame(width: 166).background(Theme.sidebar)
-    }
-
-    @ViewBuilder private var general: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            BarIllustration(folded: previewFolded) {
-                withAnimation(reducedMotion ? nil : .snappy(duration: 0.24)) { previewFolded.toggle() }
-            }
-            HStack(spacing: 10) {
-                Text(bar.editingLayout ? "已暂停自动收起。按住 ⌘ 拖动系统菜单栏中的图标，完成后点右上角。" :
-                    "按住 ⌘ 拖动菜单栏图标。放到竖线左侧收纳，放到箭头右侧常驻。右键点箭头打开设置。")
-                    .font(.system(size: 12)).foregroundStyle(Theme.quiet).lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if bar.conflict == nil && !bar.editingLayout {
-                    Button(bar.folded ? "展开收纳区" : "收起图标", action: bar.toggle)
+                    .buttonStyle(.plain).onHover { hover = $0 ? page : nil }
+                    .accessibilityAddTraits(current ? .isSelected : [])
+                    .help(page == .updates ? "软件更新" : page.rawValue)
                 }
             }
+            .padding(3).background(Theme.well, in: Capsule())
+            .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: bar.page)
+            Menu {
+                Button("搜索菜单栏图标…", systemImage: "magnifyingglass", action: bar.togglePanel)
+                    .disabled(bar.conflict != nil)
+                Button("检测更新…", systemImage: "arrow.triangle.2.circlepath", action: bar.checkUpdates)
+                Divider()
+                Button("退出 modaBar", systemImage: "power", action: bar.quit)
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold))
+                    .frame(width: 32, height: 32).background(Theme.well, in: Circle()).contentShape(Circle())
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(Theme.quiet)
+                .help("更多操作").accessibilityLabel("更多操作")
         }
-        SectionBox {
-            OptionRow("自动收起", icon: "timer") {
+        .padding(.leading, 90).padding(.trailing, 21).padding(.bottom, 8)
+    }
+}
+
+private struct GeneralSettings: View {
+    @ObservedObject var bar: BarController
+
+    var body: some View {
+        DesktopPreview(bar: bar)
+        VStack(spacing: 0) {
+            SettingRow("自动收起", "timer") {
                 Picker("自动收起", selection: $bar.delay) {
-                    ForEach([5, 10, 15, 30, 60, 0], id: \.self) { interval in
-                        Text(interval == 0 ? "从不" : "\(interval) 秒后").tag(interval)
+                    ForEach([5, 10, 15, 30, 60, 0], id: \.self) { seconds in
+                        Text(seconds == 0 ? "从不" : "\(seconds) 秒后").tag(seconds)
                     }
-                }.labelsHidden().frame(width: 104)
+                }.labelsHidden().fixedSize().controlSize(.regular)
             }
-            Divider()
-            OptionRow("悬停 0.5 秒展开", icon: "cursorarrow.motionlines") {
-                Toggle("悬停 0.5 秒展开", isOn: $bar.hover).labelsHidden()
+            Divider().padding(.leading, 35)
+            SettingRow("悬停展开", "cursorarrow.rays", value: bar.hover ? "0.5 秒" : nil) {
+                Toggle("悬停展开", isOn: $bar.hover).labelsHidden()
+                    .help("鼠标停在菜单栏箭头或刘海下沿 0.5 秒后展开")
             }
-            Divider()
-            OptionRow("启动时收起图标", icon: "arrow.left.to.line.compact") {
+            Divider().padding(.leading, 35)
+            SettingRow("启动时收起图标", "arrow.right.to.line.compact") {
                 Toggle("启动时收起图标", isOn: $bar.foldAtLaunch).labelsHidden()
             }
-            Divider()
-            OptionRow("登录时启动", icon: "power") {
+            Divider().padding(.leading, 35)
+            SettingRow("登录时启动", "power") {
                 if bar.login == .requiresApproval {
                     Button("前往批准") { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link)
                 }
                 Toggle("登录时启动", isOn: Binding(get: { bar.login == .enabled }, set: bar.setLogin)).labelsHidden()
             }
-        }
-        if !bar.loginError.isEmpty {
-            Text(bar.loginError).font(.caption).foregroundStyle(.red).lineLimit(2)
-        }
-    }
-}
-
-private struct BarIllustration: View {
-    let folded: Bool
-    let toggle: () -> Void
-
-    var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 13) {
-                Image(systemName: "apple.logo").font(.system(size: 16, weight: .medium))
-                Spacer()
-                if !folded {
-                    HStack(spacing: 14) {
-                        ForEach(["scissors", "doc.on.clipboard", "chart.xyaxis.line", "cloud"], id: \.self) {
-                            Image(systemName: $0).frame(width: 18)
-                        }
-                    }.foregroundStyle(Theme.tint).transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-                Button(action: toggle) {
-                    HStack(spacing: 8) {
-                        if !folded { Capsule().frame(width: 2, height: 16) }
-                        Image(systemName: folded ? "chevron.left" : "chevron.right").font(.system(size: 12, weight: .bold))
-                    }.foregroundStyle(.white).frame(width: 38, height: 26)
-                        .background(Theme.tint, in: Capsule()).contentShape(Capsule())
-                }.buttonStyle(.plain).accessibilityLabel(folded ? "预览展开" : "预览收起").help("切换示意图")
-                Image(systemName: "wifi")
-                Image(systemName: "battery.75percent")
-                Image(systemName: "switch.2")
-                Text(Date.now, style: .time).font(.system(size: 13, weight: .medium)).monospacedDigit()
+            if !bar.loginError.isEmpty {
+                Text(bar.loginError).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
-            .font(.system(size: 15, weight: .medium)).padding(.horizontal, 16).frame(height: 43)
-            .background(.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
-            .shadow(color: Theme.tint.opacity(0.12), radius: 6, y: 3)
-            HStack {
-                if folded {
-                    Text("点击左箭头，展开收纳区")
-                } else {
-                    Spacer()
-                    Label("收纳区", systemImage: "arrow.up").foregroundStyle(Theme.tint).frame(width: 145)
-                    Spacer().frame(width: 52)
-                    Label("常驻区", systemImage: "arrow.up").frame(width: 156)
-                }
-            }.font(.system(size: 12, weight: .medium)).frame(height: 20)
-        }
-        .padding(.horizontal, 16).frame(height: 112)
-        .background {
-            ZStack {
-                LinearGradient(colors: [Color(red: 0.91, green: 0.95, blue: 1), Color(red: 0.89, green: 0.88, blue: 1)],
-                               startPoint: .leading, endPoint: .trailing)
-                GeometryReader { geo in
-                    let w = geo.size.width, h = geo.size.height
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: h * 0.84))
-                        p.addCurve(to: CGPoint(x: w, y: h * 0.27),
-                                   control1: CGPoint(x: w * 0.24, y: -h * 0.58), control2: CGPoint(x: w * 0.65, y: 2 * h))
-                        p.addLine(to: CGPoint(x: w, y: h)); p.addLine(to: CGPoint(x: 0, y: h)); p.closeSubpath()
-                    }.fill(LinearGradient(colors: [.white.opacity(0.24), Theme.tint.opacity(0.09)], startPoint: .top, endPoint: .bottom))
-                }
-            }
-        }.clipShape(RoundedRectangle(cornerRadius: 16))
-    }
-}
-
-private struct DisplaySettings: View {
-    @ObservedObject var bar: BarController
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("自动模式下，普通屏幕在原位展开，刘海屏在摄像头下方打开图标面板。快捷键跟随鼠标所在的屏幕。")
-                    .font(.system(size: 13)).lineSpacing(4).foregroundStyle(Theme.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
-                ForEach(bar.displays) { display in
-                    SectionBox {
-                        HStack(spacing: 12) {
-                            Image(systemName: display.builtIn ? "macbook.gen2" : "display")
-                                .font(.system(size: 24)).foregroundStyle(Theme.tint).frame(width: 38)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(display.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                                let type = display.hasCutout ? "刘海屏" : display.builtIn ? "内建屏" : "外接屏"
-                                Text(verbatim: "\(type) · \(Int(display.frame.width)) × \(Int(display.frame.height)) · \(display.resolve(bar.mode(for: display)).title)")
-                                    .font(.caption).foregroundStyle(Theme.quiet)
-                            }
-                            Spacer()
-                            Button("打开面板") { bar.showPanel(on: display) }.disabled(bar.conflict != nil)
-                        }.padding(.vertical, 12)
-                        Picker("展开方式", selection: Binding(get: { bar.mode(for: display) }, set: { bar.setMode($0, for: display) })) {
-                            ForEach(RevealMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }.labelsHidden().pickerStyle(.segmented).padding(.bottom, 14)
-                    }
-                }
-                SectionBox {
-                    OptionRow("辅助功能", icon: "accessibility") {
-                        if bar.trusted {
-                            Label("已开启", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                        } else {
-                            Button("打开系统设置", action: bar.requestAccess)
-                        }
-                    }
-                    Text("图标面板通过辅助功能打开真实菜单。按住 ⌥ 点箭头也能唤出面板。")
-                        .font(.system(size: 12)).lineSpacing(3).foregroundStyle(Theme.quiet).padding(.bottom, 12)
-                }
-                Text("所有屏幕共用图标顺序和收起状态。开启悬停后，可停在箭头上，或移到刘海下沿。")
-                    .font(.system(size: 12)).lineSpacing(3).foregroundStyle(Theme.quiet)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-private struct KeySettings: View {
-    @ObservedObject var keys: Shortcuts
-    let enabled: Bool
-
-    var body: some View {
-        SectionBox {
-            ForEach(Action.allCases, id: \.self) { action in
-                if action != .toggle { Divider() }
-                OptionRow(action.title, icon: action == .toggle ? "menubar.rectangle" : "magnifyingglass") {
-                    if keys.failed.contains(action) { Text("已占用").foregroundStyle(.orange) }
-                    let recording = keys.editing == action
-                    Button {
-                        if recording { keys.cancel() } else { keys.begin(action) }
-                    } label: {
-                        Text(recording ? "按下组合键" : keys.bindings[action]?.display ?? "设置快捷键")
-                            .font(.system(size: 13, weight: .medium)).frame(width: 108, height: 26)
-                            .foregroundStyle(recording ? Theme.tint : Theme.ink)
-                            .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(recording ? Theme.tint : Theme.line))
-                    }.buttonStyle(.plain)
-                    Button { keys.assign(nil, to: action) } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }.buttonStyle(.plain).disabled(keys.bindings[action] == nil).accessibilityLabel("清除" + action.title + "快捷键")
-                }
-            }
-        }.disabled(!enabled)
-        HStack {
-            Text(keys.message.isEmpty ? "点击快捷键即可修改，按 Esc 取消。" : keys.message)
-                .font(.system(size: 12)).foregroundStyle(keys.message.isEmpty ? Theme.quiet : Color.orange)
-            Spacer()
-            Button("恢复默认", action: keys.reset).disabled(!enabled)
-        }
-    }
-}
-
-private struct SectionBox<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) { content }
-            .padding(.horizontal, 15).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.line))
-            .toggleStyle(.switch).controlSize(.small)
-    }
-}
-
-private struct OptionRow<Control: View>: View {
-    let title: String
-    let icon: String
-    @ViewBuilder let control: Control
-
-    init(_ title: String, icon: String, @ViewBuilder control: () -> Control) {
-        self.title = title
-        self.icon = icon
-        self.control = control()
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).frame(width: 20).font(.system(size: 14)).foregroundStyle(Theme.quiet)
-            Text(title).font(.system(size: 13))
-            Spacer()
-            control
-        }.frame(minHeight: 44)
+        }.padding(.horizontal, 9)
     }
 }

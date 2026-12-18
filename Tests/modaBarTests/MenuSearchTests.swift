@@ -31,6 +31,32 @@ struct MenuSearchTests {
         #expect(model.filtered.count == 1)
     }
 
+    @Test func filteredPanelFollowsVisibleGroupsAndSelection() {
+        let model = MenuSearch()
+        model.trusted = true
+        let paste = entry("Paste", drawer: true)
+        let others = (1...6).map { entry("Tool \($0)", drawer: false) }
+        model.update([paste] + others)
+        let twoGroups = model.panelHeight
+        model.move(by: -1)
+        var selected: UUID?
+        model.activate = { selected = $0.id }
+        model.query = "paste"
+        model.choose()
+        #expect(selected == paste.id)
+        let singleResult = model.panelHeight
+        model.query = "Tool"
+        #expect(singleResult < model.panelHeight)
+        #expect(model.panelHeight < twoGroups)
+        let sixRows = model.panelHeight
+        model.update(others + [entry("Tool 7", drawer: false)])
+        #expect(model.panelHeight == sixRows)
+        model.query = "无结果"
+        selected = nil
+        model.choose()
+        #expect(selected == nil)
+    }
+
     @Test func duplicateShortcutDoesNotReplaceBinding() throws {
         let suite = "modabar.tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -5,6 +5,10 @@ import SwiftUI
 @MainActor
 final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDelegate {
     @Published private(set) var displays = Display.current()
+    @Published private var settingsScreen: CGRect?
+    var settingsDisplay: Display? {
+        displays.first { $0.frame == settingsScreen } ?? displays.first
+    }
     @Published private(set) var folded = false
     @Published private(set) var editingLayout = false
     @Published private(set) var conflict: String?
@@ -136,6 +140,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let wasFolded = folded
         if panelDisplay != nil { hidePanel() }
         displays = updated
+        settingsScreen = settings?.screen?.frame
         guard conflict == nil else { return }
         strip.prepare(displays: updated)
         strip.setFolded(wasFolded)
@@ -378,6 +383,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             settings?.delegate = self
         }
         settings?.makeKeyAndOrderFront(nil)
+        settingsScreen = settings?.screen?.frame
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -388,22 +394,27 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     func windowDidResignKey(_ notification: Notification) { shortcuts.cancel() }
 
+    func windowDidChangeScreen(_ notification: Notification) {
+        settingsScreen = settings?.screen?.frame
+    }
+
     private func showContextMenu() {
         if panelDisplay != nil { revealInline() }
         let menu = NSMenu()
-        func add(_ title: String, _ selector: Selector, key: String = "") {
+        func add(_ title: String, _ symbol: String, _ selector: Selector, key: String = "") {
             let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             item.target = self
         }
-        add(folded ? "展开收纳区" : "收起左侧图标", #selector(toggleFromMenu))
-        add("搜索菜单栏图标…", #selector(findFromMenu))
-        add(editingLayout ? "完成整理并收起" : "整理菜单栏…", #selector(editFromMenu))
+        add(folded ? "展开收纳区" : "收起左侧图标", folded ? "chevron.left" : "chevron.right", #selector(toggleFromMenu))
+        add("搜索菜单栏图标…", "magnifyingglass", #selector(findFromMenu))
+        add(editingLayout ? "完成整理并收起" : "整理图标…", editingLayout ? "checkmark" : "slider.horizontal.3", #selector(editFromMenu))
         menu.addItem(.separator())
-        add("打开 modaBar 设置…", #selector(settingsFromMenu), key: ",")
+        add("modaBar 设置…", "gearshape", #selector(settingsFromMenu), key: ",")
         let update = UpdateCenter.shared.availableVersion.map { "更新至 \($0)…" } ?? "检测更新…"
-        add(update, #selector(checkUpdates))
+        add(update, "arrow.triangle.2.circlepath", #selector(checkUpdates))
         menu.addItem(.separator())
-        add("退出 modaBar", #selector(quit), key: "q")
+        add("退出 modaBar", "power", #selector(quit), key: "q")
         contextMenuVisible = true
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         contextMenuVisible = false
@@ -413,7 +424,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @objc private func findFromMenu() { togglePanel() }
     @objc private func editFromMenu() { editLayout(); showSettings() }
     @objc private func settingsFromMenu() { showSettings() }
-    @objc private func checkUpdates() {
+    @objc func checkUpdates() {
         page = .updates
         showSettings()
         UpdateCenter.shared.check()

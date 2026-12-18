@@ -22,12 +22,13 @@ struct KeyCombo: Codable, Equatable {
     let modifiers: UInt32
     let name: String
     var id: UInt32 { modifiers << 8 | code }
-    var display: String {
-        var result = ""
+    var display: String { labels.joined() }
+    var labels: [String] {
+        var result: [String] = []
         for (mask, symbol) in [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")] {
-            if modifiers & UInt32(mask) != 0 { result += symbol }
+            if modifiers & UInt32(mask) != 0 { result.append(symbol) }
         }
-        return result + name
+        return result + [name]
     }
 
     static func read(_ event: NSEvent) throws -> KeyCombo {

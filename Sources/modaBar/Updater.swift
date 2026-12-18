@@ -157,36 +157,34 @@ struct UpdatePreferences: View {
     @ObservedObject var center = UpdateCenter.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 12) {
-                Image(nsImage: NSImage(named: "modaBar") ?? NSApp.applicationIconImage)
-                    .resizable().frame(width: 68, height: 68)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("modaBar").font(.system(size: 19, weight: .bold, design: .rounded))
-                        Text(center.version).monospacedDigit().foregroundStyle(Theme.quiet)
-                    }
-                    status.font(.system(size: 12)).foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                controls
-            }
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                Image(nsImage: Theme.appIcon).resizable().frame(width: 92, height: 92)
+                    .shadow(color: Theme.ink.opacity(0.08), radius: 6, y: 3).accessibilityHidden(true)
+                BrandName(size: 26)
+                Text("版本 \(center.version)").font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.quiet)
+            }.padding(.vertical, 15)
+            status.font(.system(size: 13)).foregroundStyle(Theme.quiet)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             if let progress = center.progress {
-                ProgressView(value: progress).progressViewStyle(.linear)
+                ProgressView(value: progress).progressViewStyle(.linear).frame(width: 218).padding(.top, 12)
+            }
+            HStack(spacing: 12) { controls }.frame(minHeight: 34).padding(.top, 14).padding(.bottom, 24)
+            Divider()
+            SettingRow("每天自动检测更新", "arrow.triangle.2.circlepath") {
+                Toggle("每天自动检测更新", isOn: Binding(get: { center.automatic }, set: center.setAutomatic))
+                    .labelsHidden()
             }
             Divider()
-            Toggle("每天自动检测更新", isOn: Binding(get: { center.automatic }, set: center.setAutomatic))
-                .toggleStyle(.switch).controlSize(.small).font(.system(size: 13))
-            Divider()
-            HStack(spacing: 20) {
+            HStack(spacing: 26) {
                 Link(destination: URL(string: "https://github.com/ModaInnovation/modabar/releases")!) {
-                    Label("版本记录", systemImage: "clock.arrow.circlepath")
+                    HStack(spacing: 4) { Text("版本记录"); Image(systemName: "arrow.up.right").font(.caption) }
                 }
                 Link(destination: URL(string: "https://github.com/ModaInnovation/modabar")!) {
-                    Label("GitHub 仓库", systemImage: "arrow.up.right.square")
+                    HStack(spacing: 4) { Text("GitHub 仓库"); Image(systemName: "arrow.up.right").font(.caption) }
                 }
-            }.font(.callout)
-        }
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.quiet).padding(.top, 17)
+        }.padding(.horizontal, 9)
     }
 
     @ViewBuilder private var status: some View {
@@ -196,14 +194,14 @@ struct UpdatePreferences: View {
                 Text("上次检测　\(last.formatted(date: .abbreviated, time: .shortened))")
             }
         case .checking: Text("正在检测更新…")
-        case .current: Label("已是最新版本", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .current: Label("已是最新版本", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
         case .available(let version): Text("发现新版本 \(version)").foregroundStyle(Theme.tint)
         case .downloading: Text("正在下载更新…")
         case .extracting: Text("正在准备安装…")
         case .ready: Text("更新已就绪")
         case .installing: Text("正在安装更新…")
         case .installed: Text("更新已安装")
-        case .failed(let message): Text(message)
+        case .failed(let message): Text(message).foregroundStyle(Theme.warning)
         }
     }
 
@@ -211,14 +209,15 @@ struct UpdatePreferences: View {
         switch center.phase {
         case .checking, .downloading:
             if center.progress == nil { ProgressView().controlSize(.small) }
-            Button("取消", action: center.cancel)
+            Button("取消", action: center.cancel).buttonStyle(ActionStyle())
         case .available, .ready:
-            Button("稍后", action: center.cancel).buttonStyle(.borderless)
-            Button("安装并重启", action: center.install).buttonStyle(.borderedProminent)
+            Button("稍后", action: center.cancel).buttonStyle(ActionStyle())
+            Button("安装并重启", action: center.install).buttonStyle(ActionStyle(prominent: true))
         case .extracting, .installing:
             if center.progress == nil { ProgressView().controlSize(.small) }
         case .idle, .current, .installed, .failed:
-            Button("检测更新", action: center.check).disabled(!center.canCheck).buttonStyle(.borderedProminent)
+            Button("检测更新", action: center.check)
+                .buttonStyle(ActionStyle(prominent: true)).disabled(!center.canCheck)
         }
     }
 }
