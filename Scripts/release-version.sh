@@ -10,14 +10,14 @@ if [[ "$tag" != v* || ! "$version" =~ $pattern ]]; then
     exit 1
 fi
 plist=Resources/Info.plist
+configured=$(plutil -extract CFBundleVersion raw "$plist")
+[[ "$configured" =~ ^[1-9][0-9]{0,8}$ ]]
 if [[ "$previous" == --first ]]; then
     if [[ $(plutil -extract CFBundleShortVersionString raw "$plist") != "$version" ]]; then
         echo "首次发布的标签须与应用版本一致。" >&2
         exit 1
     fi
-    build=$(plutil -extract CFBundleVersion raw "$plist")
-    [[ "$build" =~ ^[1-9][0-9]{0,8}$ ]]
-    echo "首次发布 modaBar ${version}，构建号 ${build}。"
+    echo "首次发布 modaBar ${version}，构建号 ${configured}。"
     exit 0
 fi
 sparkle=$(bash Scripts/sparkle.sh)
@@ -35,6 +35,10 @@ if [[ "$last" == "$version" || $(printf '%s\n' "$last" "$version" | sort -V | ta
     echo "发布版本 $version 必须高于 ${last}。" >&2
     exit 1
 fi
+# 跳过中间版本发布时，确保 Sparkle 构建号至少与本次本机安装包一致。
+next=$((build + 1))
+if (( configured > next )); then next=$configured; fi
+[[ "$next" =~ ^[1-9][0-9]{0,8}$ ]]
 plutil -replace CFBundleShortVersionString -string "$version" "$plist"
-plutil -replace CFBundleVersion -string "$((build + 1))" "$plist"
-echo "modaBar ${version}，构建号 $((build + 1))。"
+plutil -replace CFBundleVersion -string "$next" "$plist"
+echo "modaBar ${version}，构建号 ${next}。"

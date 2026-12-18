@@ -55,4 +55,7 @@ MODABAR_SIGNING_DIR="$work" reject "$next" "$xml"
 bash Scripts/release-version.sh "$next" "$xml"
 [[ $(plutil -extract CFBundleVersion raw "$plist") == "$((build + 1))" ]]
 [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${next#v}" ]]
+plutil -replace CFBundleVersion -string "$((build + 3))" "$plist"
+bash Scripts/release-version.sh "$next" "$xml"
+[[ $(plutil -extract CFBundleVersion raw "$plist") == "$((build + 3))" ]]
 echo "已验证签名、安装包、首发、升级及版本回退保护。"
