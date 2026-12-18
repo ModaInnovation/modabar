@@ -1,0 +1,197 @@
+import AppKit
+
+@MainActor
+final class DrawerPanel: NSPanel {
+    var activate: ((MenuEntry, Bool) -> Void)?
+    var dismiss: (() -> Void)?
+    var search: (() -> Void)?
+    private var buttons: [DrawerButton] = []
+    private var selected: DrawerButton?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        hasShadow = true
+        backgroundColor = .clear
+        appearance = NSAppearance(named: .aqua)
+        level = .popUpMenu
+        hidesOnDeactivate = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        title = "modaBar 第二菜单栏"
+        isMovable = false
+    }
+
+    func present(on display: Display, anchorX: CGFloat?, entries: [MenuEntry] = [],
+                 images: [UUID: NSImage] = [:], message: String = "收纳区为空") {
+        selected = nil
+        let row = NSView()
+        var x: CGFloat = 0
+        buttons = entries.map { entry in
+            let button = DrawerButton(entry: entry, artwork: images[entry.id]) { [weak self] right in
+                self?.activate?(entry, right)
+            }
+            button.setFrameOrigin(CGPoint(x: x, y: 0))
+            row.addSubview(button)
+            x += button.frame.width
+            return button
+        }
+        if buttons.isEmpty {
+            let label = NSTextField(labelWithString: message)
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: 13, weight: .medium)
+            label.sizeToFit()
+            label.setFrameOrigin(CGPoint(x: 10, y: round((36 - label.frame.height) / 2)))
+            row.addSubview(label)
+            x = label.frame.maxX + 10
+        }
+        row.setFrameSize(CGSize(width: x, height: 36))
+        let placement = display.panelFrame(size: CGSize(width: x + 58, height: 46), anchorX: anchorX)
+        setFrame(placement, display: false)
+        let background = NSVisualEffectView(frame: CGRect(origin: .zero, size: placement.size))
+        background.material = .popover
+        background.blendingMode = .behindWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 16
+        background.layer?.cornerCurve = .continuous
+        background.layer?.masksToBounds = true
+        background.layer?.borderColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        background.layer?.borderWidth = 0.5
+        let scroller = DrawerScrollView(frame: CGRect(x: 8, y: 5, width: placement.width - 58, height: 36))
+        scroller.drawsBackground = false
+        scroller.documentView = row
+        background.addSubview(scroller)
+        let separator = NSBox(frame: CGRect(x: scroller.frame.maxX + 4, y: 12, width: 1, height: 22))
+        separator.boxType = .separator
+        background.addSubview(separator)
+        let find = NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "搜索菜单栏图标")!,
+                            target: self, action: #selector(findItems))
+        find.isBordered = false
+        find.contentTintColor = .secondaryLabelColor
+        find.frame = CGRect(x: placement.width - 41, y: 5, width: 34, height: 36)
+        find.toolTip = "搜索菜单栏图标"
+        background.addSubview(find)
+        contentView = background
+        makeKeyAndOrderFront(nil)
+    }
+
+    func refresh(_ readings: [UUID: LiveReading]) {
+        for button in buttons {
+            if let reading = readings[button.entry.id] { button.update(reading) }
+        }
+    }
+
+    func hide() {
+        orderOut(nil)
+        contentView = nil
+        selected = nil
+        buttons = []
+    }
+
+    @objc private func findItems() { search?() }
+
+    override func sendEvent(_ event: NSEvent) {
+        guard event.type == .keyDown else { super.sendEvent(event); return }
+        switch event.keyCode {
+        case 53: dismiss?()
+        case 123, 124:
+            guard !buttons.isEmpty else { return }
+            let step = event.keyCode == 124 ? 1 : -1
+            let index = selected.flatMap { buttons.firstIndex(of: $0) } ?? (step > 0 ? -1 : 0)
+            selected?.keyboardFocus = false
+            selected = buttons[(index + step + buttons.count) % buttons.count]
+            selected?.keyboardFocus = true
+            if let selected { selected.scrollToVisible(selected.bounds) }
+        case 36, 76:
+            if let selected { activate?(selected.entry, event.modifierFlags.contains(.control)) }
+        default: super.sendEvent(event)
+        }
+    }
+}
+
+private final class DrawerScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        guard let documentView, documentView.frame.width > contentSize.width else { return }
+        let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+        let destination = contentView.bounds.minX - delta * (event.hasPreciseScrollingDeltas ? 1 : 24)
+        contentView.scroll(to: CGPoint(x: min(max(0, destination), documentView.frame.width - contentSize.width), y: 0))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+private final class DrawerButton: NSButton {
+    let entry: MenuEntry
+    private let click: (Bool) -> Void
+    private var reading: LiveReading?
+    var keyboardFocus = false { didSet { drawHighlight() } }
+    private var hovered = false { didSet { drawHighlight() } }
+
+    init(entry: MenuEntry, artwork: NSImage?, click: @escaping (Bool) -> Void) {
+        self.entry = entry
+        self.click = click
+        let iconWidth = min(108, max(36, (artwork?.size.width ?? 0) + 4))
+        let width = entry.stat?.displayWidth ?? (entry.metric == nil ? iconWidth : 118)
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: 36))
+        title = ""
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        setButtonType(.momentaryChange)
+        focusRingType = .none
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        if entry.stat == nil, entry.metric == nil, let artwork {
+            image = artwork
+        } else if let symbol = entry.systemSymbol {
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+        } else {
+            image = entry.icon?.copy() as? NSImage
+            image?.size = CGSize(width: 23, height: 23)
+        }
+        target = self
+        action = #selector(press)
+        update(LiveReading(entry: entry, title: entry.metric ?? entry.detail))
+        setAccessibilityLabel(entry.name)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ next: LiveReading) {
+        guard next != reading else { return }
+        reading = next
+        let stacked = next.value.contains("\n")
+        if !next.value.isEmpty {
+            imagePosition = stacked ? .noImage : .imageLeading
+            font = .monospacedDigitSystemFont(ofSize: stacked ? 10 : 11.5, weight: .semibold)
+            title = next.value
+            cell?.usesSingleLineMode = !stacked
+            cell?.wraps = stacked
+        } else {
+            title = ""
+            imagePosition = .imageOnly
+        }
+        let detail = entry.stat == nil ? next.value : next.title
+        toolTip = detail.isEmpty ? entry.name : entry.name + "\n" + detail
+        setAccessibilityValue(next.value)
+    }
+
+    private func drawHighlight() {
+        layer?.backgroundColor = (keyboardFocus ? NSColor.controlAccentColor.withAlphaComponent(0.17) :
+            NSColor.black.withAlphaComponent(hovered ? 0.075 : 0)).cgColor
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func rightMouseDown(with event: NSEvent) { highlight(true) }
+    override func rightMouseUp(with event: NSEvent) {
+        highlight(false)
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { click(true) }
+    }
+    @objc private func press() { click(NSApp.currentEvent?.modifierFlags.contains(.control) == true) }
+}

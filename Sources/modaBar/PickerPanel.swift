@@ -112,7 +112,7 @@ final class PickerPanel: NSPanel {
         level = .popUpMenu
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        title = "modaBar 图标面板"
+        title = "modaBar 搜索菜单栏图标"
         isMovable = false
     }
 

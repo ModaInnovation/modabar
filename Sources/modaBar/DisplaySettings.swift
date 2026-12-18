@@ -26,13 +26,13 @@ struct DisplaySettings: View {
                         }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                     Spacer(minLength: 0)
-                    Button("打开面板") { bar.showPanel(on: display) }
+                    Button("打开第二栏") { bar.showDrawer(on: display) }
                         .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
-                        .accessibilityLabel("在\(display.name)上打开面板")
+                        .accessibilityLabel("在\(display.name)上打开第二菜单栏")
                 }.padding(.vertical, 18)
                 Divider()
             }
-            SettingRow("图标搜索权限", "lock.shield") {
+            SettingRow("菜单栏访问权限", "lock.shield") {
                 if bar.access == .full {
                     Label(bar.access.title, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
                         .help(AccessPane.current.rawValue)
@@ -74,14 +74,14 @@ private struct ScreenPreview: View {
                         .fill(Theme.ink).frame(width: 21, height: 7)
                 }
                 if mode == .panel {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(0..<3, id: \.self) { i in
-                            HStack(spacing: 3) {
-                                Circle().fill(Theme.tint).frame(width: 4, height: 4)
-                                Capsule().fill(Theme.quiet.opacity(0.55)).frame(width: i == 1 ? 23 : 17, height: 2)
-                            }
-                        }
-                    }.padding(5).background(.white.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
+                    HStack(spacing: 4) {
+                        Image(systemName: "headphones")
+                        Image(systemName: "waveform").foregroundStyle(Theme.tint)
+                        Image(systemName: "cloud.sun")
+                        Image(systemName: "cpu")
+                        Image(systemName: "magnifyingglass").foregroundStyle(Theme.quiet)
+                    }.font(.system(size: 6, weight: .semibold))
+                        .padding(4).background(.white.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
                         .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                         .offset(x: display.hasCutout ? 0 : 31, y: 13)
                         .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .top)))

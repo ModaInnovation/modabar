@@ -7,6 +7,9 @@ final class StatusStrip: NSObject {
     private(set) var showingAll = false
     private var plan: DividerPlan?
     private(set) var folded = false
+    var drawerVisible = false {
+        didSet { if drawerVisible != oldValue { draw() } }
+    }
     private(set) var anchor: NSStatusItem?
     private var marker: NSStatusItem?
     var onClick: ((NSEvent?) -> Void)?
@@ -132,8 +135,8 @@ final class StatusStrip: NSObject {
             let title: String
             if item === anchor {
                 item.length = 16
-                title = folded ? "展开收纳区" : "收起左侧图标"
-                let symbol = folded ? "chevron.left" : "chevron.right"
+                title = drawerVisible ? "收起第二菜单栏" : (folded ? "展开收纳区" : "收起左侧图标")
+                let symbol = drawerVisible ? "chevron.up" : (folded ? "chevron.left" : "chevron.right")
                 let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
                 button.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .bold))
                 button.toolTip = "modaBar · " + title + "，右键打开菜单"

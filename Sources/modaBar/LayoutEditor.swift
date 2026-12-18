@@ -26,7 +26,7 @@ struct LayoutEditor: View {
                 if !organizer.canCapture {
                     Button("显示原始图标…", systemImage: "camera.viewfinder", action: organizer.requestArtwork)
                         .buttonStyle(.plain).foregroundStyle(Theme.tint)
-                        .help("允许屏幕录制后，仅在整理时采集菜单栏图标")
+                        .help("允许屏幕录制后，整理图标和第二菜单栏可显示菜单栏原图")
                 }
                 IconAction(title: "刷新图标", symbol: "arrow.clockwise") { organizer.refresh() }
                 Button("完成", systemImage: "checkmark", action: done).buttonStyle(ActionStyle(prominent: true))

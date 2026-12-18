@@ -14,6 +14,8 @@ struct MenuEntry: Identifiable {
     var isSystem = false
     var canMove = false
     var detail = ""
+    var stat: StatModule?
+    var metric: String?
     var section: MenuSection { alwaysHidden ? .hidden : (inDrawer ? .drawer : .visible) }
 
     var shortName: String {
@@ -24,6 +26,40 @@ struct MenuEntry: Identifiable {
 
     var icon: NSImage? {
         return NSRunningApplication(processIdentifier: pid)?.icon
+    }
+
+    // 收起后，系统会移除外层分组，但应用自己的菜单项仍能返回实时读数。
+    func liveTitle() -> String? {
+        guard let title = AX.read(element, kAXTitleAttribute) as? String, !title.isEmpty else { return nil }
+        return title
+    }
+
+    func drawerTarget(in entries: [MenuEntry]) -> MenuEntry? {
+        let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow }
+        let target = matches.first { CFEqual($0.element, element) }
+            ?? (canMove && matches.count == 1 && matches[0].canMove ? matches[0] : nil)
+        guard let target, target.section == .drawer else { return nil }
+        return target
+    }
+
+    func containsTarget(at point: CGPoint) -> Bool {
+        guard frame.contains(point), let current = AX.frame(element), current.contains(point),
+              NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return false }
+        var hit: AXUIElement?
+        let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+        guard result == .success, let hit else { return false }
+        if CFEqual(hit, element) || AX.children(hit).contains(where: { CFEqual($0, element) }) { return true }
+        // 27 上命中测试与 MenuBarAgent 枚举可能返回不同的辅助功能代理。
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(hit, &owner) == .success, owner == pid,
+              AX.read(hit, kAXRoleAttribute) as? String == kAXMenuBarItemRole,
+              let bounds = AX.frame(hit), bounds.contains(point) else { return false }
+        let identifier = AX.read(hit, kAXIdentifierAttribute) as? String ?? ""
+        if let stat {
+            let title = AX.read(hit, kAXTitleAttribute) as? String ?? ""
+            return StatModule.identify(identifier: identifier, title: title) == stat
+        }
+        return bounds == current && identifier == (AX.read(element, kAXIdentifierAttribute) as? String ?? "")
     }
 
     func activate() -> Bool {
@@ -210,7 +246,7 @@ enum MenuReader {
         let label = AX.read(element, kAXDescriptionAttribute) as? String
         let bundle = app.bundleIdentifier ?? ""
         let isStat = bundle.lowercased().hasPrefix("com.bjango.istatmenus")
-        let title = isStat ? AX.read(element, kAXTitleAttribute) as? String ?? "" : ""
+        let title = AX.read(element, kAXTitleAttribute) as? String ?? ""
         let module = isStat ? StatModule.identify(identifier: identifier, title: title.isEmpty ? label ?? "" : title) : nil
         let appName = app.localizedName ?? app.bundleIdentifier ?? "菜单栏项目"
         let name: String
@@ -229,7 +265,9 @@ enum MenuReader {
         let key = bundle + "/" + (module?.rawValue ?? identifier)
         return MenuEntry(pid: pid, name: name, systemSymbol: symbol, frame: frame, element: element,
                          isOverflow: false, inDrawer: boundary.map { frame.midX < $0 } ?? false,
-                         key: key, isSystem: system, canMove: movable && (!isStat || module != nil), detail: title)
+                         key: key, isSystem: system, canMove: movable && (!isStat || module != nil),
+                         detail: isStat ? title : "", stat: module,
+                         metric: isStat || system ? nil : LiveReading.metric(title))
     }
 
     private static func systemSymbol(_ identifier: String) -> String {

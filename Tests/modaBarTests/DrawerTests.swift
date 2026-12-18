@@ -1,0 +1,54 @@
+import AppKit
+import Testing
+@testable import modaBar
+
+struct DrawerTests {
+    @Test func picksCurrentReadingAndPreservesRateDirection() {
+        #expect(StatModule.sensors.reading(from: "CPU 55°") == "55°")
+        #expect(StatModule.cpu.reading(from: "CPU 38%") == "38%")
+        #expect(StatModule.memory.reading(from: "内存压力 46％") == "46％")
+        #expect(StatModule.battery.reading(from: "Battery: 80%, Not Charging. Magic Trackpad: 100%.") == "80%")
+        #expect(StatModule.weather.reading(from: "Currently -5° and 小雪. High of 3°.") == "-5°")
+        #expect(StatModule.disks.reading(from: "Macintosh HD. 230.5 GB available") == "230.5GB")
+        #expect(StatModule.network.reading(from: "Upload 16.6 MB/s, Download 0 KB/s") == "↑ 16.6MB/s\n↓ 0KB/s")
+        #expect(StatModule.network.reading(from: "下载 72 KB/s，上传 1.2 MB/s") == "↑ 1.2MB/s\n↓ 72KB/s")
+        #expect(StatModule.cpu.reading(from: "CPU") == "")
+    }
+
+    @Test func otherAppsOnlyShowCompactMeasurements() {
+        #expect(LiveReading.metric("03:06:15") == "03:06:15")
+        #expect(LiveReading.metric("↓ 1.2 MB/s") == "↓ 1.2 MB/s")
+        #expect(LiveReading.metric("83%") == "83%")
+        #expect(LiveReading.metric("会议 03:06") == nil)
+        #expect(LiveReading.metric("验证码 123456") == nil)
+    }
+
+    @Test func resolvesOnlyTheRequestedModuleOfTheSameProcess() {
+        func item(_ pid: pid_t, _ module: StatModule, _ value: String, drawer: Bool = true) -> MenuEntry {
+            MenuEntry(pid: pid, name: module.label, systemSymbol: module.symbol, frame: .zero,
+                      element: AXUIElementCreateApplication(pid), isOverflow: false, inDrawer: drawer,
+                      key: module.rawValue, canMove: true, detail: value, stat: module)
+        }
+        let original = item(42, .cpu, "CPU 80%")
+        let cpu = item(42, .cpu, "CPU 10%")
+        let sensors = item(42, .sensors, "CPU 60°")
+        let restarted = item(43, .cpu, "CPU 17%")
+        #expect(original.drawerTarget(in: [sensors, cpu, restarted])?.id == cpu.id)
+        #expect(original.drawerTarget(in: [sensors, restarted]) == nil)
+        #expect(original.drawerTarget(in: [item(42, .cpu, "CPU 45%", drawer: false)]) == nil)
+        var hidden = cpu
+        hidden.alwaysHidden = true
+        #expect(original.drawerTarget(in: [hidden]) == nil)
+    }
+
+    @Test func tracksSystemMenusAndAttachedPanels() {
+        let region = CGRect(x: 0, y: 0, width: 2560, height: 30)
+        let panel = CGRect(x: 1802, y: 32, width: 301, height: 543)
+        let owner = getpid() + 1
+        #expect(MenuTracking.isMenu(layer: 24, owner: owner, target: owner, frame: panel, region: region))
+        #expect(MenuTracking.isMenu(layer: 101, owner: owner + 1, target: owner, frame: panel, region: region))
+        #expect(!MenuTracking.isMenu(layer: 24, owner: owner + 1, target: owner, frame: panel, region: region))
+        #expect(!MenuTracking.isMenu(layer: 0, owner: owner, target: owner, frame: panel.offsetBy(dx: 0, dy: 300), region: region))
+        #expect(!MenuTracking.isMenu(layer: 101, owner: getpid(), target: owner, frame: panel, region: region))
+    }
+}

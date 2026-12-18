@@ -12,6 +12,7 @@ final class MenuOrganizer: ObservableObject {
     private static let storageKey = "iconLayout.v1"
     private var work: Task<Void, Never>?
     private var generation = 0
+    var didRestore: (([MenuEntry]) -> Void)?
 
     init() {
         let data = UserDefaults.standard.data(forKey: Self.storageKey) ?? Data()
@@ -172,6 +173,7 @@ final class MenuOrganizer: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.save()
+            self.didRestore?(entries)
             if editing { await self.show(entries) }
         }
     }

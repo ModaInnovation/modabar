@@ -10,7 +10,7 @@ struct AccessGuide: View {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.shield.fill").foregroundStyle(Theme.tint)
                         .font(.system(size: 23)).accessibilityHidden(true)
-                    Text(model.access == .limited ? "已授权部分 App" : "开启图标搜索")
+                    Text(model.access == .limited ? "已授权部分 App" : "允许访问菜单栏图标")
                         .font(.system(size: 17, weight: .semibold))
                 }.padding(.trailing, 28)
                 Text(pane == .protection

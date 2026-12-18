@@ -38,6 +38,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var processCheck: Task<Void, Never>?
     private var returningHidden: Task<Void, Never>?
     private let picker = PickerPanel()
+    private let drawer = DrawerPanel()
+    private var drawerCache: (display: Display, time: TimeInterval, entries: [MenuEntry], images: [UUID: NSImage])?
+    private var usingDrawer = false
     private var settings: NSWindow?
     private var hoverTimer: Timer?
     private var hoverStart: TimeInterval?
@@ -69,6 +72,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         picker.search.reload = { [weak self] in self?.readPanel() }
         picker.search.permission = { [weak self] in self?.requestAccess() }
         picker.search.refreshAccess = { [weak self] in self?.refreshAccess() }
+        drawer.dismiss = { [weak self] in self?.collapse() }
+        drawer.search = { [weak self] in self?.togglePanel() }
+        drawer.activate = { [weak self] entry, right in self?.openFromDrawer(entry, right: right) }
+        organizer.didRestore = { [weak self] entries in
+            guard let self, !self.editingLayout, !CGPreflightScreenCaptureAccess(),
+                  let frame = self.strip.anchorFrame,
+                  let display = self.displays.first(where: { $0.menuRegion.intersects(frame) }) else { return }
+            let items = entries.filter { $0.section == .drawer && !$0.isOverflow }
+            if !items.isEmpty { self.drawerCache = (display, self.now, items, [:]) }
+        }
         let workspace = NSWorkspace.shared.notificationCenter
         knownProcesses = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         // 仅驻留菜单栏的应用可能没有普通应用的启动和退出通知。
@@ -87,6 +100,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 guard let self else { return }
                 self.strip.syncOrder()
+                self.drawerCache = nil
                 if self.editingLayout && self.access == .full { self.organizer.refresh(adopt: true) }
             }
         }
@@ -131,6 +145,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let live = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let added = live.subtracting(knownProcesses)
         knownProcesses = live
+        if drawerCache?.entries.contains(where: { !live.contains($0.pid) }) == true {
+            drawerCache = nil
+            if drawer.isVisible, let display = panelDisplay { showDrawer(on: display) }
+        }
+        // 折叠时新应用可能还没有 AXExtrasMenuBar。下次打开要重新枚举。
+        if !added.isEmpty { drawerCache = nil }
         guard conflict == nil, organizer.configured, access == .full else { return }
         if editingLayout && organizer.items.contains(where: { !live.contains($0.pid) }) {
             organizer.refresh()
@@ -154,6 +174,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard !owners.isEmpty, !self.organizer.busy else { return }
             guard self.panelDisplay == nil, !self.menuIsOpen() else { return }
             let wasFolded = self.folded
+            self.drawerCache = nil
             self.organizer.restore(owners: owners, editing: self.editingLayout) { [weak self] in
                 guard let self else { return }
                 self.strip.setFolded(wasFolded, revealHidden: self.editingLayout)
@@ -178,6 +199,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func stopStrip() {
+        drawerCache = nil
         processCheck?.cancel()
         returningHidden?.cancel()
         pendingProcesses.removeAll()
@@ -195,6 +217,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @objc private func screenChanged() {
         let updated = Display.current()
         guard !updated.isEmpty else { return }
+        drawerCache = nil
+        if usingDrawer { collapse() }
         let wasFolded = folded
         let keepGuide = picker.search.awaitingGrant && updated.contains { $0 == panelDisplay }
         if panelDisplay != nil && !keepGuide { hidePanel() }
@@ -221,6 +245,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let updated = MenuAccess.current()
         guard updated != access else { return }
         access = updated
+        drawerCache = nil
+        if usingDrawer { collapse() }
         if editingLayout || organizer.busy {
             organizer.cancel()
             strip.setFolded(folded, revealHidden: editingLayout)
@@ -307,7 +333,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard let display = targetDisplay else { return }
         refreshAccess()
         if display.resolve(mode(for: display), access: access) == .panel {
-            showPanel(on: display, includeHidden: false)
+            showDrawer(on: display)
         } else {
             revealInline()
         }
@@ -340,6 +366,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func editLayout() {
         if editingLayout { collapse(); return }
         guard conflict == nil else { return }
+        drawerCache = nil
         page = .general
         refreshAccess()
         organizer.cancel()
@@ -349,28 +376,126 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if access == .full { organizer.refresh() }
     }
 
+    func showDrawer(on display: Display) {
+        guard conflict == nil else { return }
+        access = MenuAccess.current()
+        guard access == .full else { showPanel(on: display, guideOnly: true); return }
+        collapse()
+        panelDisplay = display
+        usingDrawer = true
+        folded = false
+        strip.drawerVisible = true
+        let x = anchorX(on: display)
+        monitorPanel()
+        if let cache = drawerCache, cache.display == display, now - cache.time < 30,
+           cache.images.isEmpty == !CGPreflightScreenCaptureAccess() {
+            presentDrawer(cache.entries, images: cache.images, on: display, anchorX: x)
+            return
+        }
+        drawer.present(on: display, anchorX: x, message: "正在读取图标…")
+        pendingScan = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.drawerItems(on: display)
+            guard !Task.isCancelled else { return }
+            let entries = result?.entries ?? []
+            let images = await MenuArtwork.capture(entries, in: result?.region ?? .zero)
+            guard !Task.isCancelled else { return }
+            self.strip.setFolded(true)
+            guard MenuAccess.current() == .full else { self.refreshAccess(); return }
+            if let result, !entries.isEmpty {
+                self.drawerCache = (display, self.now, result.entries, images)
+            }
+            self.presentDrawer(entries, images: images, on: display, anchorX: x,
+                               message: result == nil ? "暂时无法读取图标" : "收纳区为空")
+        }
+    }
+
+    private func drawerItems(on display: Display, retry: Bool = false) async -> (entries: [MenuEntry], region: CGRect)? {
+        guard let primary = displays.first, !Task.isCancelled, MenuAccess.current() == .full else { return nil }
+        strip.setFolded(false)
+        try? await Task.sleep(for: .milliseconds(retry ? 180 : 280))
+        guard !Task.isCancelled else { return nil }
+        strip.syncOrder()
+        let region = display.quartzBar(primaryTop: primary.frame.maxY)
+        let boundary = strip.markerFrame.flatMap { $0.intersects(display.menuRegion) ? $0.midX : nil }
+        let result = await Task.detached(priority: .userInitiated) {
+            try? MenuReader.entries(in: region, dividerX: boundary, access: .full)
+        }.value
+        guard !Task.isCancelled, let result, !result.isEmpty, MenuAccess.current() == .full else { return nil }
+        return (result.filter { $0.section == .drawer }, region)
+    }
+
+    private func presentDrawer(_ entries: [MenuEntry], images: [UUID: NSImage], on display: Display,
+                               anchorX: CGFloat?, message: String = "收纳区为空") {
+        drawer.present(on: display, anchorX: anchorX, entries: entries, images: images, message: message)
+        scheduleFold()
+        pendingScan = Task { [weak self] in
+            while !Task.isCancelled {
+                guard MenuAccess.current() == .full else { self?.refreshAccess(); return }
+                let readings = await Task.detached(priority: .utility) { LiveReading.sample(entries) }.value
+                guard !Task.isCancelled else { return }
+                self?.drawer.refresh(readings)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func openFromDrawer(_ entry: MenuEntry, right: Bool) {
+        guard usingDrawer, drawer.isVisible, let display = panelDisplay else { return }
+        foldTimer?.invalidate()
+        hidePanel()
+        usingDrawer = true
+        panelDisplay = display
+        pendingScan = Task { [weak self] in
+            guard let self else { return }
+            var sent = false
+            // 展开动画或实时读数改变宽度时，重新取位置。事件只发送一次。
+            for attempt in 0..<2 {
+                guard let result = await self.drawerItems(on: display, retry: attempt > 0),
+                      let target = entry.drawerTarget(in: result.entries) else { continue }
+                let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
+                let ready = await Task.detached(priority: .userInitiated) { target.containsTarget(at: point) }.value
+                guard ready, !Task.isCancelled else { continue }
+                sent = await MenuClick.perform(target, right: right, region: result.region)
+                break
+            }
+            guard !Task.isCancelled else { return }
+            self.collapse()
+            if !sent {
+                self.drawerCache = nil
+                self.showDrawer(on: display)
+            }
+        }
+    }
+
     func togglePanel() {
-        guard conflict == nil, let display = targetDisplay else { return }
+        guard conflict == nil, let display = panelDisplay ?? targetDisplay else { return }
+        if usingDrawer { showPanel(on: display); return }
         if panelDisplay != nil { collapse() } else { showPanel(on: display) }
     }
 
-    func showPanel(on display: Display, guideOnly: Bool = false, query: String = "", includeHidden: Bool = true) {
+    func showPanel(on display: Display, guideOnly: Bool = false, query: String = "") {
         guard conflict == nil else { return }
         if editingLayout && !guideOnly { collapse() }
         access = MenuAccess.current()
         guard !guideOnly || access != .full else { return }
         if guideOnly { hidePanel() } else {
             revealInline()
-            if includeHidden && access == .full { strip.setFolded(false, revealHidden: true) }
+            if access == .full { strip.setFolded(false, revealHidden: true) }
         }
         foldTimer?.invalidate()
         self.guideOnly = guideOnly
         panelDisplay = display
         picker.search.prepare(access: access, guideOnly: guideOnly, query: query)
         picker.present(on: display, anchorX: anchorX(on: display))
+        monitorPanel()
+        if !picker.search.showingGuide { readPanel(afterExpansion: true) }
+    }
+
+    private func monitorPanel() {
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.panelDisplay != nil, !self.picker.search.awaitingGrant else { return }
-            if !self.guideOnly && self.displays.contains(where: { $0.menuRegion.contains(NSEvent.mouseLocation) }) {
+            if !self.usingDrawer && !self.guideOnly && self.displays.contains(where: { $0.menuRegion.contains(NSEvent.mouseLocation) }) {
                 self.revealInline()
             } else { self.dismissPanel() }
         }
@@ -378,7 +503,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if let self, event.window !== self.picker, event.window === self.settings { self.dismissPanel() }
             return event
         }
-        if !picker.search.showingGuide { readPanel(afterExpansion: true) }
     }
 
     private func hidePanel() {
@@ -392,6 +516,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         panelDisplay = nil
         guideOnly = false
         picker.hide()
+        usingDrawer = false
+        strip.drawerVisible = false
+        drawer.hide()
     }
 
     private func readPanel(afterExpansion: Bool = false) {
@@ -470,6 +597,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let busy = contextMenuVisible || picker.search.showingGuide
             || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
             || displays.contains { $0.menuRegion.contains(cursor) }
+            || (drawer.isVisible && drawer.frame.contains(cursor))
             || (picker.isVisible && (picker.frame.contains(cursor) || !picker.search.query.isEmpty))
         if autoFold.isDue(now: now, delay: delay, busy: busy) {
             if menuIsOpen() { autoFold.reset(now: now, delay: delay) } else { collapse() }
@@ -513,7 +641,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     func showSettings() {
-        if panelDisplay != nil { revealInline() }
+        if usingDrawer { collapse() } else if panelDisplay != nil { revealInline() }
         refreshPermissions()
         if settings == nil {
             settings = SettingsWindow(controller: self)
@@ -538,7 +666,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func showContextMenu() {
-        if panelDisplay != nil { revealInline() }
+        if usingDrawer { collapse() } else if panelDisplay != nil { revealInline() }
         let menu = NSMenu()
         func add(_ title: String, _ symbol: String, _ selector: Selector, key: String = "") {
             let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
@@ -546,6 +674,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             item.target = self
         }
         add(folded ? "展开收纳区" : "收起左侧图标", folded ? "chevron.left" : "chevron.right", #selector(toggleFromMenu))
+        add("第二菜单栏", "menubar.dock.rectangle", #selector(drawerFromMenu))
         add("搜索菜单栏图标…", "magnifyingglass", #selector(findFromMenu))
         add(editingLayout ? "完成整理并收起" : "整理图标…", editingLayout ? "checkmark" : "slider.horizontal.3", #selector(editFromMenu))
         menu.addItem(.separator())
@@ -560,6 +689,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     @objc private func toggleFromMenu() { toggle() }
+    @objc private func drawerFromMenu() {
+        if let display = targetDisplay { showDrawer(on: display) }
+    }
     @objc private func findFromMenu() { togglePanel() }
     @objc private func editFromMenu() { editLayout(); showSettings() }
     @objc private func settingsFromMenu() { showSettings() }

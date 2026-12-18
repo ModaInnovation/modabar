@@ -7,7 +7,7 @@ enum RevealMode: String, CaseIterable {
         switch self {
         case .automatic: "自动"
         case .inline: "原位展开"
-        case .panel: "图标面板"
+        case .panel: "第二菜单栏"
         }
     }
 }
