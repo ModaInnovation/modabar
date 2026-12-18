@@ -7,8 +7,7 @@ struct DisplaySettings: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(bar.displays) { display in
-                let mode = bar.mode(for: display)
-                let resolved = display.resolve(mode, access: bar.access)
+                let resolved = bar.resolvedMode(for: display)
                 HStack(spacing: 22) {
                     ScreenPreview(display: display, mode: resolved)
                     VStack(alignment: .leading, spacing: 12) {

@@ -28,6 +28,12 @@ struct LayoutEditor: View {
                         .buttonStyle(.plain).foregroundStyle(Theme.tint)
                         .help("允许屏幕录制后，整理图标和第二菜单栏可显示菜单栏原图")
                 }
+                IconAction(title: "撤销上次排列", symbol: "arrow.uturn.backward") {
+                    if let previous = organizer.previous { organizer.recover(previous) }
+                }.disabled(organizer.previous == nil || organizer.items.isEmpty)
+                IconAction(title: "恢复初始布局", symbol: "clock.arrow.circlepath") {
+                    if let original = organizer.original { organizer.recover(original) }
+                }.disabled(organizer.original == nil || organizer.items.isEmpty)
                 IconAction(title: "刷新图标", symbol: "arrow.clockwise") { organizer.refresh() }
                 Button("完成", systemImage: "checkmark", action: done).buttonStyle(ActionStyle(prominent: true))
             }.disabled(organizer.busy)

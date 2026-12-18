@@ -1,5 +1,45 @@
 import AppKit
 
+struct MenuClickIntent {
+    let right: Bool
+    let flags: CGEventFlags
+
+    init(right: Bool, modifiers: NSEvent.ModifierFlags = []) {
+        self.right = right || modifiers.contains(.control)
+        var result: CGEventFlags = []
+        if modifiers.contains(.option) { result.insert(.maskAlternate) }
+        if modifiers.contains(.shift) { result.insert(.maskShift) }
+        flags = result
+    }
+
+    func matchesHeldKeys(_ current: CGEventFlags) -> Bool {
+        current.intersection([.maskAlternate, .maskShift]) == flags
+    }
+}
+
+@MainActor
+final class SystemOverflow {
+    private var opened: CGRect?
+
+    func reveal(in region: CGRect) async -> Bool {
+        guard !Task.isCancelled, MenuAccess.current() == .full,
+              let control = MenuReader.overflow(in: region) else { return false }
+        if control.overflowExpanded { return true }
+        guard control.activate() else { return false }
+        opened = region
+        try? await Task.sleep(for: .milliseconds(230))
+        return !Task.isCancelled && MenuReader.overflow(in: region)?.overflowExpanded == true
+    }
+
+    func restore() {
+        guard let region = opened else { return }
+        opened = nil
+        guard MenuAccess.current() == .full, let control = MenuReader.overflow(in: region),
+              control.overflowExpanded else { return }
+        _ = control.activate()
+    }
+}
+
 struct MenuTracking {
     let pid: pid_t
     let region: CGRect
@@ -46,7 +86,8 @@ struct MenuTracking {
 
 @MainActor
 enum MenuClick {
-    static func perform(_ item: MenuEntry, right: Bool, region: CGRect) async -> Bool {
+    static func perform(_ item: MenuEntry, intent: MenuClickIntent, region: CGRect) async -> Bool {
+        let right = intent.right
         let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
         guard region.contains(point), MenuAccess.current() == .full else { return false }
         let tracking = MenuTracking(pid: item.pid, region: region)
@@ -58,8 +99,10 @@ enum MenuClick {
               let up = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseUp : .leftMouseUp,
                                mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return false }
         let pointer = CGEvent(source: nil)?.location
+        // 27 的系统栏代理会重新读取当前键盘状态，提前松开修饰键时不能降级为普通点击。
+        if #available(macOS 27, *), !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) { return false }
         for event in [down, up] {
-            event.flags = []
+            event.flags = intent.flags
             event.setIntegerValueField(.mouseEventClickState, value: 1)
             event.post(tap: .cghidEventTap)
         }

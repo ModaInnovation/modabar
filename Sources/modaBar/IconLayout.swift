@@ -99,6 +99,41 @@ struct IconLayout: Codable, Equatable {
         MenuSection.allCases.first { keys(in: $0).contains(key) }
     }
 
+    // 发行渠道切换只迁移同一模块。两个版本同时运行时仍按各自的进程与完整标识区分。
+    mutating func migrateModules(_ entries: [MenuEntry]) {
+        let online = Set(entries.map(\.key))
+        let channels = ["com.bjango.istatmenus.status", "com.bjango.istatmenus-setapp.status"]
+        for item in entries where item.canMove && item.stat != nil {
+            guard let module = item.stat, section(of: item.key) == nil else { continue }
+            let keys = channels.map { $0 + "/" + module.rawValue }
+            guard keys.contains(item.key), let old = keys.first(where: { $0 != item.key }),
+                  !online.contains(old), let section = section(of: old),
+                  let index = order[section]?.firstIndex(of: old) else { continue }
+            order[section]?[index] = item.key
+            if arranged.remove(old) != nil { arranged.insert(item.key) }
+        }
+    }
+
+    // 系统溢出时分隔线本身也可能被折叠。此时优先采用上次确认的分区与次序。
+    func resolved(_ entries: [MenuEntry]) -> [MenuEntry] {
+        guard entries.contains(where: { $0.isOverflow || $0.obscured }) else { return entries }
+        var result = entries
+        for i in result.indices {
+            guard result[i].canMove, let saved = section(of: result[i].key) else { continue }
+            result[i].inDrawer = saved != .visible
+            result[i].alwaysHidden = saved == .hidden
+        }
+        for section in MenuSection.allCases {
+            let keys = keys(in: section)
+            let slots = result.indices.filter { result[$0].canMove && keys.contains(result[$0].key) }
+            let ordered = slots.map { result[$0] }.sorted {
+                (keys.firstIndex(of: $0.key) ?? keys.count) < (keys.firstIndex(of: $1.key) ?? keys.count)
+            }
+            for (i, entry) in zip(slots, ordered) { result[i] = entry }
+        }
+        return result
+    }
+
     // 保留暂时退出的项目及其相对位置。只有系统回读成功后才保存拖动结果。
     mutating func remember(_ move: LayoutMove) {
         for section in MenuSection.allCases { order[section]?.removeAll { $0 == move.key } }
@@ -109,6 +144,7 @@ struct IconLayout: Codable, Equatable {
     }
 
     mutating func merge(_ entries: [MenuEntry], applyDefault: Bool) {
+        migrateModules(entries)
         let known = Set(order.values.joined())
         for item in entries.reversed() where item.canMove && !known.contains(item.key) {
             let target = applyDefault && !item.isSystem ? newItems ?? item.section : item.section

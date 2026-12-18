@@ -3,6 +3,18 @@ import Testing
 @testable import modaBar
 
 struct DrawerTests {
+    @Test func clickCarriesOnlySupportedModifiers() {
+        let left = MenuClickIntent(right: false, modifiers: [.option, .shift, .command])
+        #expect(!left.right)
+        #expect(left.flags == [.maskAlternate, .maskShift])
+        #expect(left.matchesHeldKeys([.maskAlternate, .maskShift, .maskAlphaShift]))
+        #expect(!left.matchesHeldKeys([.maskAlternate]))
+        #expect(!left.matchesHeldKeys([]))
+        #expect(!MenuClickIntent(right: false).matchesHeldKeys(.maskShift))
+        #expect(MenuClickIntent(right: false, modifiers: .control).right)
+        #expect(MenuClickIntent(right: true, modifiers: .option).flags == .maskAlternate)
+    }
+
     @Test func picksCurrentReadingAndPreservesRateDirection() {
         #expect(StatModule.sensors.reading(from: "CPU 55°") == "55°")
         #expect(StatModule.cpu.reading(from: "CPU 38%") == "38%")

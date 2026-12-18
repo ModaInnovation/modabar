@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 final class DrawerPanel: NSPanel {
-    var activate: ((MenuEntry, Bool) -> Void)?
+    var activate: ((MenuEntry, MenuClickIntent) -> Void)?
     var dismiss: (() -> Void)?
     var search: (() -> Void)?
     private var buttons: [DrawerButton] = []
@@ -30,8 +30,8 @@ final class DrawerPanel: NSPanel {
         let row = NSView()
         var x: CGFloat = 0
         buttons = entries.map { entry in
-            let button = DrawerButton(entry: entry, artwork: images[entry.id]) { [weak self] right in
-                self?.activate?(entry, right)
+            let button = DrawerButton(entry: entry, artwork: images[entry.id]) { [weak self] intent in
+                self?.activate?(entry, intent)
             }
             button.setFrameOrigin(CGPoint(x: x, y: 0))
             row.addSubview(button)
@@ -106,7 +106,7 @@ final class DrawerPanel: NSPanel {
             selected?.keyboardFocus = true
             if let selected { selected.scrollToVisible(selected.bounds) }
         case 36, 76:
-            if let selected { activate?(selected.entry, event.modifierFlags.contains(.control)) }
+            if let selected { activate?(selected.entry, MenuClickIntent(right: false, modifiers: event.modifierFlags)) }
         default: super.sendEvent(event)
         }
     }
@@ -124,12 +124,13 @@ private final class DrawerScrollView: NSScrollView {
 
 private final class DrawerButton: NSButton {
     let entry: MenuEntry
-    private let click: (Bool) -> Void
+    private let click: (MenuClickIntent) -> Void
     private var reading: LiveReading?
+    private var pressedModifiers: NSEvent.ModifierFlags?
     var keyboardFocus = false { didSet { drawHighlight() } }
     private var hovered = false { didSet { drawHighlight() } }
 
-    init(entry: MenuEntry, artwork: NSImage?, click: @escaping (Bool) -> Void) {
+    init(entry: MenuEntry, artwork: NSImage?, click: @escaping (MenuClickIntent) -> Void) {
         self.entry = entry
         self.click = click
         let iconWidth = min(108, max(36, (artwork?.size.width ?? 0) + 4))
@@ -188,10 +189,23 @@ private final class DrawerButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
-    override func rightMouseDown(with event: NSEvent) { highlight(true) }
-    override func rightMouseUp(with event: NSEvent) {
-        highlight(false)
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { click(true) }
+    override func mouseDown(with event: NSEvent) {
+        pressedModifiers = event.modifierFlags
+        defer { pressedModifiers = nil }
+        super.mouseDown(with: event)
     }
-    @objc private func press() { click(NSApp.currentEvent?.modifierFlags.contains(.control) == true) }
+    override func rightMouseDown(with event: NSEvent) {
+        pressedModifiers = event.modifierFlags
+        highlight(true)
+    }
+    override func rightMouseUp(with event: NSEvent) {
+        defer { pressedModifiers = nil }
+        highlight(false)
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            click(MenuClickIntent(right: true, modifiers: pressedModifiers ?? event.modifierFlags))
+        }
+    }
+    @objc private func press() {
+        click(MenuClickIntent(right: false, modifiers: pressedModifiers ?? NSApp.currentEvent?.modifierFlags ?? []))
+    }
 }

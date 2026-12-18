@@ -10,13 +10,25 @@ final class MenuOrganizer: ObservableObject {
     @Published private(set) var canCapture = CGPreflightScreenCaptureAccess()
     @Published private(set) var layout: IconLayout
     private static let storageKey = "iconLayout.v1"
+    private static let previousKey = "previousLayout.v1"
+    private static let originalKey = "originalLayout.v1"
+    @Published private(set) var previous: IconLayout?
+    @Published private(set) var original: IconLayout?
+    private let overflow = SystemOverflow()
     private var work: Task<Void, Never>?
     private var generation = 0
     var didRestore: (([MenuEntry]) -> Void)?
 
     init() {
-        let data = UserDefaults.standard.data(forKey: Self.storageKey) ?? Data()
-        layout = (try? JSONDecoder().decode(IconLayout.self, from: data)) ?? IconLayout()
+        func load(_ key: String) -> IconLayout? {
+            guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+            return try? JSONDecoder().decode(IconLayout.self, from: data)
+        }
+        let last = load(Self.previousKey)
+        let first = load(Self.originalKey)
+        previous = last
+        original = first
+        layout = load(Self.storageKey) ?? last ?? first ?? IconLayout()
     }
 
     var configured: Bool { !layout.order.isEmpty }
@@ -25,13 +37,22 @@ final class MenuOrganizer: ObservableObject {
         set { layout.newItems = newValue; save() }
     }
 
-    private func save() {
+    private func save(before: IconLayout? = nil) {
         guard let data = try? JSONEncoder().encode(layout) else { return }
+        if let before, before != layout, let backup = try? JSONEncoder().encode(before) {
+            previous = before
+            UserDefaults.standard.set(backup, forKey: Self.previousKey)
+        }
+        if original == nil, configured {
+            original = layout
+            UserDefaults.standard.set(data, forKey: Self.originalKey)
+        }
         UserDefaults.standard.set(data, forKey: Self.storageKey)
     }
 
     func cancel() {
         work?.cancel()
+        overflow.restore()
         generation += 1
         work = nil
         busy = false
@@ -49,8 +70,17 @@ final class MenuOrganizer: ObservableObject {
     }
 
     private func snapshot() async -> [MenuEntry]? {
-        guard !Task.isCancelled, strip.showingAll, let geometry = geometry(), MenuAccess.current() == .full else { return nil }
-        let entries = await Task.detached(priority: .userInitiated) { try? geometry.read() }.value
+        guard !Task.isCancelled, strip.showingAll, MenuAccess.current() == .full else { return nil }
+        let screens = Display.current()
+        guard let primary = screens.first else { return nil }
+        let source = strip.anchorFrame.flatMap { rect in screens.first { $0.menuRegion.intersects(rect) } } ?? primary
+        let region = source.quartzBar(primaryTop: primary.frame.maxY)
+        let geometry = geometry()
+        let entries = await Task.detached(priority: .userInitiated) { () -> [MenuEntry]? in
+            if let geometry { return try? geometry.read() }
+            guard MenuReader.overflow(in: region) != nil else { return nil }
+            return try? MenuReader.entries(in: region, dividerX: nil, access: .full)
+        }.value
         guard !Task.isCancelled, let entries, !entries.isEmpty, MenuAccess.current() == .full else { return nil }
         return entries
     }
@@ -78,16 +108,22 @@ final class MenuOrganizer: ObservableObject {
                 if !Task.isCancelled { self.message = "暂时无法读取图标，请展开系统菜单栏后刷新。" }
                 return
             }
-            if adopt { self.layout.adopt(entries) }
-            else { self.layout.merge(entries, applyDefault: false) }
-            self.save()
+            let before = self.layout
+            if adopt && !entries.contains(where: \.isOverflow) {
+                self.layout.adopt(entries)
+                let keys = Set(entries.filter(\.canMove).map(\.key))
+                for key in keys where self.layout.placement(of: key, available: keys) != before.placement(of: key, available: keys) {
+                    self.layout.arranged.insert(key)
+                }
+            } else { self.layout.merge(entries, applyDefault: false) }
+            self.save(before: adopt ? before : nil)
             await self.show(entries)
         }
     }
 
     private func show(_ entries: [MenuEntry]) async {
         guard !Task.isCancelled else { return }
-        items = entries
+        items = layout.resolved(entries)
         images = [:]
         canCapture = CGPreflightScreenCaptureAccess()
         if canCapture, let geometry = geometry() {
@@ -112,6 +148,7 @@ final class MenuOrganizer: ObservableObject {
         guard !busy, move.key != move.before, items.contains(where: { $0.canMove && $0.key == move.key }) else { return }
         start { [weak self] in
             guard let self else { return }
+            let before = self.layout
             try? await Task.sleep(for: .milliseconds(160))
             guard let entries = await self.apply(move), !Task.isCancelled else {
                 if !Task.isCancelled { self.message = "无法确认位置，请刷新后重试。" }
@@ -120,7 +157,7 @@ final class MenuOrganizer: ObservableObject {
             if move.matches(entries) {
                 self.layout.remember(move)
                 self.layout.arranged.insert(move.key)
-                self.save()
+                self.save(before: before)
             } else {
                 self.message = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
             }
@@ -130,14 +167,59 @@ final class MenuOrganizer: ObservableObject {
 
     private func apply(_ move: LayoutMove) async -> [MenuEntry]? {
         guard var result = await snapshot() else { return nil }
+        defer { if !Task.isCancelled { overflow.restore() } }
+        if result.contains(where: { $0.isOverflow && !$0.overflowExpanded }),
+           let control = result.first(where: \.isOverflow), let primary = Display.current().first,
+           let display = Display.current().first(where: { $0.quartzBar(primaryTop: primary.frame.maxY).intersects(control.frame) }) {
+            guard await overflow.reveal(in: display.quartzBar(primaryTop: primary.frame.maxY)),
+                  let expanded = await snapshot() else { return nil }
+            result = expanded
+        }
         for _ in 0..<2 {
             if move.matches(result) { break }
-            guard let geometry = geometry(), await MenuDrag.perform(move, entries: result, geometry: geometry) else { break }
+            guard let geometry = geometry(),
+                  !result.contains(where: { $0.obscured && ($0.key == move.key || $0.key == move.before) }),
+                  await MenuDrag.perform(move, entries: result, geometry: geometry) else { break }
             try? await Task.sleep(for: .milliseconds(540))
             guard let updated = await snapshot() else { return nil }
             result = updated
         }
         return result
+    }
+
+    func recover(_ saved: IconLayout) {
+        guard !busy, !items.isEmpty else { return }
+        start { [weak self] in
+            guard let self, var entries = await self.snapshot() else { return }
+            let before = self.layout
+            var target = saved
+            target.migrateModules(entries)
+            let affected = before.arranged.union(target.arranged)
+            let ordered = MenuSection.allCases.flatMap { target.keys(in: $0).reversed() }
+            for key in ordered where affected.contains(key) {
+                guard !Task.isCancelled else { return }
+                let available = Set(entries.filter(\.canMove).map(\.key))
+                guard available.contains(key), let move = target.placement(of: key, available: available) else { continue }
+                if !move.matches(entries), let actual = await self.apply(move) { entries = actual }
+                guard move.matches(entries) else {
+                    self.message = "部分项目暂时无法归位，请展开菜单栏后重试。"
+                    await self.show(entries)
+                    return
+                }
+                // 每一步回读后即落盘，切屏中断时仍保留已确认的移动。
+                if !Task.isCancelled && !move.matches(self.items) {
+                    self.layout.remember(move)
+                    self.layout.arranged.insert(key)
+                    self.save()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            target.merge(entries, applyDefault: false)
+            target.newItems = before.newItems
+            self.layout = target
+            self.save(before: before)
+            await self.show(entries)
+        }
     }
 
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
@@ -150,6 +232,11 @@ final class MenuOrganizer: ObservableObject {
             defer { if !Task.isCancelled { finished() } }
             try? await Task.sleep(for: .milliseconds(900))
             guard var entries = await self.snapshot() else { return }
+            if entries.contains(where: \.isOverflow) {
+                if editing { await self.show(entries) }
+                return
+            }
+            self.layout.migrateModules(entries)
             var desired = self.layout
             desired.merge(entries, applyDefault: true)
             let candidates = entries.filter { $0.canMove && (owners?.contains($0.pid) ?? true) }

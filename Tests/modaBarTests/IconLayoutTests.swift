@@ -61,6 +61,48 @@ struct IconLayoutTests {
         #expect(MenuSection.location(x: 10, divider: 70, hidden: nil) == .drawer)
     }
 
+    @Test func sameCoordinateDoesNotMergeModulesOrExposeHiddenItems() throws {
+        let original = [item("weather", x: 30, section: .hidden), item("cpu", x: 80, section: .drawer),
+                        item("memory", x: 110, section: .drawer), item("network", x: 150, section: .visible)]
+        var layout = IconLayout()
+        layout.merge(original, applyDefault: false)
+        var stacked = [MenuEntry]()
+        for key in ["network", "memory", "weather", "cpu"] {
+            var entry = item(key, x: 384, section: .drawer)
+            entry.obscured = true
+            stacked.append(entry)
+        }
+        let resolved = layout.resolved(stacked)
+        #expect(resolved.filter { $0.section == .drawer }.map(\.key) == ["cpu", "memory"])
+        #expect(resolved.filter { $0.section == .hidden }.map(\.key) == ["weather"])
+        #expect(resolved.filter { $0.section == .visible }.map(\.key) == ["network"])
+        #expect(resolved.filter(\.showsInDrawer).map(\.key) == ["network", "cpu", "memory"])
+        #expect(original.filter(\.showsInDrawer).map(\.key) == ["cpu", "memory"])
+        let cpu = try #require(resolved.first { $0.key == "cpu" })
+        #expect(!cpu.containsTarget(at: CGPoint(x: 394, y: 12)))
+        #expect(layout.resolved(original).map(\.key) == original.map(\.key))
+    }
+
+    @Test func migratesOnlyTheSameModuleWhenOneChannelLeaves() {
+        var layout = IconLayout()
+        let setapp = "com.bjango.istatmenus-setapp.status/"
+        let direct = "com.bjango.istatmenus.status/"
+        let old = item(setapp + "network", x: 180, section: .visible)
+        layout.merge([old, item(setapp + "weather", x: 30, section: .hidden)], applyDefault: false)
+        layout.arranged.insert(old.key)
+        var network = item(direct + "network", x: 80, section: .drawer)
+        network.stat = .network
+        var both = layout
+        both.merge([old, network], applyDefault: true)
+        #expect(both.section(of: old.key) == .visible)
+        #expect(both.section(of: network.key) == .drawer)
+        layout.merge([network], applyDefault: true)
+        #expect(layout.keys(in: .visible) == [network.key])
+        #expect(layout.arranged == [network.key])
+        #expect(layout.section(of: setapp + "weather") == .hidden)
+        #expect(layout.section(of: old.key) == nil)
+    }
+
     @Test func moveAndRestoreKeepOfflineIcons() throws {
         var layout = IconLayout()
         layout.remember(LayoutMove(key:"cpu", section:.visible, before:nil))

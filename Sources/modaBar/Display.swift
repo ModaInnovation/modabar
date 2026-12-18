@@ -39,23 +39,44 @@ struct Display: Identifiable, Equatable {
     }
 
     var statusWidth: CGFloat {
-        if hasCutout, let rightArea, rightArea.width > 0 { return min(rightArea.width, frame.width) }
-        return frame.width
+        guard hasCutout else { return frame.width }
+        if let rightArea, rightArea.width > 0 { return min(rightArea.width, frame.width / 2) }
+        return max(0, frame.width / 2 - 90)
     }
 
-    func resolve(_ mode: RevealMode, access: MenuAccess = .full) -> RevealMode {
+    func resolve(_ mode: RevealMode, access: MenuAccess = .full, crowded: Bool = false) -> RevealMode {
         guard mode == .automatic else { return mode }
-        return hasCutout && access == .full ? .panel : .inline
+        return (hasCutout || crowded) && access == .full ? .panel : .inline
+    }
+
+    func statusRegion(primaryTop: CGFloat) -> CGRect {
+        let bar = quartzBar(primaryTop: primaryTop)
+        guard hasCutout else { return bar }
+        return CGRect(x: bar.maxX - statusWidth, y: bar.minY, width: statusWidth, height: bar.height)
+    }
+
+    func needsPanel(primaryTop: CGFloat, menuEnd: CGFloat?, entries: [MenuEntry]) -> Bool {
+        if entries.contains(where: { $0.isOverflow || $0.obscured }) { return true }
+        let safe = statusRegion(primaryTop: primaryTop)
+        let left = max(safe.minX, menuEnd ?? safe.minX)
+        let items = entries.filter { !$0.alwaysHidden }
+        guard let first = items.map(\.frame.minX).min() else { return false }
+        let required = items.reduce(CGFloat.zero) { $0 + $1.frame.width }
+        return first < left + 8 || required + 8 > safe.maxX - left
+    }
+
+    func anchorX(_ anchor: CGRect?, displays: [Display]) -> CGFloat? {
+        guard let anchor, !anchor.isEmpty,
+              let source = displays.first(where: { $0.menuRegion.intersects(anchor) }) else { return nil }
+        let x = frame.maxX - (source.frame.maxX - anchor.midX)
+        return x >= frame.maxX - statusWidth && x < frame.maxX ? x : nil
     }
 
     func isHoverTarget(_ point: CGPoint, anchor: CGRect?, displays: [Display]) -> Bool {
         if hasCutout && abs(point.x - frame.midX) <= 70 &&
             (menuRegion.minY - 5...menuRegion.minY + 1).contains(point.y) { return true }
-        guard let anchor, menuRegion.contains(point),
-              let source = displays.first(where: { $0.menuRegion.intersects(anchor) }) else { return false }
-        // NSStatusItem 只返回一个窗口。副屏镜像的箭头同样按距右边缘的位置命中。
-        let distance = source.frame.maxX - anchor.midX
-        return abs(frame.maxX - distance - point.x) < anchor.width / 2 + 3
+        guard let anchor, menuRegion.contains(point), let x = anchorX(anchor, displays: displays) else { return false }
+        return abs(x - point.x) < anchor.width / 2 + 3
     }
 
     // 辅助功能坐标以主屏左上为原点，AppKit 坐标以主屏左下为原点。

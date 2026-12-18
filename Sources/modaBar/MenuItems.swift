@@ -8,7 +8,7 @@ struct MenuEntry: Identifiable {
     let frame: CGRect
     let element: AXUIElement
     let isOverflow: Bool
-    let inDrawer: Bool
+    var inDrawer: Bool
     var key = ""
     var alwaysHidden = false
     var isSystem = false
@@ -16,7 +16,11 @@ struct MenuEntry: Identifiable {
     var detail = ""
     var stat: StatModule?
     var metric: String?
+    var obscured = false
+    var overflowExpanded = false
+    var recovered = false
     var section: MenuSection { alwaysHidden ? .hidden : (inDrawer ? .drawer : .visible) }
+    var showsInDrawer: Bool { !alwaysHidden && (inDrawer || obscured) }
 
     var shortName: String {
         let parts = name.components(separatedBy: " · ")
@@ -34,16 +38,16 @@ struct MenuEntry: Identifiable {
         return title
     }
 
-    func drawerTarget(in entries: [MenuEntry]) -> MenuEntry? {
+    func drawerTarget(in entries: [MenuEntry], section expected: MenuSection = .drawer) -> MenuEntry? {
         let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow }
         let target = matches.first { CFEqual($0.element, element) }
             ?? (canMove && matches.count == 1 && matches[0].canMove ? matches[0] : nil)
-        guard let target, target.section == .drawer else { return nil }
+        guard let target, target.section == expected else { return nil }
         return target
     }
 
     func containsTarget(at point: CGPoint) -> Bool {
-        guard frame.contains(point), let current = AX.frame(element), current.contains(point),
+        guard !obscured, frame.contains(point), let current = AX.frame(element), current.contains(point),
               NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return false }
         var hit: AXUIElement?
         let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
@@ -69,6 +73,11 @@ struct MenuEntry: Identifiable {
         var currentPID: pid_t = 0
         guard AXUIElementGetPid(element, &currentPID) == .success, currentPID == pid,
               AX.read(element, kAXRoleAttribute) != nil else { return false }
+        if let stat {
+            let identifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
+            let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute) as? String ?? ""
+            guard StatModule.identify(identifier: identifier, title: title) == stat else { return false }
+        }
         AXUIElementSetMessagingTimeout(element, 1.5)
         let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
         // 有些应用会等菜单跟踪结束才响应，超时后重复点击会立即合上菜单。
@@ -83,8 +92,8 @@ private enum AX {
         return result
     }
 
-    static func children(_ element: AXUIElement) -> [AXUIElement] {
-        read(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    static func children(_ element: AXUIElement, _ attribute: String = kAXChildrenAttribute) -> [AXUIElement] {
+        read(element, attribute) as? [AXUIElement] ?? []
     }
 
     static func frame(_ element: AXUIElement) -> CGRect? {
@@ -102,6 +111,35 @@ private enum AX {
 }
 
 enum MenuReader {
+    static func menuEnd(pid: pid_t, region: CGRect) -> CGFloat? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let menu = AX.read(app, kAXMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() else { return nil }
+        return AX.children(menu as! AXUIElement).compactMap(AX.frame)
+            .filter { !$0.isEmpty && $0.intersects(region) }.map(\.maxX).max()
+    }
+
+    static func overflow(in region: CGRect) -> MenuEntry? {
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first?.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        for window in AX.children(app, kAXWindowsAttribute) {
+            guard let frame = AX.frame(window), frame.intersects(region), frame.height <= 72 else { continue }
+            for group in AX.children(window) {
+                guard let name = AX.read(group, kAXIdentifierAttribute) as? String,
+                      name.hasPrefix("menu-bar-overflow-indicator"), let rect = AX.frame(group),
+                      region.contains(CGPoint(x: rect.midX, y: rect.midY)) else { continue }
+                return overflowEntry(pid: pid, element: group, name: name, rect: rect)
+            }
+        }
+        return nil
+    }
+
+    private static func overflowEntry(pid: pid_t, element: AXUIElement, name: String, rect: CGRect) -> MenuEntry {
+        MenuEntry(pid: pid, name: "更多图标", systemSymbol: "chevron.left.2", frame: rect,
+                  element: element, isOverflow: true, inDrawer: true, overflowExpanded: name.hasSuffix("-expanded"))
+    }
+
     enum ReadError: Error { case accessDenied }
 
     static func hasMenu(in pid: pid_t) -> Bool {
@@ -111,8 +149,24 @@ enum MenuReader {
         return !AX.children(menu as! AXUIElement).isEmpty
     }
 
-    static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess) throws -> [MenuEntry] {
+    static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess,
+                        remembered: [MenuEntry] = []) throws -> [MenuEntry] {
         var items = try read(in: region, dividerX: dividerX, hiddenX: hiddenX, access: access)
+        if access == .full, let overflow = items.first(where: \.isOverflow), !remembered.isEmpty {
+            let live = Set(items.map(\.key))
+            // 极窄屏会连溢出栈内的对象也省略。只复用同一进程内仍可查询的原生对象，不复用旧坐标。
+            for old in remembered where old.canMove && !old.isSystem && !live.contains(old.key) {
+                guard !Task.isCancelled, let app = NSRunningApplication(processIdentifier: old.pid),
+                      !app.isTerminated, let bundle = app.bundleIdentifier, old.key.hasPrefix(bundle + "/"),
+                      var item = entry(for: old.element, frame: overflow.frame, boundary: nil, agent: nil),
+                      item.pid == old.pid, item.key == old.key, item.stat == old.stat else { continue }
+                item.obscured = true
+                item.recovered = true
+                item.inDrawer = old.inDrawer
+                item.alwaysHidden = old.alwaysHidden
+                items.append(item)
+            }
+        }
         markAmbiguous(&items)
         for index in items.indices {
             if items[index].inDrawer, let hiddenX, items[index].frame.midX < hiddenX {
@@ -170,8 +224,7 @@ enum MenuReader {
                 guard let rect = AX.frame(group), region.contains(CGPoint(x: rect.midX, y: rect.midY)) else { continue }
                 let identifier = AX.read(group, kAXIdentifierAttribute) as? String ?? ""
                 if identifier.hasPrefix("menu-bar-overflow-indicator") {
-                    overflow = MenuEntry(pid: pid, name: "更多图标", systemSymbol: "chevron.left.2", frame: rect,
-                        element: group, isOverflow: true, inDrawer: true)
+                    overflow = overflowEntry(pid: pid, element: group, name: identifier, rect: rect)
                     continue
                 }
                 guard AX.read(group, kAXRoleAttribute) as? String == kAXGroupRole,
@@ -196,11 +249,14 @@ enum MenuReader {
                 }
             }
         }
-        // 27 会把放不下的图标堆在同一个系统溢出按钮下。只保留可打开的系统入口。
+        // 折叠时多个图标可能共用坐标。保留各自的辅助功能对象，展开核实后才能点击。
         var result = candidates.compactMap { element, rect -> MenuEntry? in
-            if let overflow, rect.intersects(overflow.frame) { return nil }
             guard var item = entry(for: element, frame: rect, boundary: boundary, agent: pid) else { return nil }
             item.alwaysHidden = MenuSection.location(x: rect.midX, divider: boundary, hidden: hiddenBoundary) == .hidden
+            if let overflow {
+                item.obscured = rect.intersects(overflow.frame) || (!overflow.overflowExpanded && rect.minX < overflow.frame.maxX)
+                if item.obscured || boundary == nil { item.inDrawer = true }
+            }
             return item
         }
         result.sort { $0.frame.minX < $1.frame.minX }
@@ -240,7 +296,8 @@ enum MenuReader {
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.18)
-        guard AX.supportsPress(element), let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        guard AX.supportsPress(element), let app = NSRunningApplication(processIdentifier: pid),
+              app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
         let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
         let identifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
         let label = AX.read(element, kAXDescriptionAttribute) as? String

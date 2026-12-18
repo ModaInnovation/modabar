@@ -2,6 +2,7 @@ import AppKit
 
 struct MenuGeometry {
     let region: CGRect
+    let safeRegion: CGRect
     let divider: CGRect
     let hidden: CGRect
     let anchor: CGRect
@@ -14,6 +15,7 @@ struct MenuGeometry {
         guard let divider = convert(strip.markerFrame), let anchor = convert(strip.anchorFrame),
               let hidden = convert(strip.hiddenFrame), hidden.midX < divider.midX else { return nil }
         self.region = display.quartzBar(primaryTop: primaryTop)
+        self.safeRegion = display.statusRegion(primaryTop: primaryTop)
         self.divider = divider
         self.hidden = hidden
         self.anchor = anchor
@@ -62,7 +64,8 @@ extension LayoutMove {
               !CGEventSource.keyState(.hidSystemState, key: 55),
               !CGEventSource.keyState(.hidSystemState, key: 54) else { return false }
         let start = CGPoint(x: item.frame.midX, y: item.frame.midY)
-        guard geometry.region.contains(start), geometry.region.contains(end),
+        guard geometry.safeRegion.contains(start), geometry.safeRegion.contains(end),
+              !item.obscured, item.containsTarget(at: start),
               let source = CGEventSource(stateID: .combinedSessionState) else { return false }
         var owner: pid_t = 0
         guard AXUIElementGetPid(item.element, &owner) == .success, owner == item.pid,
