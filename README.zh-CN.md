@@ -11,14 +11,14 @@
 <p align="center">
   <a href="https://modainnovation.com/modabar/download"><strong>下载 Mac 版</strong></a> ·
   <a href="https://modainnovation.com/modabar/zh">在线体验</a> ·
-  <a href="https://modainnovation.com/modabar/zh#film">观看宣传片（36 秒）</a> ·
+  <a href="https://modainnovation.com/modabar/zh#film">观看宣传片（32 秒）</a> ·
   <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">构建记录</a> ·
   <a href="README.md" lang="en">English</a>
 </p>
 
-[![点击观看《留点空间》，看看 modaBar 如何整理 Mac 菜单栏。](https://modainnovation.com/modabar/film-zh-v1/poster.jpg)](https://modainnovation.com/modabar/zh#film)
+[![点击观看《入境》，看看 modaBar 如何整理 Mac 菜单栏。](https://modainnovation.com/modabar/film-zh-v2/poster.jpg)](https://modainnovation.com/modabar/zh#film)
 
-想随时看网速、偶尔看 CPU，又想把天气藏起来？打开「设置 → 菜单栏 → 整理图标」，把 iStat Menus 的网络拖到「常驻区」，CPU 拖到「收纳区」，天气拖到「始终隐藏」。按 **⌃⌥B** 展开收纳区，按 **⌃⌥F** 搜索「天气」或「Weather」打开原生面板。
+打开「设置 → 菜单栏 → 整理图标」，把「专注模式」拖到常驻区，把 modaShot 放进收纳区，将「声音」设为始终隐藏。需要截图时，按 **⌃⌥B** 展开收纳区。要换到耳机时，按 **⌃⌥F** 搜索「声音」，回车打开系统菜单。
 
 [安装与更新](#安装与更新) · [快捷键](#快捷键) · [显示器与第二菜单栏](#显示器与第二菜单栏) · [菜单栏访问权限](#菜单栏访问权限) · [本机构建](#本机构建)
 

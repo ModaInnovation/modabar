@@ -11,14 +11,14 @@
 <p align="center">
   <a href="https://modainnovation.com/modabar/download"><strong>Download for Mac</strong></a> ·
   <a href="https://modainnovation.com/modabar">Try the interactive demo</a> ·
-  <a href="https://modainnovation.com/modabar#film">Watch the film (36s)</a> ·
+  <a href="https://modainnovation.com/modabar#film">Watch the film (32s)</a> ·
   <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">Build history</a> ·
   <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
 </p>
 
-[![Make Room. Watch how modaBar organizes your Mac menu bar.](https://modainnovation.com/modabar/film-en-v1/poster.jpg)](https://modainnovation.com/modabar#film)
+[![In Flow. Watch how modaBar organizes your Mac menu bar.](https://modainnovation.com/modabar/film-en-v2/poster.jpg)](https://modainnovation.com/modabar#film)
 
-Keep network speed in sight and bring up CPU usage when you need it. In **Settings → Menu Bar → Organize Icons**, drag the iStat Menus Network icon to **Always Visible**, CPU Usage to **Hidden**, and Weather to **Always Hidden**. Press **⌃⌥B** to show hidden icons or **⌃⌥F** to search for “Weather” or “天气” and open the original panel.
+Keep Focus in sight and bring up your capture tools when you need them. In **Settings → Menu Bar → Organize Icons**, drag Focus to **Always Visible**, modaShot to **Hidden**, and Sound to **Always Hidden**. Press **⌃⌥B** to show hidden icons or **⌃⌥F** to find Sound and switch to headphones in the Mac menu.
 
 [Installation and updates](#installation-and-updates) · [Keyboard shortcuts](#keyboard-shortcuts) · [Displays and the Second Menu Bar](#displays-and-the-second-menu-bar) · [Menu bar access](#menu-bar-access) · [Build from source](#build-from-source)
 
