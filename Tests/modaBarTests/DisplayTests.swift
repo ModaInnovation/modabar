@@ -102,6 +102,18 @@ struct DisplayTests {
         }
     }
 
+    @Test func arrowClickIsNotAnOutsideClickEvenWithoutHover() throws {
+        let screens = [desktop, notebook]
+        let anchor = CGRect(x: 2252, y: 1410, width: 16, height: 30)
+        let onDesktop = try #require(desktop.arrowRegion(anchor: anchor, displays: screens))
+        let onNotebook = try #require(notebook.arrowRegion(anchor: anchor, displays: screens))
+        #expect(onDesktop.containsPointer(CGPoint(x: 2245, y: 1440)))
+        #expect(onNotebook.containsPointer(CGPoint(x: -300, y: 1612)))
+        #expect(!onDesktop.containsPointer(CGPoint(x: 2290, y: 1425)))
+        #expect(!onDesktop.containsPointer(CGPoint(x: 2260, y: 1409)))
+        #expect(desktop.arrowRegion(anchor: nil, displays: screens) == nil)
+    }
+
     @Test func hoverTracksRightEdgeOrCamera() {
         let screens = [desktop, notebook]
         let anchor = CGRect(x: 2244, y: 1410, width: 32, height: 30)

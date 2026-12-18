@@ -3,6 +3,38 @@ import Testing
 @testable import modaBar
 
 struct DrawerTests {
+    @Test func snapshotRetainsOnlyMatchingArtworkAndLiveProcesses() throws {
+        func item(_ pid: pid_t, _ key: String) -> MenuEntry {
+            MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: .zero,
+                      element: AXUIElementCreateApplication(pid), isOverflow: false,
+                      inDrawer: true, key: key, canMove: true)
+        }
+        let context = try #require(CGContext(data: nil, width: 36, height: 30, bitsPerComponent: 8,
+                                           bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.fill(CGRect(x: 12, y: 6, width: 8, height: 18))
+        let pixels = try #require(context.makeImage())
+        let art = try #require(MenuArtwork(pixels: pixels, size: CGSize(width: 36, height: 30)))
+        let first = item(100, "app/first")
+        let refreshed = item(100, "app/first")
+        let second = item(100, "app/second")
+        let other = item(101, "other/item")
+        var snapshot = DrawerSnapshot()
+        snapshot.update([first, second], images: [first.id: art])
+        snapshot.update([second, refreshed, other])
+        #expect(snapshot.images.count == 1)
+        #expect(snapshot.images[refreshed.id] != nil)
+        let changed = snapshot.removeExitedProcesses([100, 101])
+        #expect(!changed)
+        let removed = snapshot.removeExitedProcesses([101])
+        #expect(removed)
+        #expect(snapshot.entries.map(\.id) == [other.id])
+        #expect(snapshot.images.isEmpty)
+        snapshot.update([first], images: [first.id: art])
+        snapshot.update([item(102, first.key)])
+        #expect(snapshot.images.isEmpty)
+    }
+
     @Test func layoutRemembersTheLastGridWidth() {
         var layout = DrawerLayout(stored: nil)
         #expect(layout.columns == nil)

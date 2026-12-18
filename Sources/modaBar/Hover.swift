@@ -99,11 +99,15 @@ extension Display {
         CGRect(x: min(notchRegion.maxX + 12, frame.maxX - 96), y: menuRegion.minY, width: 64, height: barHeight)
     }
 
+    func arrowRegion(anchor: CGRect?, displays: [Display]) -> CGRect? {
+        guard let anchor, let x = anchorX(anchor, displays: displays) else { return nil }
+        let width = max(32, anchor.width + 6)
+        return CGRect(x: x - width / 2, y: menuRegion.minY, width: width, height: barHeight)
+    }
+
     func hoverTarget(at point: CGPoint, anchor: CGRect?, displays: [Display], settings: HoverSettings,
                      otherApp: Bool) -> HoverTarget? {
-        if settings.source.usesArrow, let anchor, let x = anchorX(anchor, displays: displays) {
-            let region = CGRect(x: x - anchor.width / 2 - 3, y: menuRegion.minY,
-                                width: anchor.width + 6, height: barHeight)
+        if settings.source.usesArrow, let region = arrowRegion(anchor: anchor, displays: displays) {
             if region.containsPointer(point) { return HoverTarget(displayID: id, zone: .arrow, region: region) }
         }
         guard let top = settings.topRegion(on: self, otherApp: otherApp), top.containsPointer(point) else { return nil }

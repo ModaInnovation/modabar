@@ -24,9 +24,10 @@ struct DisplaySettings: View {
                                     .font(.system(size: 12)).foregroundStyle(Theme.quiet).lineLimit(1)
                             }
                             Spacer(minLength: 0)
-                            Button(tr("打开第二栏")) { bar.showDrawer(on: display) }
+                            let open = bar.drawerOpen(on: display)
+                            Button(open ? tr("收起第二菜单栏") : tr("打开第二栏")) { bar.toggleDrawer(on: display) }
                                 .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
-                                .accessibilityLabel(tr("在%@上打开第二菜单栏", display.name))
+                                .accessibilityLabel(open ? tr("收起第二菜单栏") : tr("在%@上打开第二菜单栏", display.name))
                         }
                         RevealPicker(bar: bar, display: display)
                         HStack {

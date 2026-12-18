@@ -266,7 +266,7 @@ final class MenuOrganizer: ObservableObject {
 
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
     func restore(owners: Set<pid_t>?, editing: Bool = false, finished: @escaping @MainActor () -> Void) {
-        guard configured || owners != nil, !busy, MenuAccess.current() == .full else { finished(); return }
+        guard !busy, MenuAccess.current() == .full else { finished(); return }
         strip.setFolded(false, revealHidden: true)
         strip.prepareHidden()
         start { [weak self] in
@@ -274,7 +274,8 @@ final class MenuOrganizer: ObservableObject {
             defer { if !Task.isCancelled { finished() } }
             try? await Task.sleep(for: .milliseconds(350))
             guard var entries = await self.snapshot() else { return }
-            if entries.contains(where: \.isOverflow) {
+            if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
+                await self.cacheDrawer(entries, editing: editing)
                 if editing { await self.show(entries) }
                 return
             }
@@ -306,12 +307,8 @@ final class MenuOrganizer: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.save()
-            var images: [UUID: MenuArtwork] = [:]
-            if !editing, self.usesOriginals, let geometry = self.geometry() {
-                images = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
-            }
+            let images = await self.cacheDrawer(entries, editing: editing)
             guard !Task.isCancelled, MenuAccess.current() == .full else { return }
-            self.didRestore?(entries, images)
             if !editing && !fresh.isEmpty {
                 let added = entries.filter { fresh.contains($0.key) && $0.section == .drawer }
                 let ids = Set(added.map(\.id))
@@ -319,5 +316,16 @@ final class MenuOrganizer: ObservableObject {
             }
             if editing { await self.show(entries) }
         }
+    }
+
+    @discardableResult
+    private func cacheDrawer(_ entries: [MenuEntry], editing: Bool) async -> [UUID: MenuArtwork] {
+        var images: [UUID: MenuArtwork] = [:]
+        if !editing, usesOriginals, let geometry = geometry() {
+            images = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
+        }
+        guard !Task.isCancelled, MenuAccess.current() == .full else { return [:] }
+        didRestore?(entries, images)
+        return images
     }
 }

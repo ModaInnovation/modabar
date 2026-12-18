@@ -1,5 +1,33 @@
 import Foundation
 
+// 第二栏只借用图标身份和图像。重新枚举后，只有同进程、同一可区分项目可以沿用原图。
+struct DrawerSnapshot {
+    private(set) var entries: [MenuEntry] = []
+    private(set) var images: [UUID: MenuArtwork] = [:]
+
+    mutating func update(_ items: [MenuEntry], images captured: [UUID: MenuArtwork] = [:]) {
+        var next = captured
+        for item in items where item.canLink && next[item.id] == nil {
+            if let old = entries.first(where: { $0.canLink && $0.pid == item.pid && $0.key == item.key }) {
+                next[item.id] = images[old.id]
+            }
+        }
+        entries = items
+        images = next
+    }
+
+    mutating func clearImages() { images.removeAll() }
+
+    mutating func removeExitedProcesses(_ live: Set<pid_t>) -> Bool {
+        let remaining = entries.filter { live.contains($0.pid) }
+        guard remaining.count != entries.count else { return false }
+        let ids = Set(remaining.map(\.id))
+        images = images.filter { ids.contains($0.key) }
+        entries = remaining
+        return true
+    }
+}
+
 struct DrawerLayout: Equatable {
     static let range = 2...16
     var multiline: Bool

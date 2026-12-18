@@ -11,7 +11,7 @@ struct DesktopPreview: View {
     private var hasCutout: Bool { bar.settingsDisplay?.hasCutout == true }
     private var panel: Bool {
         guard let display = bar.settingsDisplay else { return false }
-        return bar.resolvedMode(for: display) == .panel
+        return bar.drawerOpen(on: display) || bar.resolvedMode(for: display) == .panel
     }
 
     private var previewIcons: [String] {
@@ -78,7 +78,9 @@ struct DesktopPreview: View {
                 Image(systemName: "square.stack")
             }
             .frame(width: hasCutout ? 62 : 137, height: 36).accessibilityHidden(true)
-            .opacity(folded || panel ? 0 : 1).offset(x: folded && !reducedMotion ? 84 : 0).clipped()
+            .mask(alignment: .trailing) {
+                Rectangle().scaleEffect(x: folded || panel ? 0 : 1, anchor: .trailing)
+            }
             .overlay(alignment: .bottom) {
                 if bar.editingLayout { zone(tr("收纳区")).offset(y: 37) }
             }
