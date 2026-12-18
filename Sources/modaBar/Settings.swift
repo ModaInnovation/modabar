@@ -144,7 +144,7 @@ private struct SettingsToolbar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 5) {
+            HStack(spacing: 9) {
                 Image(nsImage: Theme.appIcon).resizable().frame(width: 42, height: 42)
                     .frame(width: 24, height: 18).accessibilityHidden(true)
                 BrandName(size: 19)
@@ -186,7 +186,7 @@ private struct SettingsToolbar: View {
             .padding(3).background(Theme.well, in: Capsule())
             .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: bar.page)
         }
-        .padding(.leading, 90).padding(.trailing, 21).padding(.bottom, 8)
+        .padding(.leading, 98).padding(.trailing, 21).padding(.bottom, 8)
     }
 }
 
