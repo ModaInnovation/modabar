@@ -9,10 +9,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ModaInnovation/modabar/releases/latest"><strong>Download for Mac</strong></a> ·
+  <a href="https://modainnovation.com/modabar/download"><strong>Download for Mac</strong></a> ·
+  <a href="https://modainnovation.com/modabar">Try the interactive demo</a> ·
+  <a href="https://modainnovation.com/modabar#film">Watch the film (36s)</a> ·
   <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">Build history</a> ·
   <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
 </p>
+
+[![Make Room. Watch how modaBar organizes your Mac menu bar.](https://modainnovation.com/modabar/film-en-v1/poster.jpg)](https://modainnovation.com/modabar#film)
 
 Keep network speed in sight and bring up CPU usage when you need it. In **Settings → Menu Bar → Organize Icons**, drag the iStat Menus Network icon to **Always Visible**, CPU Usage to **Hidden**, and Weather to **Always Hidden**. Press **⌃⌥B** to show hidden icons or **⌃⌥F** to search for “Weather” or “天气” and open the original panel.
 
@@ -20,7 +24,7 @@ Keep network speed in sight and bring up CPU usage when you need it. In **Settin
 
 ## Installation and updates
 
-1. [Download the latest DMG](https://github.com/ModaInnovation/modabar/releases/latest), open it, and drag **modaBar** to **Applications**.
+1. Download the latest DMG from the [website](https://modainnovation.com/modabar/download) or [GitHub Releases](https://github.com/ModaInnovation/modabar/releases/latest), open it, and drag **modaBar** to **Applications**.
 2. Open modaBar from **Applications**. The app is self-signed and has not been notarized by Apple. If macOS blocks the first launch, go to **System Settings → Privacy & Security** and choose **Open Anyway** for modaBar.
 3. Click the menu bar arrow to show or hide icons. Right-click it to open Settings. If iBar Pro is running, quit it to let modaBar manage the menu bar.
 

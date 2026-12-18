@@ -9,10 +9,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ModaInnovation/modabar/releases/latest"><strong>下载 Mac 版</strong></a> ·
+  <a href="https://modainnovation.com/modabar/download"><strong>下载 Mac 版</strong></a> ·
+  <a href="https://modainnovation.com/modabar/zh">在线体验</a> ·
+  <a href="https://modainnovation.com/modabar/zh#film">观看宣传片（36 秒）</a> ·
   <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">构建记录</a> ·
   <a href="README.md" lang="en">English</a>
 </p>
+
+[![点击观看《留点空间》，看看 modaBar 如何整理 Mac 菜单栏。](https://modainnovation.com/modabar/film-zh-v1/poster.jpg)](https://modainnovation.com/modabar/zh#film)
 
 想随时看网速、偶尔看 CPU，又想把天气藏起来？打开「设置 → 菜单栏 → 整理图标」，把 iStat Menus 的网络拖到「常驻区」，CPU 拖到「收纳区」，天气拖到「始终隐藏」。按 **⌃⌥B** 展开收纳区，按 **⌃⌥F** 搜索「天气」或「Weather」打开原生面板。
 
@@ -20,7 +24,7 @@
 
 ## 安装与更新
 
-1. [下载最新版 DMG](https://github.com/ModaInnovation/modabar/releases/latest)，打开后将 **modaBar** 拖入「应用程序」。
+1. 从[官网](https://modainnovation.com/modabar/download)或 [GitHub Releases](https://github.com/ModaInnovation/modabar/releases/latest) 下载最新版 DMG，打开后将 **modaBar** 拖入「应用程序」。
 2. 从「应用程序」打开 modaBar。当前版本使用项目自签名证书，尚未通过 Apple 公证。若系统阻止首次打开，可在「系统设置 → 隐私与安全」中为 modaBar 选择「仍要打开」。
 3. 点击菜单栏箭头展开或收起图标，右键点箭头打开设置。正在使用 iBar Pro 时，退出它即可让 modaBar 接管菜单栏。
 
