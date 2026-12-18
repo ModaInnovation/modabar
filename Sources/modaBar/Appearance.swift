@@ -12,19 +12,8 @@ enum Theme {
     static let line = Color.black.opacity(0.09)
     static let warning = Color(red: 0.70, green: 0.36, blue: 0.04)
     static let success = Color(red: 0.05, green: 0.48, blue: 0.33)
-    static let appIcon: NSImage = NSImage(named: "modaBar") ?? NSApp.applicationIconImage
+    static let appIcon: NSImage = NSImage(named: "modaBarMark") ?? NSApp.applicationIconImage
     static let coast = NSImage(named: "Coast")
-}
-
-struct BrandMark: View {
-    var body: some View {
-        VStack(spacing: 4) {
-            Capsule()
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { _ in Circle() }
-            }
-        }.foregroundStyle(Theme.tint)
-    }
 }
 
 struct BrandName: View {

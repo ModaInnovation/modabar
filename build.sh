@@ -29,6 +29,7 @@ for size in 16 32 128 256 512; do
     sips -s format png -z "$((size * 2))" "$((size * 2))" Resources/modaBar.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/modaBar.icns"
+cp -X Resources/modaBar.png "$app/Contents/Resources/modaBarMark.png"
 cp -X Resources/Info.plist "$app/Contents/Info.plist"
 cp -X Resources/Outfit.ttf Resources/Outfit-OFL.txt Resources/Coast.jpg "$app/Contents/Resources/"
 for locale in en zh-Hans; do

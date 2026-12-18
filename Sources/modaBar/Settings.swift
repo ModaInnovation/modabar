@@ -145,7 +145,8 @@ private struct SettingsToolbar: View {
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 5) {
-                BrandMark().frame(width: 24, height: 18).accessibilityHidden(true)
+                Image(nsImage: Theme.appIcon).resizable().frame(width: 42, height: 42)
+                    .frame(width: 24, height: 18).accessibilityHidden(true)
                 BrandName(size: 19)
             }
             Spacer(minLength: 4)

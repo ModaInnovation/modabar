@@ -161,7 +161,7 @@ struct UpdatePreferences: View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 Image(nsImage: Theme.appIcon).resizable().frame(width: 92, height: 92)
-                    .shadow(color: Theme.ink.opacity(0.08), radius: 6, y: 3).accessibilityHidden(true)
+                    .accessibilityHidden(true)
                 BrandName(size: 26)
                 Text(tr("版本 %@", center.version)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.quiet)
             }.padding(.vertical, 15)
