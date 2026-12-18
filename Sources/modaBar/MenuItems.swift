@@ -9,6 +9,22 @@ struct MenuEntry: Identifiable {
     let element: AXUIElement
     let isOverflow: Bool
     let inDrawer: Bool
+    var key = ""
+    var alwaysHidden = false
+    var isSystem = false
+    var canMove = false
+    var detail = ""
+    var section: MenuSection { alwaysHidden ? .hidden : (inDrawer ? .drawer : .visible) }
+
+    var shortName: String {
+        let parts = name.components(separatedBy: " · ")
+        if !detail.isEmpty { return parts.last ?? name }
+        return parts.first ?? name
+    }
+
+    var icon: NSImage? {
+        return NSRunningApplication(processIdentifier: pid)?.icon
+    }
 
     func activate() -> Bool {
         guard MenuAccess.current().permits(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier) else {
@@ -52,12 +68,38 @@ private enum AX {
 enum MenuReader {
     enum ReadError: Error { case accessDenied }
 
-    static func entries(in region: CGRect, dividerX: CGFloat?, access: MenuAccess) throws -> [MenuEntry] {
+    static func hasMenu(in pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        guard let menu = AX.read(app, kAXExtrasMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() else { return false }
+        return !AX.children(menu as! AXUIElement).isEmpty
+    }
+
+    static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess) throws -> [MenuEntry] {
+        var items = try read(in: region, dividerX: dividerX, hiddenX: hiddenX, access: access)
+        markAmbiguous(&items)
+        for index in items.indices {
+            if items[index].inDrawer, let hiddenX, items[index].frame.midX < hiddenX {
+                items[index].alwaysHidden = true
+            }
+        }
+        return items
+    }
+
+    static func markAmbiguous(_ items: inout [MenuEntry]) {
+        let groups = Dictionary(grouping: items, by: \.key)
+        for index in items.indices {
+            let key = items[index].key
+            if key.isEmpty || groups[key]?.count != 1 { items[index].canMove = false }
+        }
+    }
+
+    private static func read(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess) throws -> [MenuEntry] {
         guard access != .basic else { throw ReadError.accessDenied }
         let agentID = "com.apple.MenuBarAgent"
         if let agent = NSRunningApplication.runningApplications(withBundleIdentifier: agentID).first {
             if access.permits(agentID) {
-                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX, access: access)
+                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX, hiddenX: hiddenX, access: access)
                 if !entries.isEmpty { return entries }
             }
             // 切换空间、自动隐藏菜单栏时，系统菜单栏窗口可能暂时没有尺寸。
@@ -75,7 +117,7 @@ enum MenuReader {
         return applicationEntries(Array(permitted), region: region, dividerX: dividerX)
     }
 
-    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?, access: MenuAccess) throws -> [MenuEntry] {
+    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess) throws -> [MenuEntry] {
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.35)
         var value: CFTypeRef?
@@ -85,6 +127,7 @@ enum MenuReader {
         var candidates: [(element: AXUIElement, rect: CGRect)] = []
         var overflow: MenuEntry?
         var boundary = dividerX
+        var hiddenBoundary = hiddenX
         for window in windows {
             guard let frame = AX.frame(window), frame.height <= 72, frame.intersects(region) else { continue }
             for group in AX.children(window) {
@@ -100,7 +143,12 @@ enum MenuReader {
                 var owner: pid_t = 0
                 guard AXUIElementGetPid(child, &owner) == .success else { continue }
                 if owner == getpid() {
-                    boundary = min(boundary ?? rect.midX, rect.midX)
+                    let key = AX.read(child, kAXIdentifierAttribute) as? String ?? ""
+                    if key.hasPrefix("modaBar.hidden.") {
+                        if hiddenX == nil { hiddenBoundary = min(hiddenBoundary ?? rect.midX, rect.midX) }
+                    } else if dividerX == nil && key.hasPrefix("modaBar.") {
+                        boundary = min(boundary ?? rect.midX, rect.midX)
+                    }
                     continue
                 }
                 if owner == pid {
@@ -115,7 +163,9 @@ enum MenuReader {
         // 27 会把放不下的图标堆在同一个系统溢出按钮下。只保留可打开的系统入口。
         var result = candidates.compactMap { element, rect -> MenuEntry? in
             if let overflow, rect.intersects(overflow.frame) { return nil }
-            return entry(for: element, frame: rect, boundary: boundary, agent: pid)
+            guard var item = entry(for: element, frame: rect, boundary: boundary, agent: pid) else { return nil }
+            item.alwaysHidden = MenuSection.location(x: rect.midX, divider: boundary, hidden: hiddenBoundary) == .hidden
+            return item
         }
         result.sort { $0.frame.minX < $1.frame.minX }
         if let overflow { result.insert(overflow, at: 0) }
@@ -158,18 +208,28 @@ enum MenuReader {
         let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
         let identifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
         let label = AX.read(element, kAXDescriptionAttribute) as? String
+        let bundle = app.bundleIdentifier ?? ""
+        let isStat = bundle.lowercased().hasPrefix("com.bjango.istatmenus")
+        let title = isStat ? AX.read(element, kAXTitleAttribute) as? String ?? "" : ""
+        let module = isStat ? StatModule.identify(identifier: identifier, title: title.isEmpty ? label ?? "" : title) : nil
         let appName = app.localizedName ?? app.bundleIdentifier ?? "菜单栏项目"
         let name: String
-        if system {
+        if let module {
+            name = "iStat Menus · " + module.label
+        } else if system {
             name = label?.prefix { !"，,\n".contains($0) }.description ?? "系统菜单"
         } else if let label, !label.isEmpty, label.count < 32, label != appName, !label.contains("\n") {
             name = appName + " · " + label
         } else {
             name = appName
         }
-        let symbol = system ? systemSymbol(identifier) : nil
+        let symbol = system ? systemSymbol(identifier) : module?.symbol
+        let fixed = ["clock", "controlcenter", "siri", "notificationcenter"]
+        let movable = !bundle.isEmpty && (!system || (!identifier.isEmpty && !fixed.contains(String(identifier.split(separator: ".").last ?? ""))))
+        let key = bundle + "/" + (module?.rawValue ?? identifier)
         return MenuEntry(pid: pid, name: name, systemSymbol: symbol, frame: frame, element: element,
-                         isOverflow: false, inDrawer: boundary.map { frame.midX < $0 } ?? false)
+                         isOverflow: false, inDrawer: boundary.map { frame.midX < $0 } ?? false,
+                         key: key, isSystem: system, canMove: movable && (!isStat || module != nil), detail: title)
     }
 
     private static func systemSymbol(_ identifier: String) -> String {

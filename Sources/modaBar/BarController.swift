@@ -10,9 +10,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         displays.first { $0.frame == settingsScreen } ?? displays.first
     }
     @Published private(set) var folded = false
-    @Published private(set) var editingLayout = false
+    @Published private(set) var editingLayout = false {
+        didSet { settings?.isMovableByWindowBackground = !editingLayout }
+    }
     @Published private(set) var conflict: String?
-    @Published var page = SettingsPage.general
+    @Published var page = SettingsPage.general {
+        didSet { if page != .general && editingLayout { collapse() } }
+    }
     @Published private(set) var access = MenuAccess.current()
     @Published private(set) var login = SMAppService.mainApp.status
     @Published var loginError = ""
@@ -27,7 +31,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
     @Published private var modes = UserDefaults.standard.dictionary(forKey: "modes") as? [String: String] ?? [:]
     let shortcuts = Shortcuts()
-    private let strip = StatusStrip()
+    let organizer = MenuOrganizer()
+    private var strip: StatusStrip { organizer.strip }
+    private var knownProcesses = Set<pid_t>()
+    private var pendingProcesses = Set<pid_t>()
+    private var processCheck: Task<Void, Never>?
+    private var returningHidden: Task<Void, Never>?
     private let picker = PickerPanel()
     private var settings: NSWindow?
     private var hoverTimer: Timer?
@@ -61,9 +70,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         picker.search.permission = { [weak self] in self?.requestAccess() }
         picker.search.refreshAccess = { [weak self] in self?.refreshAccess() }
         let workspace = NSWorkspace.shared.notificationCenter
+        knownProcesses = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         // 仅驻留菜单栏的应用可能没有普通应用的启动和退出通知。
         runningApps = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.checkConflict() }
+            DispatchQueue.main.async { self?.applicationsChanged() }
         }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             workspace.addObserver(self, selector: #selector(screenChanged), name: name, object: nil)
@@ -74,7 +84,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             name: NSApplication.didBecomeActiveNotification, object: nil)
         dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
             guard event.modifierFlags.contains(.command) else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self?.strip.syncOrder() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                guard let self else { return }
+                self.strip.syncOrder()
+                if self.editingLayout && self.access == .full { self.organizer.refresh(adopt: true) }
+            }
         }
         conflict = otherManager()
         if conflict == nil { startStrip() }
@@ -112,6 +126,41 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if current == nil { startStrip() } else { stopStrip() }
     }
 
+    private func applicationsChanged() {
+        checkConflict()
+        let live = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+        let added = live.subtracting(knownProcesses)
+        knownProcesses = live
+        guard conflict == nil, organizer.configured, access == .full else { return }
+        if editingLayout && organizer.items.contains(where: { !live.contains($0.pid) }) {
+            organizer.refresh()
+        }
+        guard !added.isEmpty else { return }
+        pendingProcesses.formUnion(added)
+        processCheck?.cancel()
+        processCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled, self.conflict == nil, MenuAccess.current() == .full else { return }
+            while self.organizer.busy || self.panelDisplay != nil || self.contextMenuVisible || self.menuIsOpen() {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { return }
+            }
+            let candidates = self.pendingProcesses.intersection(self.knownProcesses)
+            let owners = await Task.detached(priority: .utility) {
+                Set(candidates.filter { MenuReader.hasMenu(in: $0) })
+            }.value
+            guard !Task.isCancelled, MenuAccess.current() == .full else { return }
+            self.pendingProcesses.subtract(candidates)
+            guard !owners.isEmpty, !self.organizer.busy else { return }
+            guard self.panelDisplay == nil, !self.menuIsOpen() else { return }
+            let wasFolded = self.folded
+            self.organizer.restore(owners: owners, editing: self.editingLayout) { [weak self] in
+                guard let self else { return }
+                self.strip.setFolded(wasFolded, revealHidden: self.editingLayout)
+            }
+        }
+    }
+
     private func startStrip() {
         displays = Display.current()
         strip.prepare(displays: displays)
@@ -121,11 +170,18 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let self else { return }
             self.strip.syncOrder()
-            if self.foldAtLaunch { self.collapse() }
+            self.organizer.restore(owners: nil) { [weak self] in
+                guard let self else { return }
+                if self.foldAtLaunch { self.collapse() } else { self.revealInline() }
+            }
         }
     }
 
     private func stopStrip() {
+        processCheck?.cancel()
+        returningHidden?.cancel()
+        pendingProcesses.removeAll()
+        organizer.cancel()
         launching?.cancel()
         hidePanel()
         shortcuts.stop()
@@ -146,7 +202,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         settingsScreen = settings?.screen?.frame
         guard conflict == nil else { return }
         strip.prepare(displays: updated)
-        strip.setFolded(wasFolded)
+        if organizer.busy { organizer.cancel() }
+        strip.setFolded(wasFolded, revealHidden: editingLayout)
+        if editingLayout && access == .full { organizer.refresh() }
         scheduleFold()
     }
 
@@ -154,12 +212,20 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         login = SMAppService.mainApp.status
         checkConflict()
         refreshAccess()
+        if editingLayout && access == .full && organizer.canCapture != CGPreflightScreenCaptureAccess() {
+            organizer.refresh()
+        }
     }
 
     func refreshAccess() {
         let updated = MenuAccess.current()
         guard updated != access else { return }
         access = updated
+        if editingLayout || organizer.busy {
+            organizer.cancel()
+            strip.setFolded(folded, revealHidden: editingLayout)
+            if editingLayout && access == .full { organizer.refresh() }
+        }
         guard let display = panelDisplay else { return }
         if guideOnly && updated == .full {
             dismissPanel()
@@ -241,7 +307,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard let display = targetDisplay else { return }
         refreshAccess()
         if display.resolve(mode(for: display), access: access) == .panel {
-            showPanel(on: display)
+            showPanel(on: display, includeHidden: false)
         } else {
             revealInline()
         }
@@ -250,8 +316,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func revealInline() {
         guard conflict == nil else { return }
         launching?.cancel()
+        returningHidden?.cancel()
+        if !editingLayout { organizer.cancel() }
         hidePanel()
-        strip.setFolded(false)
+        strip.setFolded(false, revealHidden: editingLayout)
         folded = false
         scheduleFold()
     }
@@ -259,6 +327,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func collapse() {
         guard conflict == nil else { return }
         launching?.cancel()
+        returningHidden?.cancel()
+        organizer.cancel()
         editingLayout = false
         hidePanel()
         foldTimer?.invalidate()
@@ -271,8 +341,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if editingLayout { collapse(); return }
         guard conflict == nil else { return }
         page = .general
+        refreshAccess()
+        organizer.cancel()
         editingLayout = true
         revealInline()
+        strip.prepareHidden()
+        if access == .full { organizer.refresh() }
     }
 
     func togglePanel() {
@@ -280,11 +354,15 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if panelDisplay != nil { collapse() } else { showPanel(on: display) }
     }
 
-    func showPanel(on display: Display, guideOnly: Bool = false, query: String = "") {
+    func showPanel(on display: Display, guideOnly: Bool = false, query: String = "", includeHidden: Bool = true) {
         guard conflict == nil else { return }
+        if editingLayout && !guideOnly { collapse() }
         access = MenuAccess.current()
         guard !guideOnly || access != .full else { return }
-        if guideOnly { hidePanel() } else { revealInline() }
+        if guideOnly { hidePanel() } else {
+            revealInline()
+            if includeHidden && access == .full { strip.setFolded(false, revealHidden: true) }
+        }
         foldTimer?.invalidate()
         self.guideOnly = guideOnly
         panelDisplay = display
@@ -328,18 +406,20 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         picker.search.message = ""
         picker.search.choices = []
         pendingScan = Task { @MainActor [weak self] in
-            if afterExpansion { try? await Task.sleep(for: .milliseconds(420)) }
+            if afterExpansion { try? await Task.sleep(for: .milliseconds(650)) }
             guard !Task.isCancelled, let self else { return }
             self.strip.syncOrder()
             let boundary = self.strip.markerFrame.flatMap { $0.intersects(display.menuRegion) ? $0.midX : nil }
+            let hidden = self.strip.hiddenFrame.flatMap { $0.intersects(display.menuRegion) ? $0.midX : nil }
+            let includesHidden = self.strip.showingAll
             let region = display.quartzBar(primaryTop: primary.frame.maxY)
             let result = await Task.detached(priority: .userInitiated) {
-                try? MenuReader.entries(in: region, dividerX: boundary, access: scope)
+                try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: scope)
             }.value
             guard !Task.isCancelled, self.readGeneration == generation else { return }
             guard scope == MenuAccess.current() else { self.refreshAccess(); return }
             if let result {
-                self.picker.search.update(result)
+                self.picker.search.update(includesHidden ? result : result.filter { !$0.alwaysHidden })
             } else {
                 self.picker.search.busy = false
                 self.picker.search.message = "系统拒绝读取菜单栏。请检查「\(AccessPane.current.rawValue)」，然后重新打开 modaBar。"
@@ -352,7 +432,14 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard let display = panelDisplay else { return }
         guard access == MenuAccess.current() else { refreshAccess(); return }
         let previousQuery = picker.search.query
-        revealInline()
+        if entry.alwaysHidden {
+            hidePanel()
+            returningHidden = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                while !Task.isCancelled && self?.menuIsOpen() == true { try? await Task.sleep(for: .milliseconds(300)) }
+                if !Task.isCancelled { self?.revealInline() }
+            }
+        } else { revealInline() }
         let generation = readGeneration
         Task { @MainActor [weak self] in
             let success = await Task.detached(priority: .userInitiated) { entry.activate() }.value
@@ -430,6 +517,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         refreshPermissions()
         if settings == nil {
             settings = SettingsWindow(controller: self)
+            settings?.isMovableByWindowBackground = !editingLayout
             settings?.delegate = self
         }
         settings?.makeKeyAndOrderFront(nil)

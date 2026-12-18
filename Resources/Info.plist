@@ -7,8 +7,8 @@
     <key>CFBundleDisplayName</key><string>modaBar</string>
     <key>CFBundleExecutable</key><string>modaBar</string>
     <key>CFBundleIconFile</key><string>modaBar.icns</string>
-    <key>CFBundleVersion</key><string>2</string>
-    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>SUFeedURL</key><string>https://github.com/ModaInnovation/modabar/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>APEFygsjfVhMnp/1xXDW3FzvcoDV7YT3yGrPEoJWbl4=</string>
     <key>SURequireSignedFeed</key><true/>
@@ -24,6 +24,7 @@
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSAccessibilityUsageDescription</key><string>modaBar 使用此权限查找各个 App 的菜单栏图标，并打开你选中的菜单。基础收纳可直接使用。</string>
+    <key>NSAccessibilityUsageDescription</key><string>modaBar 使用此权限查找和排列菜单栏图标，并打开你选中的菜单。基础收纳可直接使用。</string>
+    <key>NSScreenCaptureUsageDescription</key><string>在整理时读取菜单栏图标的外观，图像仅在本机内存中使用。</string>
 </dict>
 </plist>

@@ -14,7 +14,7 @@ struct AccessGuide: View {
                         .font(.system(size: 17, weight: .semibold))
                 }.padding(.trailing, 28)
                 Text(pane == .protection
-                     ? "完整授权允许 modaBar 控制整台 Mac 和所有 App，用于查找图标并打开你选中的菜单。"
+                     ? "完整授权允许 modaBar 控制整台 Mac 和所有 App，用于查找、排列图标并打开你选中的菜单。"
                      : "允许 modaBar 读取其他 App 的菜单栏图标，打开你选中的菜单。")
                     .foregroundStyle(Theme.quiet)
                 Divider()

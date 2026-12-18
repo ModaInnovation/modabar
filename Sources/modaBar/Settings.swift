@@ -84,7 +84,12 @@ private struct SettingsView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     switch bar.page {
-                    case .general: GeneralSettings(bar: bar)
+                    case .general:
+                        if bar.editingLayout && bar.access == .full {
+                            LayoutEditor(organizer: bar.organizer, done: bar.editLayout)
+                        } else {
+                            GeneralSettings(bar: bar)
+                        }
                     case .displays: DisplaySettings(bar: bar)
                     case .keys: KeySettings(keys: bar.shortcuts, enabled: bar.conflict == nil)
                     case .updates: UpdatePreferences()
@@ -189,6 +194,11 @@ private struct GeneralSettings: View {
 
     var body: some View {
         DesktopPreview(bar: bar)
+        if bar.editingLayout {
+            SettingRow("在设置中拖拽图标", "hand.draw") {
+                Button("授权指引…", action: bar.showAccessGuide).buttonStyle(ActionStyle())
+            }.padding(.horizontal, 9)
+        }
         VStack(spacing: 0) {
             SettingRow("自动收起", "timer") {
                 Picker("自动收起", selection: $bar.delay) {

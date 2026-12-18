@@ -1,0 +1,138 @@
+import AppKit
+
+enum MenuSection: String, CaseIterable, Codable {
+    case visible, drawer, hidden
+
+    var title: String {
+        switch self {
+        case .visible: "常驻区"
+        case .drawer: "收纳区"
+        case .hidden: "始终隐藏"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .visible: "pin"
+        case .drawer: "tray"
+        case .hidden: "eye.slash"
+        }
+    }
+
+    static func location(x: CGFloat, divider: CGFloat?, hidden: CGFloat?) -> MenuSection {
+        guard let divider, x < divider else { return .visible }
+        if let hidden, x < hidden { return .hidden }
+        return .drawer
+    }
+}
+
+enum StatModule: String, CaseIterable {
+    case cpu, sensors, disks, battery, memory, network, weather, combined, time, gpu, fans
+
+    var label: String {
+        switch self {
+        case .cpu: "CPU 占用"
+        case .sensors: "温度"
+        case .disks: "磁盘"
+        case .battery: "电池"
+        case .memory: "内存压力"
+        case .network: "网络"
+        case .weather: "天气"
+        case .combined: "综合"
+        case .time: "时钟"
+        case .gpu: "GPU 占用"
+        case .fans: "风扇"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .cpu: "cpu"
+        case .sensors: "thermometer.medium"
+        case .disks: "internaldrive"
+        case .battery: "battery.75percent"
+        case .memory: "memorychip"
+        case .network: "arrow.up.arrow.down"
+        case .weather: "cloud.sun"
+        case .combined: "chart.bar.xaxis"
+        case .time: "clock"
+        case .gpu: "display"
+        case .fans: "fan"
+        }
+    }
+
+    static func identify(identifier: String, title: String) -> StatModule? {
+        if let token = identifier.lowercased().split(separator: ".").last,
+           let module = StatModule(rawValue: String(token)) { return module }
+        let text = title.lowercased()
+        func matches(_ words: String...) -> Bool { words.contains(where: text.contains) }
+        // 天气、传感器与 CPU 都可能含有温度或百分比，先匹配语义再看单位。
+        if matches("combined", "综合", "组合", "合并") { return .combined }
+        if matches("currently", "weather", "high of", "chance of", "天气", "气温", "降雨") { return .weather }
+        if matches("battery", "charging", "电池", "充电") { return .battery }
+        if matches("upload", "download", "network", "上传", "下载", "上行", "下行", "网络", "b/s") { return .network }
+        if matches("memory", "ram ", "内存", "記憶體") { return .memory }
+        if matches("available", "disk", "volume", "free space", "磁盘", "硬盘", "可用") { return .disks }
+        if matches("rpm", "fan ", "风扇") { return .fans }
+        if matches("°", "℃", "℉", "temp", "sensor", "温度", "传感器") { return .sensors }
+        if matches("gpu", "图形处理器") { return .gpu }
+        if matches("cpu", "processor", "处理器") { return .cpu }
+        if matches("clock", "time", "时钟", "日期") { return .time }
+        return nil
+    }
+}
+
+struct LayoutMove: Equatable {
+    let key: String
+    let section: MenuSection
+    let before: String?
+}
+
+struct IconLayout: Codable, Equatable {
+    var order: [MenuSection: [String]] = [:]
+    var newItems: MenuSection? = .drawer
+    var arranged: Set<String> = []
+
+    func keys(in section: MenuSection) -> [String] { order[section] ?? [] }
+
+    func section(of key: String) -> MenuSection? {
+        MenuSection.allCases.first { keys(in: $0).contains(key) }
+    }
+
+    // 保留暂时退出的项目及其相对位置。只有系统回读成功后才保存拖动结果。
+    mutating func remember(_ move: LayoutMove) {
+        for section in MenuSection.allCases { order[section]?.removeAll { $0 == move.key } }
+        var group = keys(in: move.section)
+        let index = move.before.flatMap { group.firstIndex(of: $0) } ?? group.count
+        group.insert(move.key, at: index)
+        order[move.section] = group
+    }
+
+    mutating func merge(_ entries: [MenuEntry], applyDefault: Bool) {
+        let known = Set(order.values.joined())
+        for item in entries.reversed() where item.canMove && !known.contains(item.key) {
+            let target = applyDefault && !item.isSystem ? newItems ?? item.section : item.section
+            let next = entries.first { $0.frame.minX > item.frame.minX && $0.section == target && keys(in: target).contains($0.key) }
+            remember(LayoutMove(key: item.key, section: target, before: next?.key))
+        }
+    }
+
+    func placement(of key: String, available: Set<String>) -> LayoutMove? {
+        guard let section = section(of: key) else { return nil }
+        let list = keys(in: section)
+        guard let index = list.firstIndex(of: key) else { return nil }
+        let next = list.dropFirst(index + 1).first(where: available.contains)
+        return LayoutMove(key: key, section: section, before: next)
+    }
+
+    mutating func adopt(_ entries: [MenuEntry]) {
+        for section in MenuSection.allCases {
+            let current = entries.filter { $0.canMove && $0.section == section }.map(\.key)
+            var next: String?
+            for key in current.reversed() {
+                remember(LayoutMove(key: key, section: section, before: next))
+                next = key
+            }
+        }
+    }
+}

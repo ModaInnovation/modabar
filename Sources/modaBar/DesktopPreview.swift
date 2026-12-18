@@ -120,7 +120,7 @@ struct DesktopPreview: View {
                     Divider().frame(height: 15)
                     Button("整理图标", systemImage: "slider.horizontal.3", action: bar.editLayout)
                         .buttonStyle(DesktopButton())
-                        .help("按住 ⌘ 拖动系统菜单栏图标，竖线左侧收纳，箭头右侧常驻")
+                        .help("在常驻区、收纳区和始终隐藏区之间拖动图标")
                 }
             }
         }

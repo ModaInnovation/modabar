@@ -36,7 +36,7 @@ final class MenuSearch: ObservableObject {
         if showingGuide { return guideHeight }
         let visible = filtered.prefix(6)
         guard !busy, message.isEmpty, !visible.isEmpty else { return 222 }
-        let groups = visible.first?.entry.inDrawer == visible.last?.entry.inDrawer ? 1 : 2
+        let groups = Set(visible.map { $0.entry.section }).count
         return PanelLayout.fixedHeight + CGFloat(visible.count) * PanelLayout.rowHeight
             + CGFloat(groups) * PanelLayout.headingHeight
     }
@@ -55,7 +55,9 @@ final class MenuSearch: ObservableObject {
     func update(_ entries: [MenuEntry]) {
         let totals = Dictionary(grouping: entries, by: \.name)
         var counts: [String: Int] = [:]
-        let ordered = entries.filter(\.inDrawer) + entries.filter { !$0.inDrawer }
+        let ordered = [MenuSection.drawer, .visible, .hidden].flatMap { section in
+            entries.filter { $0.section == section }
+        }
         choices = ordered.map { entry in
             counts[entry.name, default: 0] += 1
             var title = entry.name
@@ -271,8 +273,8 @@ private struct SearchView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, choice in
                             VStack(alignment: .leading, spacing: 0) {
-                                if index == 0 || rows[index - 1].entry.inDrawer != choice.entry.inDrawer {
-                                    Text(choice.entry.inDrawer ? "收纳区" : "常驻区")
+                                if index == 0 || rows[index - 1].entry.section != choice.entry.section {
+                                    Text(choice.entry.section.title)
                                         .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.quiet)
                                         .padding(.horizontal, 12).frame(height: PanelLayout.headingHeight)
                                 }
