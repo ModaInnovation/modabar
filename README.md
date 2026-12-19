@@ -120,7 +120,7 @@ Once the main-branch checks pass, push an increasing `vMAJOR.MINOR.PATCH` tag on
 
 The first release uses the version in `Resources/Info.plist`. Later releases use the tag and increment the build number in the previous signed feed, keeping the project’s build number if it’s higher. The workflow signs the app with the project certificate and signs the DMG and `appcast.xml` with a separate Ed25519 key. It verifies the uploaded draft assets before publishing.
 
-The `macos-release` environment is restricted to version tags and uses `MODABAR_KEYCHAIN_BASE64`, `MODABAR_KEYCHAIN_PASSWORD`, and `SPARKLE_PRIVATE_KEY`. For independent distribution, configure your own update feed and public key, then change the repository ID in the workflow and the download URLs in the release tests.
+The `macos-release` environment is restricted to version tags and uses `MODABAR_KEYCHAIN_BASE64`, `MODABAR_KEYCHAIN_PASSWORD`, and `SPARKLE_PRIVATE_KEY`. For independent distribution, configure your own update feed and public key, then change the repository ID and download URLs in the workflow.
 
 ## License
 

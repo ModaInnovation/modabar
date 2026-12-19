@@ -120,7 +120,7 @@ bash Tests/run.sh
 
 首次发布的版本取自 `Resources/Info.plist`，后续版本取自标签。构建号在上一份已验签清单的基础上加一。若项目配置的构建号更高，则沿用项目配置。工作流用项目证书签名应用，用独立的 Ed25519 密钥签署安装包与 `appcast.xml`，并在核对 GitHub 草稿中的文件摘要后公开版本。
 
-`macos-release` 环境限定版本标签，使用 `MODABAR_KEYCHAIN_BASE64`、`MODABAR_KEYCHAIN_PASSWORD` 和 `SPARKLE_PRIVATE_KEY` 三个环境密钥。独立发行时需在应用中配置自己的更新源和公钥，同时调整工作流中的仓库 ID 与发布测试中的下载地址。
+`macos-release` 环境限定版本标签，使用 `MODABAR_KEYCHAIN_BASE64`、`MODABAR_KEYCHAIN_PASSWORD` 和 `SPARKLE_PRIVATE_KEY` 三个环境密钥。独立发行时需在应用中配置自己的更新源和公钥，同时调整工作流中的仓库 ID 与下载地址。
 
 ## 许可证
 
