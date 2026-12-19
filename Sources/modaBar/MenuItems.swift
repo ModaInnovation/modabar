@@ -191,10 +191,33 @@ enum MenuReader {
     }
 
     static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess,
-                        remembered: [MenuEntry] = [], onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
+                        remembered: [MenuEntry] = [], probeOwners: Set<pid_t> = [],
+                        onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
         let collector = onStats != nil ? MenuScanCollector() : nil
         do {
             var items = try read(in: region, dividerX: dividerX, hiddenX: hiddenX, access: access, collector: collector)
+            if access == .full {
+                // 代理折叠时可能省略外层分组。仅查询缓存中缺失的应用，避免用部分结果覆盖有效身份。
+                let live = Set(items.map(\.key))
+                let missingBundles = Set(remembered.compactMap { item -> String? in
+                    guard !live.contains(item.key) else { return nil }
+                    return item.key.split(separator: "/").first.map(String.init)
+                })
+                let recoveredOwners = Set(NSWorkspace.shared.runningApplications.compactMap { app in
+                    guard !app.isTerminated, let bundle = app.bundleIdentifier,
+                          missingBundles.contains(bundle) else { return nil }
+                    return app.processIdentifier
+                }).union(probeOwners)
+                if !recoveredOwners.isEmpty {
+                    let recovered = applicationEntries(Array(recoveredOwners), region: region,
+                                                       dividerX: dividerX, hiddenX: hiddenX,
+                                                       collector: collector)
+                    let existing = Set(items.map { "\($0.pid)|\($0.key)|\($0.stat?.rawValue ?? "")" })
+                    items.append(contentsOf: recovered.filter {
+                        !existing.contains("\($0.pid)|\($0.key)|\($0.stat?.rawValue ?? "")")
+                    })
+                }
+            }
             if access == .full, let overflow = items.first(where: \.isOverflow), !remembered.isEmpty {
                 let live = Set(items.map(\.key))
                 // 极窄屏会连溢出栈内的对象也省略。只复用同一进程内仍可查询的原生对象，不复用旧坐标。
@@ -260,7 +283,8 @@ enum MenuReader {
                 $0.activationPolicy != .prohibited && $0.bundleIdentifier != agentID && access.permits($0.bundleIdentifier)
             }
             collector?.addCandidateApps(owners.count)
-            return applicationEntries(owners.map(\.processIdentifier), region: region, dividerX: dividerX, collector: collector)
+            return applicationEntries(owners.map(\.processIdentifier), region: region, dividerX: dividerX,
+                                      hiddenX: hiddenX, collector: collector)
         }
         collector?.setChannel(.windowList)
         let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
@@ -271,7 +295,8 @@ enum MenuReader {
         })
         let permitted = owners.filter { access.permits(NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) }
         collector?.addCandidateApps(permitted.count)
-        return applicationEntries(Array(permitted), region: region, dividerX: dividerX, collector: collector)
+        return applicationEntries(Array(permitted), region: region, dividerX: dividerX,
+                                  hiddenX: hiddenX, collector: collector)
     }
 
     private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess,
@@ -344,7 +369,7 @@ enum MenuReader {
         return result
     }
 
-    private static func applicationEntries(_ owners: [pid_t], region: CGRect, dividerX: CGFloat?,
+    private static func applicationEntries(_ owners: [pid_t], region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?,
                                            collector: MenuScanCollector? = nil) -> [MenuEntry] {
         var result: [MenuEntry] = []
         // 每组串行查询，限制并发，避免一个无响应的进程挡住后面的菜单项。
@@ -355,14 +380,14 @@ enum MenuReader {
             for index in stride(from: group, to: owners.count, by: groups) {
                 let pid = owners[index]
                 guard pid != getpid() else { continue }
-                found += items(of: pid, in: region, dividerX: dividerX, collector: collector)
+                found += items(of: pid, in: region, dividerX: dividerX, hiddenX: hiddenX, collector: collector)
             }
             lock.withLock { result.append(contentsOf: found) }
         }
         return result.sorted { $0.frame.minX < $1.frame.minX }
     }
 
-    private static func items(of pid: pid_t, in region: CGRect, dividerX: CGFloat?,
+    private static func items(of pid: pid_t, in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?,
                               collector: MenuScanCollector? = nil) -> [MenuEntry] {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.07)
@@ -376,7 +401,9 @@ enum MenuReader {
                 collector?.addRegionDropped()
                 return nil
             }
-            return entry(for: item, frame: frame, boundary: dividerX, agent: nil, collector: collector)
+            guard var result = entry(for: item, frame: frame, boundary: dividerX, agent: nil, collector: collector) else { return nil }
+            result.alwaysHidden = hiddenX.map { frame.midX < $0 } ?? false
+            return result
         }
     }
 

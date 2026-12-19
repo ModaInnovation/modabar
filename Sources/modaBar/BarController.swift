@@ -323,10 +323,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 owners.formUnion(menuApps)
             }
             guard !owners.isEmpty else { self.pendingProcesses.subtract(candidates); return }
-            while !Task.isCancelled && (self.organizer.busy || self.panelDisplay != nil || self.presentation.showsAll || self.contextMenuVisible || self.menuIsOpen()) {
+            while !Task.isCancelled && (self.organizer.busy || self.panelDisplay != nil || self.presentation.showsAll || self.contextMenuVisible || self.menuIsOpen() || NSEvent.pressedMouseButtons != 0) {
                 try? await Task.sleep(for: .milliseconds(400))
             }
-            guard !Task.isCancelled, self.conflict == nil, MenuAccess.current() == .full else { return }
+            guard !Task.isCancelled, self.conflict == nil, MenuAccess.current() == .full,
+                  NSEvent.pressedMouseButtons == 0 else { return }
             self.pendingProcesses.subtract(candidates)
             owners.formIntersection(self.knownProcesses)
             guard !owners.isEmpty else { return }

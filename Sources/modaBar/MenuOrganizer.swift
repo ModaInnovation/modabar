@@ -30,7 +30,7 @@ final class MenuOrganizer: ObservableObject {
     private var work: Task<Void, Never>?
     private var generation = 0
     private var restoreGeneration = 0
-    private let statusBarCover = StatusBarCover()
+    private var knownEntries: [MenuEntry] = []
     var didRestore: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
 
     init() {
@@ -70,7 +70,6 @@ final class MenuOrganizer: ObservableObject {
 
     func cancel() {
         restoreGeneration += 1
-        statusBarCover.hide()
         work?.cancel()
         overflow.restore()
         generation += 1
@@ -89,17 +88,22 @@ final class MenuOrganizer: ObservableObject {
         return MenuGeometry(display: source, primaryTop: top, strip: strip)
     }
 
-    private func snapshot() async -> [MenuEntry]? {
-        guard !Task.isCancelled, strip.showingAll, MenuAccess.current() == .full else { return nil }
+    private func snapshot(expanded: Bool = true, owners: Set<pid_t> = []) async -> [MenuEntry]? {
+        guard !Task.isCancelled, MenuAccess.current() == .full,
+              expanded ? strip.showingAll : !strip.showingAll else { return nil }
         let screens = Display.current()
         guard let primary = screens.first else { return nil }
         let source = strip.anchorFrame.flatMap { rect in screens.first { $0.menuRegion.intersects(rect) } } ?? primary
         let region = source.quartzBar(primaryTop: primary.frame.maxY)
-        let geometry = geometry()
+        let geometry = expanded ? geometry() : nil
+        let divider = expanded ? nil : source.anchorX(strip.anchorFrame, displays: screens)
+        let hidden = expanded ? nil : source.anchorX(strip.hiddenFrame, displays: screens)
+        let remembered = expanded ? [] : knownEntries
         let entries = await Task.detached(priority: .userInitiated) { () -> [MenuEntry]? in
             if let geometry { return try? geometry.read() }
-            guard MenuReader.overflow(in: region) != nil else { return nil }
-            return try? MenuReader.entries(in: region, dividerX: nil, access: .full)
+            if expanded, MenuReader.overflow(in: region) == nil { return nil }
+            return try? MenuReader.entries(in: region, dividerX: divider, hiddenX: hidden,
+                                           access: .full, remembered: remembered, probeOwners: owners)
         }.value
         guard !Task.isCancelled, let entries, !entries.isEmpty, MenuAccess.current() == .full else { return nil }
         return entries
@@ -280,14 +284,21 @@ final class MenuOrganizer: ObservableObject {
                 if !Task.isCancelled, self.restoreGeneration == restoreRevision {
                     if silently { self.strip.setFolded(true) }
                     finished()
-                    if self.restoreGeneration == restoreRevision { self.statusBarCover.hide() }
                 }
-            }
-            if silently, let primaryTop = Display.current().first?.frame.maxY {
-                await self.statusBarCover.show(displays: Display.current(), primaryTop: primaryTop)
             }
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
                   !silently || self.strip.folded else { return }
+            if silently {
+                // 折叠时先用 AX 和上次身份缓存核对，只有确有变化才需要让系统提供可拖动的完整坐标。
+                self.strip.prepareHidden()
+                let probeOwners = self.probeOwners(owners: owners)
+                if let entries = await self.snapshot(expanded: false, owners: probeOwners),
+                   !self.needsRestore(entries, owners: owners),
+                   !self.needsCollapsedCapture(entries, owners: owners) {
+                    await self.recordCollapsed(entries)
+                    return
+                }
+            }
             self.strip.setFolded(false, revealHidden: true)
             self.strip.prepareHidden()
             try? await Task.sleep(for: .milliseconds(350))
@@ -337,6 +348,48 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
+    private func probeOwners(owners: Set<pid_t>?) -> Set<pid_t> {
+        let bundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+        return Set(NSWorkspace.shared.runningApplications.compactMap { app in
+            let pid = app.processIdentifier
+            guard !app.isTerminated, let bundle = app.bundleIdentifier,
+                  bundles.contains(bundle) || owners?.contains(pid) == true else { return nil }
+            return app.processIdentifier
+        })
+    }
+
+    private func needsRestore(_ entries: [MenuEntry], owners: Set<pid_t>?) -> Bool {
+        RestoreDecision.needsRestore(entries, knownEntries: knownEntries, layout: layout, owners: owners)
+    }
+
+    private func needsCollapsedCapture(_ entries: [MenuEntry], owners: Set<pid_t>?) -> Bool {
+        guard usesOriginals else { return false }
+        return entries.contains { item in
+            owners?.contains(item.pid) == true && !item.isSystem && item.canLink && layout.section(of: item.key) == nil
+        }
+    }
+
+    private func recordCollapsed(_ entries: [MenuEntry]) async {
+        let before = layout
+        layout.migrateModules(entries)
+        if checkpoint == nil { confirm(entries) }
+        let newKeys = Set(entries.filter { $0.canMove && layout.section(of: $0.key) == nil }.map(\.key))
+        var desired = layout
+        desired.merge(entries, applyDefault: true)
+        let available = Set(entries.filter(\.canMove).map(\.key))
+        for key in newKeys {
+            guard let current = entries.first(where: { $0.key == key && $0.canMove }),
+                  let move = desired.placement(of: key, available: available) else { continue }
+            let classify = newItems != nil && !current.isSystem
+            guard !classify || current.section == move.section else { continue }
+            let next = entries.first { $0.section == current.section && $0.canMove && $0.frame.minX > current.frame.minX }
+            layout.remember(LayoutMove(key: key, section: current.section, before: next?.key))
+            if classify { layout.arranged.insert(key) }
+        }
+        if layout != before { save(before: before) }
+        _ = await cacheDrawer(entries, editing: false)
+    }
+
     @discardableResult
     private func cacheDrawer(_ entries: [MenuEntry], editing: Bool) async -> [UUID: MenuArtwork] {
         var images: [UUID: MenuArtwork] = [:]
@@ -344,6 +397,7 @@ final class MenuOrganizer: ObservableObject {
             images = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
         }
         guard !Task.isCancelled, MenuAccess.current() == .full else { return [:] }
+        knownEntries = entries
         didRestore?(entries, images)
         return images
     }
