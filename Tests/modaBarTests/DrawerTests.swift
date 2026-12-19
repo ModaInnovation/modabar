@@ -26,13 +26,52 @@ struct DrawerTests {
         #expect(snapshot.images[refreshed.id] != nil)
         let changed = snapshot.removeExitedProcesses([100, 101])
         #expect(!changed)
+        #expect(snapshot.hasCurrentPositions)
         let removed = snapshot.removeExitedProcesses([101])
         #expect(removed)
+        #expect(!snapshot.hasCurrentPositions)
         #expect(snapshot.entries.map(\.id) == [other.id])
         #expect(snapshot.images.isEmpty)
         snapshot.update([first], images: [first.id: art])
         snapshot.update([item(102, first.key)])
         #expect(snapshot.images.isEmpty)
+    }
+
+    @Test func partialReadsKeepHiddenItemsSearchableWithoutExposingThem() {
+        var snapshot = DrawerSnapshot()
+        let item = MenuEntry(pid: 50, name: "工具", systemSymbol: nil, frame: .zero,
+                             element: AXUIElementCreateApplication(50), isOverflow: false, inDrawer: true, key: "app/tool")
+        var hidden = item
+        hidden.key = "app/secret"
+        hidden.alwaysHidden = true
+        snapshot.update([hidden, item])
+        snapshot.update([item], includesHidden: false)
+        #expect(snapshot.entries.map(\.key) == ["app/tool", "app/secret"])
+        #expect(snapshot.entries.filter(\.showsInDrawer).map(\.key) == ["app/tool"])
+        snapshot.update([])
+        #expect(snapshot.entries.count == 2)
+        snapshot.update([item])
+        #expect(snapshot.entries.count == 1)
+    }
+
+    @Test func recreatedItemsRequireUniqueStableIdentityAndSection() {
+        func entry(_ key: String, pid: pid_t, proxy: pid_t) -> MenuEntry {
+            MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(proxy),
+                      isOverflow: false, inDrawer: true, key: key)
+        }
+        let original = entry("/first", pid: 50, proxy: 50)
+        let rebuilt = entry("/first", pid: 50, proxy: 51)
+        let sibling = entry("/second", pid: 50, proxy: 52)
+        let restarted = entry("/first", pid: 53, proxy: 53)
+        #expect(original.drawerTarget(in: [restarted, sibling, rebuilt])?.id == rebuilt.id)
+        #expect(original.drawerTarget(in: [restarted, sibling]) == nil)
+        #expect(original.drawerTarget(in: [rebuilt, rebuilt]) == nil)
+        var ambiguous = rebuilt
+        ambiguous.ambiguous = true
+        #expect(original.drawerTarget(in: [ambiguous]) == nil)
+        var hidden = rebuilt
+        hidden.alwaysHidden = true
+        #expect(original.drawerTarget(in: [hidden]) == nil)
     }
 
     @Test func layoutRemembersTheLastGridWidth() {

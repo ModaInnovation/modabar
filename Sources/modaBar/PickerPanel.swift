@@ -100,6 +100,13 @@ final class MenuSearch: ObservableObject {
         if entries.isEmpty && access == .limited { showingGuide = true }
     }
 
+    func removeExitedProcesses(_ running: Set<pid_t>) {
+        let previous = filtered
+        let id = previous.indices.contains(selected) ? previous[selected].id : nil
+        choices.removeAll { !running.contains($0.entry.pid) }
+        selected = filtered.firstIndex { $0.id == id } ?? 0
+    }
+
     func move(by offset: Int) {
         let count = filtered.count
         guard count > 0 else { return }
@@ -107,7 +114,7 @@ final class MenuSearch: ObservableObject {
     }
 
     func choose() {
-        guard !showingGuide else { return }
+        guard !showingGuide, !busy, message.isEmpty else { return }
         let results = filtered
         guard results.indices.contains(selected) else { return }
         activate?(results[selected].entry)

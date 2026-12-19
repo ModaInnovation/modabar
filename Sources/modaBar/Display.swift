@@ -55,6 +55,13 @@ struct Display: Identifiable, Equatable {
         return CGRect(x: bar.maxX - statusWidth, y: bar.minY, width: statusWidth, height: bar.height)
     }
 
+    // 切屏后旧坐标不再可靠，使用图标宽度和本屏入口预判空间。
+    func lacksInlineSpace(arrow: CGRect?, menuEnd: CGFloat?, entries: [MenuEntry]) -> Bool {
+        guard let arrow, let menuEnd else { return false }
+        let width = entries.filter { $0.showsInDrawer && !$0.isOverflow }.reduce(CGFloat.zero) { $0 + $1.frame.width }
+        return width > 0 && arrow.minX - max(frame.maxX - statusWidth, menuEnd) < width + 30
+    }
+
     func needsPanel(primaryTop: CGFloat, menuEnd: CGFloat?, entries: [MenuEntry]) -> Bool {
         if entries.contains(where: { $0.isOverflow || $0.obscured }) { return true }
         let safe = statusRegion(primaryTop: primaryTop)

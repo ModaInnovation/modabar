@@ -7,8 +7,8 @@ final class StatusStrip: NSObject {
     private(set) var showingAll = false
     private var plan: DividerPlan?
     private(set) var folded = false
-    var drawerVisible = false {
-        didSet { if drawerVisible != oldValue { draw() } }
+    var panelCloseTitle: String? {
+        didSet { if panelCloseTitle != oldValue { drawAnchor() } }
     }
     private(set) var anchor: NSStatusItem?
     private var marker: NSStatusItem?
@@ -137,11 +137,8 @@ final class StatusStrip: NSObject {
             let title: String
             if item === anchor {
                 item.length = 16
-                title = drawerVisible ? tr("收起第二菜单栏") : (folded ? tr("展开收纳区") : tr("收起左侧图标"))
-                let symbol = drawerVisible ? "chevron.up" : (folded ? "chevron.left" : "chevron.right")
-                let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-                button.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .bold))
-                button.toolTip = tr("modaBar · %@，右键打开菜单", title)
+                drawAnchor()
+                continue
             } else if folded {
                 title = tr("展开收纳区")
                 button.image = nil
@@ -156,6 +153,16 @@ final class StatusStrip: NSObject {
             }
             button.setAccessibilityLabel(title)
         }
+    }
+
+    private func drawAnchor() {
+        guard let button = anchor?.button else { return }
+        let title = panelCloseTitle ?? (folded ? tr("展开收纳区") : tr("收起左侧图标"))
+        let symbol = panelCloseTitle != nil ? "chevron.up" : (folded ? "chevron.left" : "chevron.right")
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        button.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .bold))
+        button.toolTip = tr("modaBar · %@，右键打开菜单", title)
+        button.setAccessibilityLabel(title)
     }
 
     private static func separator(edge: Bool) -> NSImage {

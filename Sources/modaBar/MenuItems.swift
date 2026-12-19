@@ -65,10 +65,15 @@ struct MenuEntry: Identifiable {
     }
 
     func drawerTarget(in entries: [MenuEntry], section expected: MenuSection = .drawer) -> MenuEntry? {
-        let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow }
-        let target = matches.first { CFEqual($0.element, element) }
-            ?? (canMove && matches.count == 1 && matches[0].canMove ? matches[0] : nil)
-        guard let target, target.section == expected else { return nil }
+        let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow && $0.stat == stat }
+        if let exact = matches.first(where: { CFEqual($0.element, element) }) {
+            return exact.section == expected ? exact : nil
+        }
+        // 应用可以在进程不退出时重建状态项。只有当前仍唯一的同一模块可以重新绑定。
+        guard !ambiguous, !key.isEmpty, matches.count == 1, let target = matches.first, !target.ambiguous,
+              target.section == expected, target.isSystem == isSystem else { return nil }
+        // 有些菜单项有稳定的 AX 标识，但不支持拖动或保存全局快捷键。
+        if key.hasSuffix("/") && (!canLink || !target.canLink || target.name != name) { return nil }
         return target
     }
 

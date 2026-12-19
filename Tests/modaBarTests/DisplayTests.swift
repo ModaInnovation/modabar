@@ -13,6 +13,31 @@ struct DisplayTests {
         topInset: 37, rightArea: CGRect(x: -666, y: 1585, width: 666, height: 37),
         leftArea: CGRect(x: -1512, y: 1585, width: 666, height: 37))
 
+    @Test func switchingDisplaysAndCancellingUsesOnePresentation() {
+        #expect(BarPresentation.folded.shouldExpand(on: desktop))
+        for state in [BarPresentation.inline(desktop), .all(desktop), .drawer(desktop), .search(desktop), .guide(desktop), .activating(desktop)] {
+            #expect(!state.shouldExpand(on: desktop))
+        }
+        #expect(BarPresentation.drawer(desktop).shouldExpand(on: notebook))
+        #expect(!BarPresentation.activating(desktop).shouldExpand(on: notebook))
+        #expect(BarPresentation.all(desktop).showsAll)
+        #expect(!BarPresentation.all(desktop).isDrawer)
+        #expect(BarPresentation.search(desktop).panelDisplay == desktop)
+    }
+
+    @Test func availableSpaceIsCheckedBeforeExpanding() {
+        let arrow = CGRect(x: 2016, y: 1410, width: 32, height: 30)
+        let icon = MenuEntry(pid: getpid(), name: "测试", systemSymbol: nil,
+                             frame: CGRect(x: -888, y: -182, width: 60, height: 37),
+                             element: AXUIElementCreateApplication(getpid()), isOverflow: false, inDrawer: true)
+        var hidden = icon
+        hidden.alwaysHidden = true
+        #expect(!desktop.lacksInlineSpace(arrow: arrow, menuEnd: 1920, entries: [icon, hidden]))
+        #expect(desktop.lacksInlineSpace(arrow: arrow, menuEnd: 1920, entries: [icon, icon]))
+        #expect(!desktop.lacksInlineSpace(arrow: nil, menuEnd: 1920, entries: [icon]))
+        #expect(!desktop.lacksInlineSpace(arrow: arrow, menuEnd: nil, entries: [icon]))
+    }
+
     @Test func testRoutingFollowsHardware() {
         #expect(desktop.resolve(.automatic) == .inline)
         #expect(notebook.resolve(.automatic) == .panel)

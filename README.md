@@ -40,7 +40,9 @@ Choose **Organize Icons** in **Settings → Menu Bar**. Drag an icon to reorder 
 | --- | --- | --- |
 | Always Visible | During normal use | Right of the arrow |
 | Hidden | When you click the arrow, for 15 seconds by default | Between the double and single dividers |
-| Always Hidden | In search and the layout editor | Left of the double divider |
+| Always Hidden | In search, in the layout editor, or when showing all icons temporarily | Left of the double divider |
+
+If an icon goes missing, right-click the arrow and choose **Temporarily Show All Icons**. Both hidden sections open with their saved order intact. Click the arrow, press Esc, or click outside the menu bar to close them. They also close after 15 seconds of inactivity. macOS may still place icons in its overflow menu when space is limited.
 
 - modaBar remembers your initial layout. Undo the last arrangement or restore the original layout in the editor. New icons go to Hidden by default. You can change this in the editor. A lock marks a fixed item or one that modaBar can’t uniquely identify.
 - Arrange iStat Menus modules individually. When you switch between the Setapp and standalone editions, modaBar matches recognized modules to their saved positions. If you run both editions, it manages their icons separately.
@@ -78,6 +80,8 @@ Under **Second bar layout**, choose **Single row** for horizontal scrolling or *
 
 Right-click the arrow and choose **Second Menu Bar** to open it temporarily. Scroll horizontally using a mouse or trackpad, or click the magnifying glass to search all sections.
 
+With full access, the second bar and search share the last known icons, so opening search keeps the system bar folded. If an app recreates an icon, click **Refresh Icons** in either panel. A manual refresh or a search with per-app access briefly expands the system bar to read the current items.
+
 When you click, right-click, or Control-click an icon, modaBar briefly expands the system menu bar, locates the original icon, forwards the click, and returns the pointer. The bar folds away when the menu closes. Hold Option or Shift until the menu opens. macOS 27 checks the current keyboard state and releasing a modifier early may cancel the click.
 
 On macOS 27, **More Icons** can stack several items at the same position. modaBar keeps identifiable items in the second bar and opens the overflow control to verify the target before clicking. If the system omits an icon’s coordinates, a regular click may still work through its accessibility action. For a right-click or an item that can’t be located, open **More Icons** directly.
@@ -105,6 +109,8 @@ bash Tests/run.sh
 ```
 
 `setup-signing.sh` creates a dedicated self-signed identity. Run `./build.sh` for subsequent builds. Signing materials default to `~/agent-output/secrets/modaBar/build` and build products to `~/agent-output/apps/modaBar`. Override these with `MODABAR_SIGNING_DIR` and `MODABAR_OUTPUT_DIR`. Set `MODABAR_SIGN_IDENTITY` to use an existing signing identity.
+
+On a test Mac with Accessibility access, launch the local build, select **Second Menu Bar**, and hide the icons. Run `bash Tests/live-menu.sh` for 1,000 offscreen panel and target-matching cycles followed by live tests with two temporary menu bar icons. The tests cover changing readings, recreated icons, left-click, right-click, and Control-click. Leave the pointer and keyboard idle during the live tests.
 
 ## Releases
 

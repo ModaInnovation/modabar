@@ -73,13 +73,16 @@ struct MenuTracking {
 
     func waitForDismissal() async {
         let start = ProcessInfo.processInfo.systemUptime
-        var quietSince = start
+        var lastVisible: TimeInterval?
         while !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(150))
+            try? await Task.sleep(for: .milliseconds(75))
+            guard !Task.isCancelled else { return }
             let now = ProcessInfo.processInfo.systemUptime
             if !Self.windows(pid: pid, region: region).isSubset(of: existing) || NSEvent.pressedMouseButtons != 0 {
-                quietSince = now
-            } else if now - start >= 0.9 && now - quietSince >= 0.28 { return }
+                lastVisible = now
+            } else if let lastVisible {
+                if now - lastVisible >= 0.20 { return }
+            } else if now - start >= 0.6 { return }
         }
     }
 }
@@ -102,7 +105,7 @@ enum MenuClick {
                                mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return false }
         let pointer = CGEvent(source: nil)?.location
         // 27 的系统栏代理会重新读取当前键盘状态，提前松开修饰键时不能降级为普通点击。
-        if #available(macOS 27, *), !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) { return false }
+        guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else { return false }
         for event in [down, up] {
             event.flags = intent.flags
             event.setIntegerValueField(.mouseEventClickState, value: 1)

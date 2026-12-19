@@ -4,15 +4,24 @@ import Foundation
 struct DrawerSnapshot {
     private(set) var entries: [MenuEntry] = []
     private(set) var images: [UUID: MenuArtwork] = [:]
+    private(set) var hasCurrentPositions = false
 
-    mutating func update(_ items: [MenuEntry], images captured: [UUID: MenuArtwork] = [:]) {
+    mutating func update(_ items: [MenuEntry], images captured: [UUID: MenuArtwork] = [:], includesHidden: Bool = true) {
+        guard !items.isEmpty else { return }
+        hasCurrentPositions = !items.contains { $0.isOverflow || $0.obscured }
         var next = captured
-        for item in items where item.canLink && next[item.id] == nil {
-            if let old = entries.first(where: { $0.canLink && $0.pid == item.pid && $0.key == item.key }) {
+        for item in items where next[item.id] == nil {
+            if let old = entries.first(where: { prior in
+                guard prior.pid == item.pid, prior.key == item.key, prior.stat == item.stat else { return false }
+                return (prior.canLink && item.canLink) || CFEqual(prior.element, item.element)
+            }) {
                 next[item.id] = images[old.id]
             }
         }
-        entries = items
+        // 行内读取看不到始终隐藏区。保留该区，避免一次普通点击让搜索结果丢失。
+        let seen = Set(items.map(\.key))
+        let hidden = includesHidden ? [] : entries.filter { $0.alwaysHidden && !seen.contains($0.key) }
+        entries = items + hidden
         images = next
     }
 
@@ -21,6 +30,8 @@ struct DrawerSnapshot {
     mutating func removeExitedProcesses(_ live: Set<pid_t>) -> Bool {
         let remaining = entries.filter { live.contains($0.pid) }
         guard remaining.count != entries.count else { return false }
+        // 退出的图标会让左侧整组平移。等下次读回位置后再用快照绘制行内过渡。
+        hasCurrentPositions = false
         let ids = Set(remaining.map(\.id))
         images = images.filter { ids.contains($0.key) }
         entries = remaining

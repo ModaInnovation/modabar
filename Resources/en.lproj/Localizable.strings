@@ -150,6 +150,7 @@
 "始终隐藏区在双竖线左侧" = "Icons to the left of the double line stay hidden.";
 "收起第二菜单栏" = "Close Second Menu Bar";
 "收起左侧图标" = "Hide Icons to the Left";
+"临时显示全部图标" = "Temporarily Show All Icons";
 "modaBar · %@，右键打开菜单" = "modaBar · %@. Right-click for options.";
 "收纳区分隔线，按住 ⌘ 拖动图标到左边" = "Hidden divider. Hold ⌘ and drag icons to the left.";
 "分隔点" = "Divider";

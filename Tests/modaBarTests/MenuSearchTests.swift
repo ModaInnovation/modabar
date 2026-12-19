@@ -108,6 +108,23 @@ struct MenuSearchTests {
         #expect(model.filtered.first?.title == "iStat Menus · " + StatModule.weather.label)
     }
 
+    @Test func terminatedItemsDisappearWhileSearchingAndErrorsBlockReturn() {
+        let model = MenuSearch()
+        let live = entry("Stay", drawer: true)
+        let gone = MenuEntry(pid: 12345, name: "Gone", systemSymbol: nil, frame: .zero,
+                             element: AXUIElementCreateApplication(12345), isOverflow: false, inDrawer: true)
+        model.update([gone, live])
+        model.move(by: 1)
+        model.removeExitedProcesses([live.pid])
+        #expect(model.filtered.map(\.id) == [live.id])
+        #expect(model.selected == 0)
+        var chosen: UUID?
+        model.activate = { chosen = $0.id }
+        model.message = "请刷新后重试。"
+        model.choose()
+        #expect(chosen == nil)
+    }
+
     @Test func duplicateShortcutDoesNotReplaceBinding() throws {
         let suite = "modabar.tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

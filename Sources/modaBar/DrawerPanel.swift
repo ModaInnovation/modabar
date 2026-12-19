@@ -5,11 +5,24 @@ final class DrawerPanel: NSPanel {
     var activate: ((MenuEntry, MenuClickIntent) -> Void)?
     var dismiss: (() -> Void)?
     var search: (() -> Void)?
+    var reload: (() -> Void)?
     var togglePin: (() -> Void)?
     private var pin: NSButton?
+    private weak var refreshButton: NSButton?
     private var buttons: [DrawerButton] = []
     private var selected: DrawerButton?
     private var grid: DrawerGrid?
+    private struct ContentKey: Equatable {
+        let display: Display
+        let layout: DrawerLayout
+        let entries: [UUID]
+        let images: [ObjectIdentifier?]
+        let favorites: Int
+        let recent: Int
+        let besideNotch: Bool
+        let language: AppLanguage
+    }
+    private var contentKey: ContentKey?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
@@ -32,6 +45,23 @@ final class DrawerPanel: NSPanel {
                  besideNotch: Bool = false, hovering: Bool = false, pinned: Bool = false,
                  favorites: Int = 0, recent: Int = 0, passive: Bool = false, layout: DrawerLayout) {
         let animate = hovering && !isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // 仅复用同一份快照的手动展开视图。悬停、预览、刷新和空状态独立绘制。
+        if !hovering && !passive && !entries.isEmpty {
+            let key = ContentKey(display: display, layout: layout, entries: entries.map(\.id),
+                                 images: entries.map { entry in images[entry.id].map { ObjectIdentifier($0.image) } },
+                                 favorites: favorites, recent: recent, besideNotch: besideNotch,
+                                 language: AppLocale.shared.language)
+            if contentKey == key, let contentView {
+                let next = display.panelFrame(size: frame.size, anchorX: anchorX, besideNotch: besideNotch)
+                if frame.origin != next.origin { setFrameOrigin(next.origin) }
+                for case let scroll as NSScrollView in contentView.subviews {
+                    scroll.documentView?.scroll(.zero)
+                }
+                makeKeyAndOrderFront(nil)
+                return
+            }
+            contentKey = key
+        } else { contentKey = nil }
         let artwork = entries.compactMap { images[$0.id] }
         let lightIcons = artwork.filter(\.lightGlyph).count
         appearance = NSAppearance(named: !layout.multiline && lightIcons > artwork.count / 2 ? .darkAqua : .aqua)
@@ -82,7 +112,7 @@ final class DrawerPanel: NSPanel {
         row.setFrameSize(CGSize(width: x, height: 36))
         fixed.setFrameSize(CGSize(width: fixedWidth, height: 36))
         let gap: CGFloat = fixedWidth > 0 && x > 0 ? 11 : 0
-        let controls: CGFloat = hovering ? 90 : 58
+        let controls: CGFloat = hovering ? 122 : 90
         let size = grid?.size ?? CGSize(width: x + fixedWidth + gap + controls, height: 46)
         let placement = display.panelFrame(size: size, anchorX: anchorX,
                                            besideNotch: besideNotch)
@@ -130,8 +160,24 @@ final class DrawerPanel: NSPanel {
         }
         find.toolTip = tr("搜索菜单栏图标")
         background.addSubview(find)
+        let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: tr("刷新图标"))!,
+                               target: self, action: #selector(refreshItems))
+        refresh.isBordered = false
+        refresh.toolTip = tr("刷新图标")
+        refresh.contentTintColor = .secondaryLabelColor
+        let inset: CGFloat = hovering ? 74 : 42
+        refresh.frame = CGRect(x: placement.width - (grid == nil ? 73 : inset), y: grid == nil ? 5 : 2, width: 32, height: 34)
+        if grid != nil && refresh.frame.minX < find.frame.maxX {
+            find.title = ""
+            find.imagePosition = .imageOnly
+            find.frame.size.width = 32
+        }
+        if grid == nil || refresh.frame.minX >= find.frame.maxX {
+            background.addSubview(refresh)
+            refreshButton = refresh
+        }
         if hovering {
-            let button = NSButton(frame: CGRect(x: placement.width - 73, y: 5, width: 32, height: 36))
+            let button = NSButton(frame: CGRect(x: placement.width - 105, y: 5, width: 32, height: 36))
             if grid != nil { button.frame.origin = CGPoint(x: placement.width - 42, y: 2) }
             button.isBordered = false
             button.target = self
@@ -208,6 +254,14 @@ final class DrawerPanel: NSPanel {
 
     func hide() {
         orderOut(nil)
+        selected = nil
+        if contentKey != nil {
+            for button in buttons { button.resetInteraction() }
+        } else { discardContent() }
+    }
+
+    func discardContent() {
+        contentKey = nil
         pin = nil
         contentView = nil
         selected = nil
@@ -215,6 +269,13 @@ final class DrawerPanel: NSPanel {
         grid = nil
     }
 
+    func setRefreshing() {
+        contentKey = nil
+        refreshButton?.isEnabled = false
+        for button in buttons { button.isEnabled = false }
+    }
+
+    @objc private func refreshItems() { reload?() }
     @objc private func findItems() { search?() }
 
     override func sendEvent(_ event: NSEvent) {
@@ -237,7 +298,7 @@ final class DrawerPanel: NSPanel {
             selected?.keyboardFocus = true
             if let selected { selected.scrollToVisible(selected.bounds) }
         case 36, 76:
-            if let selected { activate?(selected.entry, MenuClickIntent(right: false, modifiers: event.modifierFlags)) }
+            if let selected, selected.isEnabled { activate?(selected.entry, MenuClickIntent(right: false, modifiers: event.modifierFlags)) }
         default: super.sendEvent(event)
         }
     }
@@ -351,6 +412,13 @@ private final class DrawerButton: NSButton {
         setAccessibilityValue(next.value)
     }
 
+    func resetInteraction() {
+        pressedModifiers = nil
+        if keyboardFocus { keyboardFocus = false }
+        if hovered { hovered = false }
+        if isHighlighted { highlight(false) }
+    }
+
     private func drawHighlight() {
         layer?.backgroundColor = (keyboardFocus ? NSColor.controlAccentColor.withAlphaComponent(0.17) :
             NSColor.labelColor.withAlphaComponent(hovered ? 0.075 : 0)).cgColor
@@ -364,14 +432,15 @@ private final class DrawerButton: NSButton {
         super.mouseDown(with: event)
     }
     override func rightMouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
         pressedModifiers = event.modifierFlags
         highlight(true)
     }
     override func rightMouseUp(with event: NSEvent) {
         defer { pressedModifiers = nil }
         highlight(false)
-        if bounds.contains(convert(event.locationInWindow, from: nil)) {
-            click(MenuClickIntent(right: true, modifiers: pressedModifiers ?? event.modifierFlags))
+        if isEnabled, let pressedModifiers, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            click(MenuClickIntent(right: true, modifiers: pressedModifiers))
         }
     }
     @objc private func press() {

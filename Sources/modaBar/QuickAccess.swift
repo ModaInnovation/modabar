@@ -85,6 +85,9 @@ final class QuickAccess: ObservableObject {
     }
 
     func sections(_ entries: [MenuEntry]) -> (favorites: [MenuEntry], recent: [MenuEntry], other: [MenuEntry]) {
+        if favorites.isEmpty && (!showRecent || recent.isEmpty) {
+            return ([], [], entries.filter(\.showsInDrawer))
+        }
         let available = entries.filter { !$0.alwaysHidden }
         let running = Set(entries.compactMap { $0.key.split(separator: "/").first.map(String.init) })
             .union(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
