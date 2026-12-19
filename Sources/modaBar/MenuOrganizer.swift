@@ -29,6 +29,8 @@ final class MenuOrganizer: ObservableObject {
     private let overflow = SystemOverflow()
     private var work: Task<Void, Never>?
     private var generation = 0
+    private var restoreGeneration = 0
+    private let statusBarCover = StatusBarCover()
     var didRestore: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
 
     init() {
@@ -67,6 +69,8 @@ final class MenuOrganizer: ObservableObject {
     }
 
     func cancel() {
+        restoreGeneration += 1
+        statusBarCover.hide()
         work?.cancel()
         overflow.restore()
         generation += 1
@@ -267,13 +271,28 @@ final class MenuOrganizer: ObservableObject {
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
     func restore(owners: Set<pid_t>?, editing: Bool = false, finished: @escaping @MainActor () -> Void) {
         guard !busy, MenuAccess.current() == .full else { finished(); return }
-        strip.setFolded(false, revealHidden: true)
-        strip.prepareHidden()
+        restoreGeneration += 1
+        let restoreRevision = restoreGeneration
         start { [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { finished() } }
+            let silently = self.strip.folded && !editing
+            defer {
+                if !Task.isCancelled, self.restoreGeneration == restoreRevision {
+                    if silently { self.strip.setFolded(true) }
+                    finished()
+                    if self.restoreGeneration == restoreRevision { self.statusBarCover.hide() }
+                }
+            }
+            if silently, let primaryTop = Display.current().first?.frame.maxY {
+                await self.statusBarCover.show(displays: Display.current(), primaryTop: primaryTop)
+            }
+            guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
+                  !silently || self.strip.folded else { return }
+            self.strip.setFolded(false, revealHidden: true)
+            self.strip.prepareHidden()
             try? await Task.sleep(for: .milliseconds(350))
-            guard var entries = await self.snapshot() else { return }
+            guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
+                  var entries = await self.snapshot() else { return }
             if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
                 await self.cacheDrawer(entries, editing: editing)
                 if editing { await self.show(entries) }

@@ -1,5 +1,15 @@
 import AppKit
 
+struct StatusStripVisibility: Equatable {
+    let folded: Bool
+    let showingAll: Bool
+
+    init(folded: Bool, showingAll: Bool) {
+        self.folded = folded
+        self.showingAll = showingAll && !folded
+    }
+}
+
 @MainActor
 final class StatusStrip: NSObject {
     private var items: [NSStatusItem] = []
@@ -19,6 +29,7 @@ final class StatusStrip: NSObject {
     var hiddenFrame: CGRect? { hiddenItems.compactMap { $0.button?.window?.frame }.min { $0.minX < $1.minX } }
 
     func prepare(displays: [Display]) {
+        let previousVisibility = StatusStripVisibility(folded: folded, showingAll: showingAll)
         let modern: Bool
         if #available(macOS 27, *) { modern = true } else { modern = false }
         let next = DividerPlan(displays: displays, modern: modern)
@@ -53,7 +64,8 @@ final class StatusStrip: NSObject {
         anchor = items.first
         marker = items.last
         if !hiddenItems.isEmpty { prepareHidden() }
-        folded = false
+        folded = previousVisibility.folded
+        showingAll = previousVisibility.showingAll
         draw()
     }
 
