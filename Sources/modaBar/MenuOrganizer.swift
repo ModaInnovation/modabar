@@ -31,6 +31,8 @@ final class MenuOrganizer: ObservableObject {
     private var generation = 0
     private var restoreGeneration = 0
     private var knownEntries: [MenuEntry] = []
+    private var expandedSnapshotReady = false
+    private var lastCollapsedSignature: String?
     var didRestore: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
 
     init() {
@@ -70,6 +72,7 @@ final class MenuOrganizer: ObservableObject {
 
     func cancel() {
         restoreGeneration += 1
+        lastCollapsedSignature = nil
         work?.cancel()
         overflow.restore()
         generation += 1
@@ -106,6 +109,9 @@ final class MenuOrganizer: ObservableObject {
                                            access: .full, remembered: remembered, probeOwners: owners)
         }.value
         guard !Task.isCancelled, let entries, !entries.isEmpty, MenuAccess.current() == .full else { return nil }
+        if expanded {
+            expandedSnapshotReady = true
+        }
         return entries
     }
 
@@ -292,11 +298,16 @@ final class MenuOrganizer: ObservableObject {
                 // 折叠时先用 AX 和上次身份缓存核对，只有确有变化才需要让系统提供可拖动的完整坐标。
                 self.strip.prepareHidden()
                 let probeOwners = self.probeOwners(owners: owners)
-                if let entries = await self.snapshot(expanded: false, owners: probeOwners),
-                   !self.needsRestore(entries, owners: owners),
-                   !self.needsCollapsedCapture(entries, owners: owners) {
-                    await self.recordCollapsed(entries)
-                    return
+                if let entries = await self.snapshot(expanded: false, owners: probeOwners) {
+                    let signature = self.collapsedSignature(entries, probeOwners: probeOwners)
+                    let stable = self.expandedSnapshotReady && self.lastCollapsedSignature == signature
+                    self.lastCollapsedSignature = signature
+                    let runningBundles = self.runningBundles(probeOwners: probeOwners)
+                    if !self.needsRestore(entries, owners: owners, runningBundles: runningBundles, stable: stable),
+                       !self.needsCollapsedCapture(entries, owners: owners) {
+                        await self.recordCollapsed(entries)
+                        return
+                    }
                 }
             }
             self.strip.setFolded(false, revealHidden: true)
@@ -358,8 +369,37 @@ final class MenuOrganizer: ObservableObject {
         })
     }
 
-    private func needsRestore(_ entries: [MenuEntry], owners: Set<pid_t>?) -> Bool {
-        RestoreDecision.needsRestore(entries, knownEntries: knownEntries, layout: layout, owners: owners)
+    private func needsRestore(_ entries: [MenuEntry], owners: Set<pid_t>?, runningBundles: Set<String>, stable: Bool) -> Bool {
+        RestoreDecision.needsRestore(entries, knownEntries: knownEntries, layout: layout, owners: owners,
+                                     runningBundles: runningBundles, stableCollapsed: stable)
+    }
+
+    private func collapsedSignature(_ entries: [MenuEntry], probeOwners: Set<pid_t>) -> String {
+        let displays = Display.current().map {
+            "\($0.id):\(Int($0.frame.minX.rounded())):\(Int($0.frame.minY.rounded())):\(Int($0.frame.width.rounded())):\(Int($0.frame.height.rounded()))"
+        }.joined(separator: ",")
+        let savedBundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+        let processes = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+            guard let bundle = app.bundleIdentifier,
+                  savedBundles.contains(bundle) || probeOwners.contains(app.processIdentifier) else { return nil }
+            return "\(bundle):\(app.processIdentifier)"
+        }.sorted().joined(separator: ",")
+        let savedLayout = MenuSection.allCases.map { section in
+            "\(section.rawValue):\(layout.keys(in: section).joined(separator: ","))"
+        }.joined(separator: ";") + ":new=\(layout.newItems?.rawValue ?? "none")"
+        let items = entries.map {
+            "\($0.pid):\($0.key):\($0.section.rawValue):\($0.alwaysHidden):\($0.obscured):\(Int($0.frame.minX.rounded()))"
+        }.joined(separator: ",")
+        return "\(displays)|\(processes)|\(savedLayout)|\(items)"
+    }
+
+    private func runningBundles(probeOwners: Set<pid_t>) -> Set<String> {
+        let savedBundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+        return Set(NSWorkspace.shared.runningApplications.compactMap { app in
+            guard let bundle = app.bundleIdentifier,
+                  savedBundles.contains(bundle) || probeOwners.contains(app.processIdentifier) else { return nil }
+            return bundle
+        })
     }
 
     private func needsCollapsedCapture(_ entries: [MenuEntry], owners: Set<pid_t>?) -> Bool {

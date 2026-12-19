@@ -2,14 +2,21 @@ import AppKit
 
 enum RestoreDecision {
     static func needsRestore(_ entries: [MenuEntry], knownEntries: [MenuEntry], layout: IconLayout,
-                             owners: Set<pid_t>?) -> Bool {
+                             owners: Set<pid_t>?, runningBundles: Set<String> = [],
+                             stableCollapsed: Bool = false) -> Bool {
         guard !entries.isEmpty else { return true }
         guard !layout.order.isEmpty || owners != nil else { return true }
-        guard !entries.contains(where: { $0.isOverflow || $0.obscured }) else { return true }
+        if !stableCollapsed, entries.contains(where: { $0.isOverflow || $0.obscured }) { return true }
         let expected = Set(knownEntries.filter(\.canMove).map(\.key))
             .union(layout.order.values.joined())
         let current = Set(entries.filter(\.canMove).map(\.key))
-        guard expected.isSubset(of: current) else { return true }
+        let missing = expected.subtracting(current)
+        let liveMissing = missing.filter { key in
+            guard let bundle = key.split(separator: "/").first else { return false }
+            return runningBundles.contains(String(bundle))
+        }
+        if !stableCollapsed, !liveMissing.isEmpty { return true }
+        if stableCollapsed { return false }
 
         var desired = layout
         desired.migrateModules(entries)
