@@ -3,114 +3,117 @@ import SwiftUI
 
 struct DisplaySettings: View {
     @ObservedObject var bar: BarController
+    @ViewState private var selectedID: String?
+
+    private var selectedDisplay: Display? {
+        bar.displays.first { $0.id == selectedID } ?? bar.settingsDisplay
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(bar.displays) { display in
-                let resolved = bar.resolvedMode(for: display)
-                let options = Binding(get: { bar.hoverSettings(for: display) },
-                                      set: { bar.setHoverSettings($0, for: display) })
-                let settings = options.wrappedValue
+        Group {
+            if let display = selectedDisplay {
+                let settings = bar.hoverSettings(for: display)
                 let top = bar.hover ? settings.topRegion(on: display, otherApp: bar.notchApp != nil) : nil
-                HStack(spacing: 22) {
-                    ScreenPreview(display: display, mode: resolved, top: top, settings: settings)
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(display.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-                                let type = display.hasCutout ? tr("刘海屏") : display.builtIn ? tr("内建屏") : tr("外接屏")
-                                let resolution = "\(Int(display.frame.width)) × \(Int(display.frame.height))"
-                                Text(verbatim: "\(type) · \(resolution) · \(resolved.title)")
-                                    .font(.system(size: 12)).foregroundStyle(Theme.quiet).lineLimit(1)
+                let open = bar.drawerOpen(on: display)
+                let mode = open ? RevealMode.panel : bar.resolvedMode(for: display)
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 16) {
+                        ScreenPreview(display: display, mode: mode, top: top, settings: settings)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if bar.displays.count > 1 {
+                                Picker(tr("显示器"), selection: Binding(get: { display.id }, set: { selectedID = $0 })) {
+                                    ForEach(bar.displays) { screen in
+                                        Text(screen.name).tag(screen.id)
+                                    }
+                                }.labelsHidden().pickerStyle(.menu).help(display.name)
+                            } else {
+                                Text(display.name).font(.system(size: 17, weight: .semibold)).lineLimit(1).help(display.name)
                             }
-                            Spacer(minLength: 0)
-                            let open = bar.drawerOpen(on: display)
-                            Button(open ? tr("收起第二菜单栏") : tr("打开第二栏")) { bar.toggleDrawer(on: display) }
-                                .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
-                                .accessibilityLabel(open ? tr("收起第二菜单栏") : tr("在%@上打开第二菜单栏", display.name))
+                            let type = display.hasCutout ? tr("刘海屏") : display.builtIn ? tr("内建屏") : tr("外接屏")
+                            Text(verbatim: "\(type) · \(Int(display.frame.width)) × \(Int(display.frame.height))")
+                                .font(.system(size: 12)).foregroundStyle(Theme.quiet)
+                            Label(mode.title, systemImage: "menubar.rectangle")
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.tint)
                         }
-                        RevealPicker(bar: bar, display: display)
-                        HStack {
-                            Text(tr("第二栏布局"))
-                            Spacer()
+                        Spacer(minLength: 0)
+                        Button(open ? tr("收起第二菜单栏") : tr("打开第二栏")) { bar.toggleDrawer(on: display) }
+                            .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
+                            .accessibilityLabel(open ? tr("收起第二菜单栏") : tr("在%@上打开第二菜单栏", display.name))
+                    }
+                    SettingsSection(tr("展开与布局")) {
+                        SettingRow(tr("展开方式"), "menubar.rectangle") {
+                            RevealPicker(bar: bar, display: display).fixedSize()
+                        }
+                        Divider().padding(.leading, 35)
+                        SettingRow(tr("第二栏布局"), "rectangle.grid.3x2") {
                             DrawerPicker(bar: bar, display: display)
                         }
                         if bar.drawerLayout(for: display).multiline {
-                            HStack {
-                                Text(tr("显示模式"))
-                                Spacer()
+                            Divider().padding(.leading, 35)
+                            SettingRow(tr("显示模式"), "text.below.photo") {
                                 GridModePicker(bar: bar, display: display)
                             }
                         }
-                        if bar.hover {
-                            HStack(spacing: 10) {
-                                Text(tr("悬停入口"))
-                                Picker(tr("悬停入口"), selection: options.source) {
-                                    Text(tr("关闭")).tag(HoverSource.off)
-                                    Text(tr("箭头")).tag(HoverSource.arrow)
-                                    Text(display.hasCutout ? tr("刘海") : tr("顶部中央")).tag(HoverSource.top)
-                                    Text(tr("两者")).tag(HoverSource.both)
-                                }.pickerStyle(.segmented).labelsHidden()
-                            }
-                            if settings.source.usesTop {
-                                HStack(spacing: 10) {
-                                    if !display.hasCutout {
-                                        Picker(tr("入口外观"), selection: options.style) {
-                                            ForEach(TopStyle.allCases, id: \.self) { Text($0.title).tag($0) }
-                                        }.disabled(settings.policy == .split)
-                                    }
-                                    Picker(tr("兼容模式"), selection: options.policy) {
-                                        ForEach(NotchPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
-                                    }.help(tr("分区共存将入口和第二菜单栏移到刘海右侧"))
-                                }
-                                if let app = bar.notchApp, settings.policy == .automatic {
-                                    Label(tr("已为 %@ 暂停顶部入口", app), systemImage: "pause.circle")
-                                        .font(.system(size: 12)).foregroundStyle(Theme.warning)
-                                } else if settings.policy == .split {
-                                    Label(tr("悬停入口已移到中央右侧的横条"), systemImage: "arrow.up.right")
-                                        .font(.system(size: 12)).foregroundStyle(Theme.quiet)
-                                }
-                            }
+                    }
+                    HoverControls(bar: bar, display: display)
+                }
+            } else {
+                Text(tr("没有检测到显示器"))
+                    .foregroundStyle(Theme.quiet)
+                    .frame(maxWidth: .infinity, minHeight: 180)
+            }
+        }
+        .onAppear { selectedID = selectedDisplay?.id }
+        .onChange(of: bar.displays) { selectedID = selectedDisplay?.id }
+    }
+}
+
+private struct HoverControls: View {
+    @ObservedObject var bar: BarController
+    let display: Display
+
+    var body: some View {
+        let options = Binding(get: { bar.hoverSettings(for: display) }, set: { bar.setHoverSettings($0, for: display) })
+        let settings = options.wrappedValue
+        SettingsSection(tr("悬停展开")) {
+            Group {
+                SettingRow(tr("悬停入口"), "cursorarrow.rays") {
+                    Picker(tr("悬停入口"), selection: options.source) {
+                        Text(tr("关闭")).tag(HoverSource.off)
+                        Text(tr("箭头")).tag(HoverSource.arrow)
+                        Text(display.hasCutout ? tr("刘海") : tr("顶部中央")).tag(HoverSource.top)
+                        Text(tr("两者")).tag(HoverSource.both)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                if settings.source.usesTop {
+                    if !display.hasCutout {
+                        Divider().padding(.leading, 35)
+                        SettingRow(tr("入口外观"), "rectangle.topthird.inset.filled") {
+                            Picker(tr("入口外观"), selection: options.style) {
+                                ForEach(TopStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.labelsHidden().fixedSize().disabled(settings.policy == .split)
                         }
                     }
-                }.padding(.vertical, 18)
-                Divider()
-            }
-            SettingRow(tr("悬停展开"), "cursorarrow.rays") {
-                if bar.hover {
-                    Picker(tr("展开延迟"), selection: $bar.hoverDelay) {
-                        ForEach([150, 250, 400, 500, 750], id: \.self) { Text(tr("%ld 毫秒", $0)).tag($0) }
-                    }.labelsHidden().fixedSize()
+                    Divider().padding(.leading, 35)
+                    SettingRow(tr("兼容模式"), "rectangle.split.2x1") {
+                        Picker(tr("兼容模式"), selection: options.policy) {
+                            ForEach(NotchPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.labelsHidden().fixedSize().help(tr("分区共存将入口和第二菜单栏移到刘海右侧"))
+                    }
                 }
-                Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
-            }
-            Divider().padding(.leading, 35)
-            if bar.hover {
-                SettingRow(tr("移开后收起第二菜单栏"), "cursorarrow.motionlines") {
-                    Picker(tr("移开后收起第二菜单栏"), selection: $bar.leaveDelay) {
-                        ForEach([250, 400, 600, 1000, 0], id: \.self) {
-                            Text($0 == 0 ? tr("从不") : tr("%ld 毫秒", $0)).tag($0)
-                        }
-                    }.labelsHidden().fixedSize()
+            }.disabled(!bar.hover)
+            Group {
+                if !bar.hover {
+                    Button(tr("前往「菜单栏」开启悬停展开")) { bar.page = .menuBar }.buttonStyle(.link)
+                } else if settings.source.usesTop {
+                    if let app = bar.notchApp, settings.policy == .automatic {
+                        Label(tr("已为 %@ 暂停顶部入口", app), systemImage: "pause.circle").foregroundStyle(Theme.warning)
+                    } else if settings.policy == .split {
+                        Label(tr("悬停入口已移到中央右侧的横条"), systemImage: "arrow.up.right").foregroundStyle(Theme.quiet)
+                    }
                 }
-                Divider().padding(.leading, 35)
-                SettingRow(tr("全屏时暂停悬停"), "arrow.up.left.and.arrow.down.right") {
-                    Toggle(tr("全屏时暂停悬停"), isOn: $bar.pauseFullScreen).labelsHidden()
-                }
-                Divider().padding(.leading, 35)
-            }
-            SettingRow(tr("菜单栏访问权限"), "lock.shield") {
-                if bar.access == .full {
-                    Label(bar.access.title, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                        .help(AccessPane.current.title)
-                } else {
-                    Text(bar.access.title).foregroundStyle(bar.access == .limited ? Theme.warning : Theme.quiet)
-                    Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
-                        .disabled(bar.conflict != nil)
-                }
-            }.font(.system(size: 13, weight: .medium)).padding(.top, 7)
-        }.padding(.horizontal, 9)
-            .onAppear { bar.refreshAccess() }
+            }.font(.system(size: 12)).padding(.leading, 35).padding(.bottom, 10)
+        }
     }
 }
 

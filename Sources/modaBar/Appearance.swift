@@ -73,29 +73,24 @@ struct IconAction: View {
 struct SettingRow<Control: View>: View {
     let title: String
     let symbol: String
-    var value: String?
     @ViewBuilder let control: Control
 
-    init(_ title: String, _ symbol: String, value: String? = nil, @ViewBuilder control: () -> Control) {
+    init(_ title: String, _ symbol: String, @ViewBuilder control: () -> Control) {
         self.title = title
         self.symbol = symbol
-        self.value = value
         self.control = control()
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.quiet)
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.quiet)
                 .frame(width: 23).accessibilityHidden(true)
-            Text(title).font(.system(size: 14, weight: .medium))
+            Text(title).font(.system(size: 13, weight: .medium))
             Spacer(minLength: 8)
-            if let value {
-                Text(value).font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.quiet)
-            }
             control
         }
         .toggleStyle(.switch).controlSize(.regular)
-        .frame(minHeight: 50)
+        .frame(minHeight: 38)
     }
 }
 

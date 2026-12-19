@@ -20,8 +20,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         didSet { settings?.isMovableByWindowBackground = !editingLayout }
     }
     @Published private(set) var conflict: String?
-    @Published var page = SettingsPage.general {
-        didSet { if page != .general && editingLayout { collapse() } }
+    @Published var page = SettingsPage.menuBar {
+        didSet { if page != .menuBar && editingLayout { collapse() } }
     }
     @Published private(set) var access = MenuAccess.current()
     @Published private(set) var login = SMAppService.mainApp.status
@@ -628,7 +628,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func editLayout() {
         if editingLayout { collapse(); return }
         guard conflict == nil else { return }
-        page = .general
+        page = .menuBar
         refreshAccess()
         organizer.cancel()
         editingLayout = true

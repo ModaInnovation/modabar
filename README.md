@@ -28,7 +28,7 @@ Click the arrow to hide icons. Click the same arrow again to bring them back. In
 2. Open modaBar from **Applications**. The app is self-signed and has not been notarized by Apple. If macOS blocks the first launch, go to **System Settings → Privacy & Security** and choose **Open Anyway** for modaBar.
 3. Click the menu bar arrow to show or hide icons. Right-click it to open Settings. If iBar Pro is running, quit it to let modaBar manage the menu bar.
 
-**Language.** Go to **Settings → Menu Bar → Language** and choose **Follow System**, **简体中文**, or **English**. The change takes effect immediately and persists across launches. Follow System uses the first Chinese or English entry in your preferred languages and falls back to English.
+**Language.** Go to **Settings → General → Language** and choose **Follow System**, **简体中文**, or **English**. The change takes effect immediately and persists across launches. Follow System uses the first Chinese or English entry in your preferred languages and falls back to English.
 
 Since version 0.1.1, modaBar checks for updates daily by default using Sparkle. Right-click the arrow and choose **Check for Updates…** or go to **Settings → Updates**. Choose **Install and Relaunch** to download, verify, and install an update. If you’re using 0.1.0, install a newer DMG manually once.
 
@@ -64,17 +64,17 @@ The optional recent section shows up to three hidden items used during this sess
 | Search all sections | ⌃⌥F or Option-click the arrow |
 | Select an icon | ← or → in the Second Menu Bar, ↑ or ↓ in search |
 | Open or close | Return to open, Esc to close |
-| Switch settings tabs | ⌘1 through ⌘4 |
+| Switch settings pages | ⌘1 through ⌘5 |
 
 Change global shortcuts in **Settings → Shortcuts**. Under **Settings → Menu Bar**, adjust the automatic hiding delay or enable **Show icons on hover**.
 
 ## Displays and the Second Menu Bar
 
-With **Show icons on hover** enabled, choose **Arrow**, **Notch** or **Top center**, **Both**, or **Off** for each display. The arrow follows the display’s reveal mode. In Auto with full access, resting the pointer on the notch or at the top center of an external display opens the second bar after 250 ms. It hides 400 ms after you leave. Click the pin to keep it open. Adjust either delay in **Displays**. Hover pauses on full-screen displays by default.
+With **Show icons on hover** enabled, choose **Arrow**, **Notch** or **Top center**, **Both**, or **Off** for each display. The arrow follows the display’s reveal mode. In Auto with full access, resting the pointer on the notch or at the top center of an external display opens the second bar after 250 ms. It hides 400 ms after you leave. Click the pin to keep it open. Adjust either delay in **Settings → Menu Bar**. Hover pauses on full-screen displays by default.
 
 External displays offer **Invisible**, **Handle**, and **Virtual notch** styles. **Automatic** pauses the top edge while a recognized app such as Boring Notch, Droppy, or Alcove is running. **Side by side** moves the handle and bar to the right of center. **Always on** keeps the center available. Each display has its own compatibility setting.
 
-Choose **Auto**, **In Menu Bar**, or **Second Menu Bar** in **Settings → Menu Bar** for the current display or in **Displays** for each screen. With full access, Auto opens the second bar below the camera on a notched MacBook. On external displays, icons expand inline until the active app’s menus take up too much room or the system shows the overflow control. A manual selection takes precedence. Shortcuts follow the pointer.
+Choose **Auto**, **In Menu Bar**, or **Second Menu Bar** in **Settings → Displays**. With multiple displays connected, click the display name at the top to switch screens. With full access, Auto opens the second bar below the camera on a notched MacBook. On external displays, icons expand inline until the active app’s menus take up too much room or the system shows the overflow control. A manual selection takes precedence. Shortcuts follow the pointer.
 
 Under **Second bar layout**, choose **Single row** for horizontal scrolling or **Grid** for 2–16 icons per row. The grid defaults to 5 columns and **Full (with names)**. Choose **Compact (icons only)** to see names and live readings on hover. The grid fits narrower screens and scrolls vertically as needed. Navigate with the arrow keys and open with Return. Each display remembers its layout, column count, and display mode.
 
@@ -90,7 +90,7 @@ While the second bar is open, modaBar reads the values exposed by iStat Menus on
 
 ## Menu bar access
 
-Check your access level in **Settings → Displays**. Basic hiding works immediately. Full access lets modaBar control your Mac and all apps, including newly installed apps in most cases. It uses this permission to read and arrange icons and open the menus you select.
+Check your access level in **Settings → General → Access**. Basic hiding works immediately. Full access lets modaBar control your Mac and all apps, including newly installed apps in most cases. It uses this permission to read and arrange icons and open the menus you select.
 
 - **macOS 27.3 and later.** Open **System Settings → Privacy & Security → System & App Protection Override**. Click **+** and choose modaBar from Applications. For full access, choose **Bypass System Protections**, review and confirm each permission, then click **Allow System & App Protection Override** and authenticate.
 - **Selected apps.** Search shows the items macOS allows modaBar to read. To switch to full access, remove the existing modaBar entry and add it again. [Apple’s guide to these permissions](https://support.apple.com/en-us/149699)
