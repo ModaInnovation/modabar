@@ -1,4 +1,5 @@
 import AppKit
+import ModaAppCore
 import Testing
 @testable import modaBar
 

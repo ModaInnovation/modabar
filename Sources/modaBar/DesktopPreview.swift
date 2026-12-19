@@ -1,4 +1,5 @@
 import AppKit
+import ModaDesign
 import SwiftUI
 
 struct DesktopPreview: View {

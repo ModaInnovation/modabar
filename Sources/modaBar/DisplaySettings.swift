@@ -1,4 +1,5 @@
 import AppKit
+import ModaDesign
 import SwiftUI
 
 struct DisplaySettings: View {
@@ -40,17 +41,17 @@ struct DisplaySettings: View {
                             .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
                             .accessibilityLabel(open ? tr("收起第二菜单栏") : tr("在%@上打开第二菜单栏", display.name))
                     }
-                    SettingsSection(tr("展开与布局")) {
-                        SettingRow(tr("展开方式"), "menubar.rectangle") {
+                    ModaSettingsSection(tr("展开与布局")) {
+                        ModaSettingRow(tr("展开方式"), "menubar.rectangle") {
                             RevealPicker(bar: bar, display: display).fixedSize()
                         }
-                        Divider().padding(.leading, 35)
-                        SettingRow(tr("第二栏布局"), "rectangle.grid.3x2") {
+                        ModaSettingsDivider()
+                        ModaSettingRow(tr("第二栏布局"), "rectangle.grid.3x2") {
                             DrawerPicker(bar: bar, display: display)
                         }
                         if bar.drawerLayout(for: display).multiline {
-                            Divider().padding(.leading, 35)
-                            SettingRow(tr("显示模式"), "text.below.photo") {
+                            ModaSettingsDivider()
+                            ModaSettingRow(tr("显示模式"), "text.below.photo") {
                                 GridModePicker(bar: bar, display: display)
                             }
                         }
@@ -75,9 +76,9 @@ private struct HoverControls: View {
     var body: some View {
         let options = Binding(get: { bar.hoverSettings(for: display) }, set: { bar.setHoverSettings($0, for: display) })
         let settings = options.wrappedValue
-        SettingsSection(tr("悬停展开")) {
+        ModaSettingsSection(tr("悬停展开")) {
             Group {
-                SettingRow(tr("悬停入口"), "cursorarrow.rays") {
+                ModaSettingRow(tr("悬停入口"), "cursorarrow.rays") {
                     Picker(tr("悬停入口"), selection: options.source) {
                         Text(tr("关闭")).tag(HoverSource.off)
                         Text(tr("箭头")).tag(HoverSource.arrow)
@@ -87,15 +88,15 @@ private struct HoverControls: View {
                 }
                 if settings.source.usesTop {
                     if !display.hasCutout {
-                        Divider().padding(.leading, 35)
-                        SettingRow(tr("入口外观"), "rectangle.topthird.inset.filled") {
+                        ModaSettingsDivider()
+                        ModaSettingRow(tr("入口外观"), "rectangle.topthird.inset.filled") {
                             Picker(tr("入口外观"), selection: options.style) {
                                 ForEach(TopStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                             }.labelsHidden().fixedSize().disabled(settings.policy == .split)
                         }
                     }
-                    Divider().padding(.leading, 35)
-                    SettingRow(tr("兼容模式"), "rectangle.split.2x1") {
+                    ModaSettingsDivider()
+                    ModaSettingRow(tr("兼容模式"), "rectangle.split.2x1") {
                         Picker(tr("兼容模式"), selection: options.policy) {
                             ForEach(NotchPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
                         }.labelsHidden().fixedSize().help(tr("分区共存将入口和第二菜单栏移到刘海右侧"))

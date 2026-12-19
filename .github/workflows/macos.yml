@@ -14,32 +14,34 @@ permissions:
 jobs:
   ci:
     if: github.ref_type != 'tag'
-    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@ba15abdaaaf92920cf18a5378ed4285e8c4420cc
+    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@31deafef323ca59a3fe7a2a2fd3a37ceb20000a9
     with:
-      extra_resources: 'modaBarMark.png Outfit.ttf Outfit-OFL.txt Coast.jpg'
-      infra_ref: ba15abdaaaf92920cf18a5378ed4285e8c4420cc
+      build_mode: swiftpm
+      extra_resources: 'modaBarMark.png Coast.jpg'
+      infra_ref: 31deafef323ca59a3fe7a2a2fd3a37ceb20000a9
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository_id == '1501365930'
     permissions:
       contents: write
       actions: read
-    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@ba15abdaaaf92920cf18a5378ed4285e8c4420cc
+    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@31deafef323ca59a3fe7a2a2fd3a37ceb20000a9
     with:
-      extra_resources: 'modaBarMark.png Outfit.ttf Outfit-OFL.txt Coast.jpg'
+      build_mode: swiftpm
+      extra_resources: 'modaBarMark.png Coast.jpg'
       keychain_base64_secret: MODABAR_KEYCHAIN_BASE64
       keychain_password_secret: MODABAR_KEYCHAIN_PASSWORD
       sparkle_private_key_secret: SPARKLE_PRIVATE_KEY
       # 待在 macos-release 补配证书 SHA-256 指纹后改为 true
       require_signing_cert_sha256: false
-      infra_ref: ba15abdaaaf92920cf18a5378ed4285e8c4420cc
+      infra_ref: 31deafef323ca59a3fe7a2a2fd3a37ceb20000a9
     secrets: inherit
 
   verify-downloads:
     needs: release
     permissions:
       contents: read
-    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@ba15abdaaaf92920cf18a5378ed4285e8c4420cc
+    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@31deafef323ca59a3fe7a2a2fd3a37ceb20000a9
     with:
       extra_download_urls: 'https://modainnovation.com/modabar/download'
-      infra_ref: ba15abdaaaf92920cf18a5378ed4285e8c4420cc
+      infra_ref: 31deafef323ca59a3fe7a2a2fd3a37ceb20000a9

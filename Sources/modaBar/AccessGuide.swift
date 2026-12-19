@@ -1,3 +1,5 @@
+import ModaDesign
+import ModaPermissions
 import SwiftUI
 
 struct AccessGuide: View {
@@ -8,7 +10,7 @@ struct AccessGuide: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Image(systemName: "lock.shield.fill").foregroundStyle(Theme.tint)
+                    Image(systemName: "lock.shield.fill").foregroundStyle(ModaTheme.tint)
                         .font(.system(size: 23)).accessibilityHidden(true)
                     Text(model.access == .limited ? tr("已授权部分 App") : tr("允许访问菜单栏图标"))
                         .font(.system(size: 17, weight: .semibold))
@@ -16,26 +18,26 @@ struct AccessGuide: View {
                 Text(pane == .protection
                      ? tr("完整授权允许 modaBar 控制整台 Mac 和所有 App，用于查找、排列图标并打开你选中的菜单。")
                      : tr("允许 modaBar 读取其他 App 的菜单栏图标，打开你选中的菜单。"))
-                    .foregroundStyle(Theme.quiet)
+                    .foregroundStyle(ModaTheme.quiet)
                 Divider()
-                Label(tr("隐私与安全 → %@", pane.title), systemImage: "gearshape")
+                Label(tr("隐私与安全 → %@", tr(pane.rawValue)), systemImage: "gearshape")
                     .font(.system(size: 13, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(pane.steps(for: model.access).enumerated()), id: \.offset) { index, text in
+                    ForEach(Array(pane.steps(for: model.access, appName: "modaBar").enumerated()), id: \.offset) { index, text in
                         HStack(alignment: .firstTextBaseline, spacing: 9) {
                             Image(systemName: "\(index + 1).circle.fill")
-                                .foregroundStyle(Theme.tint).accessibilityHidden(true)
+                                .foregroundStyle(ModaTheme.tint).accessibilityHidden(true)
                             Text(text).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
                 if model.settingsUnavailable {
                     Text(tr("请手动打开「系统设置」，按上方路径授权。"))
-                        .foregroundStyle(Theme.warning)
+                        .foregroundStyle(ModaTheme.warning)
                 } else if model.awaitingGrant {
                     Label(tr("正在等待系统确认…"), systemImage: "clock")
-                        .foregroundStyle(Theme.quiet)
+                        .foregroundStyle(ModaTheme.quiet)
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { actions }

@@ -1,4 +1,5 @@
 import AppKit
+import ModaPermissions
 import ScreenCaptureKit
 
 enum MenuIconStyle: String {
@@ -77,7 +78,7 @@ struct MenuArtwork {
     @MainActor static func capture(_ entries: [MenuEntry], in region: CGRect, retry: Bool = true) async -> [UUID: MenuArtwork] {
         // 动态项的图像仅用于行内过渡，第二栏仍按模块读取实时数据。
         let visible = entries.filter { !$0.obscured && !$0.isOverflow }
-        guard CGPreflightScreenCaptureAccess(), !Task.isCancelled,
+        guard ScreenCaptureAccess.preflight(), !Task.isCancelled,
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
               let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: region.midX, y: region.midY)) }),
               !visible.isEmpty else { return [:] }

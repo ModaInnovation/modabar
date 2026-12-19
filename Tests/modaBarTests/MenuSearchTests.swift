@@ -1,4 +1,8 @@
 import AppKit
+import Carbon.HIToolbox
+import ModaAppCore
+import ModaHotKey
+import ModaPermissions
 import Testing
 @testable import modaBar
 
@@ -129,12 +133,12 @@ struct MenuSearchTests {
         let suite = "modabar.tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let keys = Shortcuts(defaults: defaults)
+        let keys = Shortcuts.makeModaBar(defaults: defaults)
         keys.assign(Action.find.standard, to: .toggle)
         #expect(!keys.message.isEmpty)
         #expect(keys.bindings[.toggle] == Action.toggle.standard)
         keys.assign(nil, to: .toggle)
-        let restored = Shortcuts(defaults: defaults)
+        let restored = Shortcuts.makeModaBar(defaults: defaults)
         #expect(restored.bindings[.toggle] == nil)
         #expect(restored.bindings[.find] == Action.find.standard)
     }

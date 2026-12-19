@@ -1,88 +1,56 @@
 import Foundation
-import Observation
-import SwiftUI
-import os
+import ModaAppCore
 
-enum AppLanguage: String, CaseIterable {
-    case system, chinese = "zh-Hans", english = "en"
+typealias AppLanguage = ModaLanguage
+typealias AppLocale = ModaLocale
 
-    func resolved(preferences: [String] = Locale.preferredLanguages) -> AppLanguage {
-        guard self == .system else { return self }
-        for identifier in preferences {
-            switch Locale(identifier: identifier).language.languageCode?.identifier {
-            case "zh": return .chinese
-            case "en": return .english
-            default: continue
-            }
+extension ModaLocale {
+    static var changed: Notification.Name { changedNotification }
+
+    static let appBundle: Bundle = {
+        if Bundle.main.url(forResource: "en", withExtension: "lproj") != nil {
+            return .main
         }
-        return .english
-    }
-}
-
-@Observable final class AppLocale {
-    static let shared = AppLocale()
-    private let defaults: UserDefaults
-    private static let key = "appLanguage"
-    var preference: AppLanguage {
-        didSet {
-            guard oldValue != preference else { return }
-            defaults.set(preference.rawValue, forKey: Self.key)
-            refresh()
+        if let url = Bundle.main.resourceURL?.appendingPathComponent("modaBar_modaBar.bundle"),
+           let bundle = Bundle(url: url) {
+            return bundle
         }
-    }
-    // 菜单项读取和实时数值刷新也会在后台访问当前语言。
-    private let current: OSAllocatedUnfairLock<AppLanguage>
-    var language: AppLanguage {
-        access(keyPath: \.language)
-        return current.withLock { $0 }
-    }
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        let saved = AppLanguage(rawValue: defaults.string(forKey: Self.key) ?? "") ?? .system
-        preference = saved
-        current = OSAllocatedUnfairLock(initialState: saved.resolved())
-    }
-
-    func refresh() {
-        let next = preference.resolved()
-        guard language != next else { return }
-        withMutation(keyPath: \.language) {
-            current.withLock { $0 = next }
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return .main
         }
-        NotificationCenter.default.post(name: Self.changed, object: self)
-    }
-
-    static let changed = Notification.Name("modaBar.languageChanged")
-    private static let english: Bundle? = {
         #if SWIFT_PACKAGE
-        let bundle = Bundle.module
+        return Bundle.module
         #else
-        let bundle = Bundle.main
+        return .main
         #endif
-        return bundle.url(forResource: "en", withExtension: "lproj").flatMap(Bundle.init(url:))
     }()
 
+    private static let englishBundle: Bundle? = appBundle
+        .url(forResource: "en", withExtension: "lproj")
+        .flatMap(Bundle.init(url:))
+
     func string(_ key: String) -> String {
-        language == .english ? Self.englishString(key) : key
+        localized(key, bundle: Self.appBundle)
     }
 
     static func englishString(_ key: String) -> String {
-        english?.localizedString(forKey: key, value: key, table: nil) ?? key
+        let sentinel = "\u{0000}MODA_MISSING\u{0000}"
+        if let value = englishBundle?.localizedString(forKey: key, value: sentinel, table: nil),
+           value != sentinel {
+            return value
+        }
+        return builtInEnglish[key] ?? key
     }
 }
 
-func tr(_ key: String, _ arguments: CVarArg...) -> String {
-    let format = AppLocale.shared.string(key)
-    return arguments.isEmpty ? format : String(format: format, arguments: arguments)
+func tr(_ key: String) -> String {
+    ModaLocale.shared.localized(key, bundle: ModaLocale.appBundle)
 }
 
-private struct AppLocaleModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content.environment(\.locale, Locale(identifier: AppLocale.shared.language.rawValue))
-    }
+func tr(_ key: String, _ argument: String) -> String {
+    ModaLocale.shared.format(key, bundle: ModaLocale.appBundle, arguments: [argument])
 }
 
-extension View {
-    func appLocale() -> some View { modifier(AppLocaleModifier()) }
+func tr(_ key: String, _ first: CVarArg, _ rest: CVarArg...) -> String {
+    ModaLocale.shared.format(key, bundle: ModaLocale.appBundle, arguments: [first] + rest)
 }

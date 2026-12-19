@@ -1,6 +1,41 @@
 import AppKit
+import ModaAppCore
+import ModaDesign
+import ModaHotKey
+import ModaPermissions
+import ModaUpdate
 import ServiceManagement
 import SwiftUI
+
+enum UpdaterDiagnostics {
+    static func handle(_ event: UpdateEvent, center: DiagnosticsCenter = .shared) {
+        switch event {
+        case .startFailed(let message):
+            center.log(
+                level: .error,
+                category: "updater",
+                event: "updater_start_failed",
+                fields: ["reason": message]
+            )
+        case .error(let message):
+            center.log(
+                level: .warning,
+                category: "updater",
+                event: "updater_error",
+                fields: ["reason": message]
+            )
+        case .blocked(let reason):
+            center.log(
+                level: .warning,
+                category: "updater",
+                event: "updater_blocked",
+                fields: ["reason": reason]
+            )
+        default:
+            break
+        }
+    }
+}
 
 @MainActor
 final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDelegate {
@@ -24,8 +59,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         didSet { if page != .menuBar && editingLayout { collapse() } }
     }
     @Published private(set) var access = MenuAccess.current()
-    @Published private(set) var login = SMAppService.mainApp.status
-    @Published var loginError = ""
+    let loginItem = LoginItemController()
     @Published var delay = UserDefaults.standard.object(forKey: "delay") as? Int ?? 15 {
         didSet { UserDefaults.standard.set(delay, forKey: "delay"); scheduleFold() }
     }
@@ -55,7 +89,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     let diagnostics = DiagnosticsCenter.shared
     @Published private(set) var diagnosticsNotice = ""
     @Published private(set) var diagnosticsError = ""
-    let shortcuts = Shortcuts()
+    let shortcuts = Shortcuts.makeModaBar()
     let quick = QuickAccess()
     private var shortcutWait: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -72,7 +106,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private let inlineReveal = InlineReveal()
     @Published private var crowded: Set<String> = []
     private var drawerCache = DrawerSnapshot()
-    private var settings: SettingsWindow?
+    private var settings: ModaSettingsWindow?
     private var hoverTimer: Timer?
     private var movementMonitor: Any?
     private var localMovement: Any?
@@ -98,8 +132,17 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let launch = AppLaunch(event: NSAppleEventManager.shared().currentAppleEvent)
-        guard launch.claimInstance() else { exit(0) }
+        let launch = AppLaunch.current()
+        guard launch.claimInstance(onReopenFailure: { error in
+            DiagnosticsCenter.shared.log(
+                level: .warning,
+                category: "launch",
+                event: "reopen_forward_failed",
+                fields: DiagnosticRedaction.errorFields(error)
+            )
+            NSLog("modaBar 转交设置窗口请求失败：%@", error.localizedDescription)
+        }) else { exit(0) }
+        UpdateCenter.shared.onEvent = { UpdaterDiagnostics.handle($0) }
         UpdateCenter.shared.start()
         strip.onClick = { [weak self] event in self?.clicked(event) }
         shortcuts.perform = { [weak self] action in
@@ -224,7 +267,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     @objc private func refreshLanguage() {
         if NSApp.activationPolicy() == .regular { buildMainMenu() }
-        settings?.refreshLanguage()
+        settings?.title = tr("modaBar 设置")
         strip.refreshLanguage()
         picker.title = tr("modaBar 搜索菜单栏图标")
         drawer.title = tr("modaBar 第二菜单栏")
@@ -474,7 +517,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     @objc func refreshPermissions() {
-        login = SMAppService.mainApp.status
+        loginItem.refresh()
         checkConflict()
         refreshAccess()
         organizer.refreshCaptureAccess()
@@ -540,15 +583,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         picker.search.awaitingGrant = true
         picker.moveBesideSettings(on: display)
         picker.search.settingsUnavailable = !MenuAccess.openSettings()
-    }
-
-    func setLogin(_ enabled: Bool) {
-        loginError = ""
-        do {
-            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch { loginError = error.localizedDescription }
-        login = SMAppService.mainApp.status
-        if login == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
     func mode(for display: Display) -> RevealMode {
@@ -1058,7 +1092,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.picker.search.update([])
             } else {
                 self.picker.search.busy = false
-                self.picker.search.message = tr("系统拒绝读取菜单栏。请检查「%@」，然后重新打开 modaBar。", AccessPane.current.title)
+                self.picker.search.message = tr("系统拒绝读取菜单栏。请检查「%@」，然后重新打开 modaBar。", tr(AccessPane.current.rawValue))
             }
             self.scheduleFold()
         }
@@ -1266,9 +1300,24 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if panelDisplay != nil { dismissPanel() }
         refreshPermissions()
         if settings == nil {
-            settings = SettingsWindow(controller: self)
-            settings?.isMovableByWindowBackground = !editingLayout
-            settings?.delegate = self
+            let window = ModaSettingsWindow(
+                title: tr("modaBar 设置"),
+                size: CGSize(width: 796, height: 620),
+                tabCount: SettingsPage.allCases.count,
+                managesActivationPolicy: false,
+                onSelectTabIndex: { [weak self] index in
+                    guard SettingsPage.allCases.indices.contains(index) else { return }
+                    self?.page = SettingsPage.allCases[index]
+                },
+                onDidBecomeKey: { [weak self] in
+                    self?.refreshPermissions()
+                }
+            ) {
+                SettingsView(bar: self).appLocale()
+            }
+            window.isMovableByWindowBackground = !editingLayout
+            window.delegate = self
+            settings = window
         }
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
@@ -1419,7 +1468,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             resolvedLanguage: AppLocale.shared.language.rawValue,
             menuAccess: accessDiagnosticName(access),
             screenCaptureAccess: organizer.canCapture,
-            loginItemStatus: loginStatusName(login),
+            loginItemStatus: loginStatusName(loginItem.status),
             conflictManager: conflict,
             hasNotchApp: notchApp != nil,
             displays: displaySummaries,
