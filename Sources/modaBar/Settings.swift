@@ -432,6 +432,44 @@ private struct GeneralSettings: View {
                     }.labelsHidden().fixedSize()
                 }
             }
+
+            SettingsSection(tr("诊断与反馈")) {
+                SettingRow(tr("诊断报告"), "doc.zipper") {
+                    Button(tr("导出诊断报告…"), action: bar.exportDiagnosticsReport)
+                        .buttonStyle(ActionStyle())
+                }
+                Divider().padding(.leading, 35)
+                SettingRow(tr("环境摘要"), "doc.on.clipboard") {
+                    Button(tr("复制环境摘要"), action: bar.copyEnvironmentSummary)
+                        .buttonStyle(ActionStyle())
+                }
+                if !bar.diagnosticsNotice.isEmpty {
+                    Text(bar.diagnosticsNotice)
+                        .font(.system(size: 12)).foregroundStyle(Theme.success)
+                        .padding(.leading, 35).padding(.bottom, 6)
+                }
+                if !bar.diagnosticsError.isEmpty {
+                    Text(bar.diagnosticsError)
+                        .font(.system(size: 12)).foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 35).padding(.bottom, 6)
+                }
+                HStack(spacing: 12) {
+                    Text(tr("诊断包仅保存在本机，不含截图、搜索词或菜单栏文本，发送前可自行解压检查。"))
+                        .font(.system(size: 12)).foregroundStyle(Theme.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Link(destination: DiagnosticsCenter.feedbackURL) {
+                        HStack(spacing: 4) {
+                            Text(tr("反馈问题"))
+                            Image(systemName: "arrow.up.right").font(.caption)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(Theme.tint)
+                }
+                .padding(.leading, 35).padding(.bottom, 12)
+            }
         }
         .onAppear { bar.refreshAccess() }
     }
