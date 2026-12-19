@@ -95,6 +95,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let launch = AppLaunch(event: NSAppleEventManager.shared().currentAppleEvent)
+        guard launch.claimInstance() else { exit(0) }
         UpdateCenter.shared.start()
         strip.onClick = { [weak self] event in self?.clicked(event) }
         shortcuts.perform = { [weak self] action in
@@ -199,8 +201,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         notchApp = otherNotchApp()
         conflict = otherManager()
         if conflict == nil { startStrip() }
-        let launch = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
-        if conflict != nil || (launch != keyAELaunchedAsLogInItem && launch != keyAELaunchedAsServiceItem) {
+        if conflict != nil || launch == .interactive {
             showSettings()
         }
     }
@@ -1216,6 +1217,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             NSApp.setActivationPolicy(.regular)
             buildMainMenu()
         }
+        if NSApp.isHidden { NSApp.unhide(nil) }
         if settings?.isMiniaturized == true { settings?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         settings?.makeKeyAndOrderFront(nil)
