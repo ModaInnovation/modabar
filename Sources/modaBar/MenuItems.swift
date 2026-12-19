@@ -136,8 +136,8 @@ private enum AX {
         read(element, attribute, collector: collector) as? [AXUIElement] ?? []
     }
 
-    static func frame(_ element: AXUIElement) -> CGRect? {
-        guard let value = read(element, "AXFrame"), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    static func frame(_ element: AXUIElement, collector: MenuScanCollector? = nil) -> CGRect? {
+        guard let value = read(element, "AXFrame", collector: collector), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var frame = CGRect.zero
         guard AXValueGetValue(value as! AXValue, .cgRect, &frame), !frame.isEmpty else { return nil }
         return frame
@@ -156,7 +156,7 @@ enum MenuReader {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         guard let menu = AX.read(app, kAXMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() else { return nil }
-        return AX.children(menu as! AXUIElement).compactMap(AX.frame)
+        return AX.children(menu as! AXUIElement).compactMap { AX.frame($0) }
             .filter { !$0.isEmpty && $0.intersects(region) }.map(\.maxX).max()
     }
 
@@ -218,11 +218,14 @@ enum MenuReader {
             }
             if let collector { onStats?(collector.finish(entries: items)) }
             return items
-        } catch {
+        } catch ReadError.accessDenied {
             if let collector {
                 collector.markAccessDenied()
                 onStats?(collector.finish(entries: []))
             }
+            throw ReadError.accessDenied
+        } catch {
+            if let collector { onStats?(collector.finish(entries: [])) }
             throw error
         }
     }
@@ -252,7 +255,7 @@ enum MenuReader {
                 if !entries.isEmpty { return entries }
             }
             // 切换空间、自动隐藏菜单栏时，系统菜单栏窗口可能暂时没有尺寸。
-            collector?.setChannel(.applicationFallback)
+            collector?.resetForFallback(channel: .applicationFallback)
             let owners = NSWorkspace.shared.runningApplications.filter {
                 $0.activationPolicy != .prohibited && $0.bundleIdentifier != agentID && access.permits($0.bundleIdentifier)
             }
@@ -286,23 +289,27 @@ enum MenuReader {
         var boundary = dividerX
         var hiddenBoundary = hiddenX
         for window in windows {
-            guard let frame = AX.frame(window), frame.height <= 72, frame.intersects(region) else { continue }
-            for group in AX.children(window) {
+            guard let frame = AX.frame(window, collector: collector), frame.height <= 72, frame.intersects(region) else { continue }
+            for group in AX.children(window, collector: collector) {
                 collector?.addCandidateItems(1)
-                guard let rect = AX.frame(group) else { continue }
+                guard let rect = AX.frame(group, collector: collector) else { continue }
                 guard region.contains(CGPoint(x: rect.midX, y: rect.midY)) else {
                     collector?.addRegionDropped()
                     continue
                 }
-                let identifier = AX.read(group, kAXIdentifierAttribute) as? String ?? ""
+                let identifier = AX.read(group, kAXIdentifierAttribute, collector: collector) as? String ?? ""
                 if identifier.hasPrefix("menu-bar-overflow-indicator") {
                     overflow = overflowEntry(pid: pid, element: group, name: identifier, rect: rect)
                     continue
                 }
-                guard AX.read(group, kAXRoleAttribute) as? String == kAXGroupRole,
-                      let child = AX.children(group).first else { continue }
+                guard AX.read(group, kAXRoleAttribute, collector: collector) as? String == kAXGroupRole,
+                      let child = AX.children(group, collector: collector).first else { continue }
                 var owner: pid_t = 0
-                guard AXUIElementGetPid(child, &owner) == .success else { continue }
+                let ownerStatus = AXUIElementGetPid(child, &owner)
+                guard ownerStatus == .success else {
+                    collector?.recordAXError(ownerStatus)
+                    continue
+                }
                 if owner == getpid() {
                     let key = AX.read(child, kAXIdentifierAttribute) as? String ?? ""
                     if key.hasPrefix("modaBar.hidden.") {
@@ -364,7 +371,7 @@ enum MenuReader {
         let children = AX.children(extras as! AXUIElement, collector: collector)
         collector?.addCandidateItems(children.count)
         return children.compactMap { item in
-            guard let frame = AX.frame(item) else { return nil }
+            guard let frame = AX.frame(item, collector: collector) else { return nil }
             guard frame.intersects(region) else {
                 collector?.addRegionDropped()
                 return nil
@@ -376,7 +383,12 @@ enum MenuReader {
     private static func entry(for element: AXUIElement, frame: CGRect, boundary: CGFloat?, agent: pid_t?,
                               collector: MenuScanCollector? = nil) -> MenuEntry? {
         var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success, pid != getpid() else { return nil }
+        let pidStatus = AXUIElementGetPid(element, &pid)
+        guard pidStatus == .success else {
+            collector?.recordAXError(pidStatus)
+            return nil
+        }
+        guard pid != getpid() else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.18)
         guard AX.supportsPress(element, collector: collector) else {
             collector?.addSupportsPressDropped()

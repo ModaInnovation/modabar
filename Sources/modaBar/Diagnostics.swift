@@ -4,19 +4,65 @@ import UniformTypeIdentifiers
 import os
 
 enum DiagnosticRedaction {
-    private static let forbiddenKeys: Set<String> = [
-        "query", "searchquery", "input", "userinput",
-        "title", "axtitle", "description", "axdescription",
-        "name", "menuitemname", "windowtitle", "clipboard",
-        "path", "fullpath", "filepath", "username", "user",
-        "uuid", "serial", "serialnumber", "ip", "mac", "ssid",
+    private static let sensitiveTokens: Set<String> = [
+        "query", "input", "title", "description", "name",
+        "clipboard", "pasteboard", "path", "username", "user",
+        "uuid", "serial", "ip", "mac", "ssid",
+        "token", "secret", "password", "credential", "cookie",
+        "email", "phone", "host", "hostname",
     ]
+
+    static func isSensitiveKey(_ key: String) -> Bool {
+        let tokens = keyTokens(key)
+        guard !tokens.isEmpty else { return true }
+        for token in tokens {
+            if sensitiveTokens.contains(token) { return true }
+        }
+        let collapsed = tokens.joined()
+        for suffix in sensitiveTokens where suffix.count >= 4 {
+            if collapsed.hasSuffix(suffix) { return true }
+        }
+        return false
+    }
+
+    private static func keyTokens(_ key: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        let scalars = Array(key.unicodeScalars)
+        for index in scalars.indices {
+            let scalar = scalars[index]
+            if !CharacterSet.alphanumerics.contains(scalar) {
+                if !current.isEmpty {
+                    tokens.append(current.lowercased())
+                    current = ""
+                }
+                continue
+            }
+            let isUpper = CharacterSet.uppercaseLetters.contains(scalar)
+            let prevIsLower = index > 0 && CharacterSet.lowercaseLetters.contains(scalars[index - 1])
+            let nextIsLower = index + 1 < scalars.count && CharacterSet.lowercaseLetters.contains(scalars[index + 1])
+            if isUpper && !current.isEmpty && (prevIsLower || (nextIsLower && current.count > 1)) {
+                tokens.append(current.lowercased())
+                current = ""
+            }
+            current.unicodeScalars.append(scalar)
+        }
+        if !current.isEmpty { tokens.append(current.lowercased()) }
+        return tokens
+    }
 
     static func sanitizePath(_ text: String, home: String = NSHomeDirectory()) -> String {
         var result = text
         if !home.isEmpty {
             result = result.replacingOccurrences(of: home, with: "~")
         }
+        // Match /Users/<name>/... including spaces in username before the next slash.
+        result = result.replacingOccurrences(
+            of: #"/Users/[^/\r\n"':,)]+(?=/)"#,
+            with: "~",
+            options: .regularExpression
+        )
+        // Match bare /Users/<name> without a trailing slash.
         result = result.replacingOccurrences(
             of: #"/Users/[^/\s"':,)]+"#,
             with: "~",
@@ -36,11 +82,60 @@ enum DiagnosticRedaction {
     static func sanitizeFields(_ fields: [String: String], home: String = NSHomeDirectory()) -> [String: String] {
         var clean: [String: String] = [:]
         for (key, value) in fields {
-            let normalizedKey = key.lowercased().filter { $0.isLetter || $0.isNumber }
-            guard !normalizedKey.isEmpty, !forbiddenKeys.contains(normalizedKey) else { continue }
+            guard !isSensitiveKey(key) else { continue }
             clean[key] = sanitizeValue(value, home: home)
         }
         return clean
+    }
+
+    static func sanitizeLogText(_ text: String, home: String = NSHomeDirectory()) -> String {
+        guard !text.isEmpty else { return "" }
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let sanitized: [String] = lines.compactMap { rawLine in
+            let line = String(rawLine)
+            if line.isEmpty { return "" }
+            if let data = line.data(using: .utf8),
+               let entry = try? decoder.decode(DiagnosticLogEntry.self, from: data) {
+                let clean = DiagnosticLogEntry(
+                    timestamp: entry.timestamp,
+                    level: entry.level,
+                    category: sanitizeValue(entry.category, maxLength: 40, home: home),
+                    event: sanitizeValue(entry.event, maxLength: 64, home: home),
+                    fields: sanitizeFields(entry.fields, home: home)
+                )
+                if let reencoded = try? encoder.encode(clean),
+                   let str = String(data: reencoded, encoding: .utf8) {
+                    return str
+                }
+            }
+            if let data = line.data(using: .utf8),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                var cleanObject: [String: Any] = [:]
+                for (key, value) in object {
+                    guard !isSensitiveKey(key) else { continue }
+                    if key == "fields", let dict = value as? [String: Any] {
+                        var cleanFields: [String: String] = [:]
+                        for (fk, fv) in dict where !isSensitiveKey(fk) {
+                            cleanFields[fk] = sanitizeValue(String(describing: fv), home: home)
+                        }
+                        cleanObject[key] = cleanFields
+                    } else if let str = value as? String {
+                        cleanObject[key] = sanitizeValue(str, home: home)
+                    } else if value is NSNumber || value is Bool {
+                        cleanObject[key] = value
+                    }
+                }
+                if let reencoded = try? JSONSerialization.data(withJSONObject: cleanObject, options: [.sortedKeys, .withoutEscapingSlashes]),
+                   let str = String(data: reencoded, encoding: .utf8) {
+                    return str
+                }
+            }
+            return sanitizeValue(line, maxLength: 512, home: home)
+        }
+        return sanitized.joined(separator: "\n")
     }
 
     static func errorFields(_ error: Error, home: String = NSHomeDirectory()) -> [String: String] {
@@ -161,7 +256,7 @@ final class DiagnosticLog: @unchecked Sendable {
         }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let encoded = try? encoder.encode(entry) else { return }
         let line = encoded + Data([0x0A])
 
@@ -290,7 +385,7 @@ struct MenuScanStats: Codable, Equatable {
     let accessDenied: Bool
 }
 
-final class MenuScanCollector {
+final class MenuScanCollector: @unchecked Sendable {
     private let startTime = CFAbsoluteTimeGetCurrent()
     private let lock = OSAllocatedUnfairLock()
     private var channel: MenuScanChannel = .windowList
@@ -305,6 +400,19 @@ final class MenuScanCollector {
 
     func setChannel(_ value: MenuScanChannel) {
         lock.withLock { channel = value }
+    }
+
+    func resetForFallback(channel next: MenuScanChannel = .applicationFallback) {
+        lock.withLock {
+            channel = next
+            candidateWindows = 0
+            candidateApps = 0
+            candidateItems = 0
+            supportsPressDropped = 0
+            regionDropped = 0
+            axErrors = [:]
+            axTimeoutCount = 0
+        }
     }
 
     func addCandidateWindows(_ count: Int) {
@@ -536,7 +644,9 @@ enum DiagnosticsExporter {
         summary: EnvironmentSummary,
         scan: ScanDiagnosticsSnapshot,
         logText: String,
-        to destinationURL: URL
+        to destinationURL: URL,
+        compressorPath: String = "/usr/bin/ditto",
+        homeDirectory: String = NSHomeDirectory()
     ) throws {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent("modaBar-diag-\(UUID().uuidString)", isDirectory: true)
@@ -544,7 +654,7 @@ enum DiagnosticsExporter {
         defer { try? fm.removeItem(at: staging) }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
 
         let summaryData = try encoder.encode(summary)
         try summaryData.write(to: staging.appendingPathComponent("summary.json"), options: .atomic)
@@ -552,14 +662,16 @@ enum DiagnosticsExporter {
         let scanData = try encoder.encode(scan)
         try scanData.write(to: staging.appendingPathComponent("scan-diagnostics.json"), options: .atomic)
 
-        let logData = Data(logText.utf8)
-        try logData.write(to: staging.appendingPathComponent("runtime.log"), options: .atomic)
+        let cleanLog = DiagnosticRedaction.sanitizeLogText(logText, home: homeDirectory)
+        try Data(cleanLog.utf8).write(to: staging.appendingPathComponent("runtime.log"), options: .atomic)
 
-        let tempZip = fm.temporaryDirectory.appendingPathComponent("modaBar-diag-\(UUID().uuidString).zip")
+        let parentDir = destinationURL.deletingLastPathComponent()
+        let tempZipDir = fm.isWritableFile(atPath: parentDir.path) ? parentDir : fm.temporaryDirectory
+        let tempZip = tempZipDir.appendingPathComponent(".modaBar-diag-\(UUID().uuidString).zip")
         defer { try? fm.removeItem(at: tempZip) }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.executableURL = URL(fileURLWithPath: compressorPath)
         process.arguments = ["-c", "-k", "--norsrc", staging.path, tempZip.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -570,9 +682,14 @@ enum DiagnosticsExporter {
         }
 
         if fm.fileExists(atPath: destinationURL.path) {
-            try fm.removeItem(at: destinationURL)
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: tempZip, backupItemName: nil, options: [])
+        } else {
+            do {
+                try fm.moveItem(at: tempZip, to: destinationURL)
+            } catch {
+                try fm.copyItem(at: tempZip, to: destinationURL)
+            }
         }
-        try fm.copyItem(at: tempZip, to: destinationURL)
     }
 
     @MainActor
