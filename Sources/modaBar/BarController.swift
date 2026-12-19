@@ -343,7 +343,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private func startStrip() {
         displays = Display.current()
         strip.prepare(displays: displays)
-        if foldAtLaunch { strip.setFolded(true) }
+        if foldAtLaunch {
+            strip.setFolded(true)
+            strip.prepareHidden()
+        }
         shortcuts.start()
         monitorHover()
         launching = Task { @MainActor [weak self] in
