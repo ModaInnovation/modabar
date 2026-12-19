@@ -41,6 +41,12 @@ enum AppLaunch {
         do {
             try reopen.sendEvent(options: [.noReply, .neverInteract], timeout: 1)
         } catch {
+            DiagnosticsCenter.shared.log(
+                level: .warning,
+                category: "launch",
+                event: "reopen_forward_failed",
+                fields: DiagnosticRedaction.errorFields(error)
+            )
             NSLog("modaBar 转交设置窗口请求失败：%@", error.localizedDescription)
         }
     }

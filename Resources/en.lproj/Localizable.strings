@@ -248,3 +248,15 @@
 "稍后" = "Later";
 "安装并重启" = "Install and Relaunch";
 "检测更新" = "Check for Updates";
+
+"诊断与反馈" = "Diagnostics & Feedback";
+"诊断报告" = "Diagnostic Report";
+"导出诊断报告" = "Export Diagnostic Report";
+"导出诊断报告…" = "Export Diagnostic Report…";
+"环境摘要" = "Environment Summary";
+"复制环境摘要" = "Copy Environment Summary";
+"已复制环境摘要" = "Environment summary copied";
+"已导出诊断报告" = "Diagnostic report exported";
+"诊断包压缩失败（错误码 %ld）。" = "Failed to compress diagnostic report (exit code %ld).";
+"诊断包仅保存在本机，不含截图、搜索词或菜单栏文本，发送前可自行解压检查。" = "Saved locally without screenshots, search queries, or menu bar text. You can inspect the archive before sharing.";
+"反馈问题" = "Report an Issue";

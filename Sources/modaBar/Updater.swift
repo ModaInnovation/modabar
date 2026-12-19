@@ -36,7 +36,15 @@ final class UpdateCenter: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUse
             updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
             updater.publisher(for: \.automaticallyChecksForUpdates).assign(to: &$automatic)
             updater.publisher(for: \.lastUpdateCheckDate).assign(to: &$lastCheck)
-        } catch { phase = .failed(error.localizedDescription) }
+        } catch {
+            DiagnosticsCenter.shared.log(
+                level: .error,
+                category: "updater",
+                event: "updater_start_failed",
+                fields: DiagnosticRedaction.errorFields(error)
+            )
+            phase = .failed(error.localizedDescription)
+        }
     }
 
     func check() {
@@ -98,6 +106,12 @@ final class UpdateCenter: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUse
     }
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        DiagnosticsCenter.shared.log(
+            level: .warning,
+            category: "updater",
+            event: "updater_error",
+            fields: DiagnosticRedaction.errorFields(error)
+        )
         phase = .failed(error.localizedDescription)
         acknowledgement()
     }

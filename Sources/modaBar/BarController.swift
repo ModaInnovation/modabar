@@ -52,6 +52,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @Published private var modes = UserDefaults.standard.dictionary(forKey: "modes") as? [String: String] ?? [:]
     @Published private var drawerLayouts = UserDefaults.standard.dictionary(forKey: "drawerLayouts") as? [String: Int] ?? [:]
     @Published private var compactGrids = UserDefaults.standard.dictionary(forKey: "compactGrids") as? [String: Bool] ?? [:]
+    let diagnostics = DiagnosticsCenter.shared
+    @Published private(set) var diagnosticsNotice = ""
+    @Published private(set) var diagnosticsError = ""
     let shortcuts = Shortcuts()
     let quick = QuickAccess()
     private var shortcutWait: Task<Void, Never>?
@@ -200,6 +203,17 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         notchApp = otherNotchApp()
         conflict = otherManager()
+        diagnostics.log(
+            category: "lifecycle",
+            event: "app_launched",
+            fields: [
+                "mode": launch == .background ? "background" : "interactive",
+                "access": accessDiagnosticName(access),
+                "displays": String(displays.count),
+                "hasConflict": String(conflict != nil),
+                "inApplications": String(DiagnosticRedaction.isInApplications()),
+            ]
+        )
         if conflict == nil { startStrip() }
         if conflict != nil || launch == .interactive {
             showSettings()
@@ -259,6 +273,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let current = otherManager()
         guard current != conflict else { return }
         conflict = current
+        diagnostics.log(
+            level: current != nil ? .warning : .info,
+            category: "lifecycle",
+            event: "conflict_changed",
+            fields: ["manager": current ?? "none"]
+        )
         if current == nil { startStrip() } else { stopStrip() }
     }
 
@@ -371,6 +391,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if let active { presentation = .inline(updated.first { $0.id == active } ?? updated.first) }
         let wasFolded = folded
         displays = updated
+        diagnostics.log(
+            category: "display",
+            event: "screen_changed",
+            fields: ["displays": String(updated.count), "wasFolded": String(wasFolded)]
+        )
         settingsScreen = settings?.screen?.frame
         guard conflict == nil else { return }
         strip.prepare(displays: updated)
@@ -427,7 +452,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let boundary = display.anchorX(self.strip.markerFrame, displays: self.displays)
             let (end, items) = await Task.detached(priority: .userInitiated) {
                 let end = automatic ? pid.flatMap { MenuReader.menuEnd(pid: $0, region: region) } : nil
-                let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full)
+                let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full) { stats in
+                    DiagnosticsCenter.shared.recordScan(stats, source: "evaluateSpace")
+                }
                 return (end, items)
             }.value
             guard !Task.isCancelled, self.inlineDisplay == display, let items, !items.isEmpty, MenuAccess.current() == .full,
@@ -451,7 +478,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func refreshAccess() {
         let updated = MenuAccess.current()
         guard updated != access else { return }
+        let previous = access
         access = updated
+        diagnostics.log(
+            category: "access",
+            event: "access_changed",
+            fields: [
+                "from": accessDiagnosticName(previous),
+                "to": accessDiagnosticName(updated),
+            ]
+        )
         drawerCache = DrawerSnapshot()
         if usingDrawer || presentation.isActivating || presentation.showsAll { collapse() }
         drawer.discardContent()
@@ -721,7 +757,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let hidden = all ? display.anchorX(strip.hiddenFrame, displays: displays) : nil
         let prior = drawerCache.entries
         let result = await Task.detached(priority: .userInitiated) {
-            try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: .full, remembered: prior)
+            try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: .full, remembered: prior) { stats in
+                DiagnosticsCenter.shared.recordScan(stats, source: "clickTargets")
+            }
         }.value
         guard !Task.isCancelled, MenuAccess.current() == .full else { return nil }
         guard let result, !result.isEmpty else {
@@ -865,6 +903,18 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
         }
         picker.present(on: display, anchorX: anchorX(on: display))
+        diagnostics.log(
+            category: "search",
+            event: "panel_shown",
+            fields: [
+                "guideOnly": String(guideOnly),
+                "showingGuide": String(picker.search.showingGuide),
+                "access": accessDiagnosticName(access),
+                "cacheCount": String(drawerCache.entries.count),
+                "usedCache": String(!picker.search.showingGuide && message.isEmpty && access == .full && !drawerCache.entries.isEmpty),
+                "folded": String(strip.folded),
+            ]
+        )
         if picker.search.busy { readPanel(refresh: access == .limited) } else { scheduleFold() }
     }
 
@@ -973,7 +1023,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let region = display.quartzBar(primaryTop: primary.frame.maxY)
             let prior = self.drawerCache.entries
             let result = await Task.detached(priority: .userInitiated) {
-                try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: scope, remembered: prior)
+                try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: scope, remembered: prior) { stats in
+                    DiagnosticsCenter.shared.recordScan(stats, source: refresh ? "readPanel.refresh" : "readPanel")
+                }
             }.value
             guard !Task.isCancelled, self.readGeneration == generation else { return }
             var images: [UUID: MenuArtwork] = [:]
@@ -1312,5 +1364,160 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         showSettings()
         UpdateCenter.shared.check()
     }
+    func environmentSummary(now: Date = Date()) -> EnvironmentSummary {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String ?? "0"
+        #if arch(arm64)
+        let arch = "arm64"
+        #elseif arch(x86_64)
+        let arch = "x86_64"
+        #else
+        let arch = "unknown"
+        #endif
+        var externalIndex = 0
+        let displaySummaries = displays.map { display -> DisplaySummary in
+            if !display.builtIn { externalIndex += 1 }
+            let layout = drawerLayout(for: display)
+            return DisplaySummary(
+                label: DiagnosticRedaction.displayLabel(builtIn: display.builtIn, externalIndex: externalIndex),
+                builtIn: display.builtIn,
+                width: Int(display.frame.width.rounded()),
+                height: Int(display.frame.height.rounded()),
+                visibleWidth: Int(display.visibleFrame.width.rounded()),
+                visibleHeight: Int(display.visibleFrame.height.rounded()),
+                topInset: Int(display.topInset.rounded()),
+                hasCutout: display.hasCutout,
+                barHeight: Int(display.barHeight.rounded()),
+                statusWidth: Int(display.statusWidth.rounded()),
+                revealMode: mode(for: display).rawValue,
+                drawerMultiline: layout.multiline,
+                drawerCount: layout.count,
+                drawerCompact: layout.compact
+            )
+        }
+        let failedActions = shortcuts.failed.map { action -> String in
+            switch action {
+            case .toggle: "toggle"
+            case .find: "find"
+            case .item: "item"
+            }
+        }.sorted()
+        return EnvironmentSummary(
+            generatedAt: DiagnosticLog.isoString(now),
+            appVersion: version,
+            appBuild: build,
+            architecture: arch,
+            inApplications: DiagnosticRedaction.isInApplications(),
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            appLanguagePreference: AppLocale.shared.preference.rawValue,
+            resolvedLanguage: AppLocale.shared.language.rawValue,
+            menuAccess: accessDiagnosticName(access),
+            screenCaptureAccess: organizer.canCapture,
+            loginItemStatus: loginStatusName(login),
+            conflictManager: conflict,
+            hasNotchApp: notchApp != nil,
+            displays: displaySummaries,
+            settings: SettingsSummary(
+                foldAtLaunch: foldAtLaunch,
+                autoFoldDelay: delay,
+                hover: hover,
+                hoverDelay: hoverDelay,
+                leaveDelay: leaveDelay,
+                pauseFullScreen: pauseFullScreen,
+                iconStyle: organizer.iconStyle.rawValue,
+                usesOriginals: organizer.usesOriginals,
+                showRecent: quick.showRecent,
+                previewNew: quick.previewNew,
+                shortcutFailedActions: failedActions
+            )
+        )
+    }
+
+    func scanDiagnostics(now: Date = Date()) -> ScanDiagnosticsSnapshot {
+        let entries = drawerCache.entries
+        let sections: [String: Int] = [
+            "visible": entries.filter { $0.section == .visible }.count,
+            "drawer": entries.filter { $0.section == .drawer }.count,
+            "hidden": entries.filter { $0.section == .hidden }.count,
+            "obscured": entries.filter(\.obscured).count,
+            "overflow": entries.filter(\.isOverflow).count,
+        ]
+        let history = diagnostics.recentScanHistory()
+        return ScanDiagnosticsSnapshot(
+            generatedAt: DiagnosticLog.isoString(now),
+            folded: strip.folded,
+            showingAll: strip.showingAll,
+            presentation: presentationDiagnosticName(presentation),
+            cacheCount: entries.count,
+            cacheHasCurrentPositions: drawerCache.hasCurrentPositions,
+            cacheSections: sections,
+            lastScan: history.last,
+            recentScans: history
+        )
+    }
+
+    func copyEnvironmentSummary() {
+        diagnosticsError = ""
+        let text = environmentSummary().markdownSummary(scan: scanDiagnostics())
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        diagnosticsNotice = tr("已复制环境摘要")
+        diagnostics.log(category: "diagnostics", event: "summary_copied")
+    }
+
+    func exportDiagnosticsReport() {
+        diagnosticsNotice = ""
+        diagnosticsError = ""
+        let summary = environmentSummary()
+        let scan = scanDiagnostics()
+        let logs = diagnostics.log.recentLogs()
+        switch DiagnosticsExporter.presentSavePanel(summary: summary, scan: scan, logText: logs, window: settings) {
+        case .success(let url):
+            if url != nil {
+                diagnosticsNotice = tr("已导出诊断报告")
+                diagnostics.log(category: "diagnostics", event: "report_exported")
+            }
+        case .failure(let error):
+            diagnosticsError = error.localizedDescription
+            diagnostics.log(
+                level: .error,
+                category: "diagnostics",
+                event: "report_export_failed",
+                fields: DiagnosticRedaction.errorFields(error)
+            )
+        }
+    }
+
+    private func accessDiagnosticName(_ value: MenuAccess) -> String {
+        switch value {
+        case .basic: "basic"
+        case .limited: "limited"
+        case .full: "full"
+        }
+    }
+
+    private func loginStatusName(_ value: SMAppService.Status) -> String {
+        switch value {
+        case .notRegistered: "notRegistered"
+        case .enabled: "enabled"
+        case .requiresApproval: "requiresApproval"
+        case .notFound: "notFound"
+        @unknown default: "unknown"
+        }
+    }
+
+    private func presentationDiagnosticName(_ value: BarPresentation) -> String {
+        switch value {
+        case .folded: "folded"
+        case .inline: "inline"
+        case .all: "all"
+        case .drawer: "drawer"
+        case .search: "search"
+        case .guide: "guide"
+        case .activating: "activating"
+        }
+    }
+
     @objc func quit() { NSApp.terminate(nil) }
 }

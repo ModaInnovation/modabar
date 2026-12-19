@@ -148,9 +148,39 @@ final class Shortcuts: ObservableObject {
                 MainActor.assumeIsolated { keys.receive(id) }
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        guard result == noErr else { failed = Set(bindings.keys); return }
+        guard result == noErr else {
+            failed = Set(bindings.keys)
+            DiagnosticsCenter.shared.log(
+                level: .warning,
+                category: "shortcuts",
+                event: "handler_install_failed",
+                fields: ["status": String(result)]
+            )
+            return
+        }
         for (action, combo) in bindings {
-            if let ref = register(combo) { registrations[action] = ref } else { failed.insert(action) }
+            if let ref = register(combo) {
+                registrations[action] = ref
+            } else {
+                failed.insert(action)
+                DiagnosticsCenter.shared.log(
+                    level: .warning,
+                    category: "shortcuts",
+                    event: "hotkey_register_failed",
+                    fields: [
+                        "action": Self.diagnosticActionKind(action),
+                        "reservedBySystem": String(combo.reservedBySystem),
+                    ]
+                )
+            }
+        }
+    }
+
+    private static func diagnosticActionKind(_ action: Action) -> String {
+        switch action {
+        case .toggle: "toggle"
+        case .find: "find"
+        case .item: "item"
         }
     }
 
