@@ -10,7 +10,7 @@ swift_flags=(-I "$bin_dir")
 [[ -d "$bin_dir/Modules" ]] && swift_flags+=(-I "$bin_dir/Modules")
 kit_objects=()
 shopt -s nullglob
-for module in ModaAppCore ModaDesign ModaPermissions; do
+for module in ModaAppCore ModaDesign ModaDiagnostics ModaPermissions; do
     if [[ -f "$bin_dir/${module}.o" ]]; then
         kit_objects+=("$bin_dir/${module}.o")
     else

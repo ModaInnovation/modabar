@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import ModaAppCore
+import ModaDiagnostics
 import ModaUpdate
 import Testing
 @testable import modaBar
@@ -12,24 +14,48 @@ struct DiagnosticsTests {
         return dir
     }
 
-    private func sampleSummary() -> EnvironmentSummary {
-        EnvironmentSummary(
+    private func sampleEnvironment() -> DiagnosticEnvironment {
+        DiagnosticEnvironment(
             generatedAt: "2026-12-19T07:00:00Z",
+            appName: "modaBar",
             appVersion: "0.6.3",
             appBuild: "11",
+            bundleIdentifier: "com.modainnovation.modabar",
             architecture: "arm64",
             inApplications: true,
             osVersion: "Version 15.4",
-            appLanguagePreference: "system",
+            languagePreference: "system",
             resolvedLanguage: "zh-Hans",
+            displays: [
+                DiagnosticDisplayInfo(
+                    label: DiagnosticRedactor.displayLabel(builtIn: true, externalIndex: 0),
+                    isBuiltIn: true,
+                    width: 1512,
+                    height: 982,
+                    visibleWidth: 1512,
+                    visibleHeight: 945,
+                    scaleFactor: 2.0,
+                    hasNotch: true
+                ),
+            ]
+        )
+    }
+
+    private func sampleMenuBarState() -> MenuBarDiagnosticsSnapshot {
+        MenuBarDiagnosticsSnapshot(
+            generatedAt: "2026-12-19T07:00:00Z",
             menuAccess: "full",
             screenCaptureAccess: false,
             loginItemStatus: "enabled",
             conflictManager: nil,
             hasNotchApp: false,
+            organizerConfigured: true,
+            organizerBusy: false,
+            organizerItemCount: 5,
+            liveReadingCount: 2,
             displays: [
                 DisplaySummary(
-                    label: DiagnosticRedaction.displayLabel(builtIn: true, externalIndex: 0),
+                    label: DiagnosticRedactor.displayLabel(builtIn: true, externalIndex: 0),
                     builtIn: true,
                     width: 1512,
                     height: 982,
@@ -93,10 +119,10 @@ struct DiagnosticsTests {
 
     @Test func redactionStripsSpacedUserPathsAndStemSuffixKeys() {
         let home = "/Users/Jane Doe"
-        #expect(DiagnosticRedaction.sanitizePath("/Users/Jane Doe/Library/Logs/modaBar", home: home) == "~/Library/Logs/modaBar")
-        #expect(DiagnosticRedaction.sanitizePath("failed at /Users/John Smith/Desktop/secret.txt", home: home) == "failed at ~/Desktop/secret.txt")
+        #expect(DiagnosticRedactor.sanitizePath("/Users/Jane Doe/Library/Logs/modaBar", home: home) == "~/Library/Logs/modaBar")
+        #expect(DiagnosticRedactor.sanitizePath("failed at /Users/John Smith/Desktop/secret.txt", home: home) == "failed at ~/Desktop/secret.txt")
         #expect(
-            DiagnosticRedaction.sanitizePath("a=/Users/Jane Doe/a.txt b=/Users/Bob Ross/b.txt c=/Users/charlie", home: home)
+            DiagnosticRedactor.sanitizePath("a=/Users/Jane Doe/a.txt b=/Users/Bob Ross/b.txt c=/Users/charlie", home: home)
                 == "a=~/a.txt b=~/b.txt c=~"
         )
 
@@ -109,7 +135,7 @@ struct DiagnosticsTests {
             "cacheCount", "usedCache", "folded", "action", "reservedBySystem", "status",
         ]
         for key in allowedKeys {
-            #expect(!DiagnosticRedaction.isSensitiveKey(key), "Expected allowed key: \(key)")
+            #expect(!DiagnosticRedactor.isSensitiveKey(key), "Expected allowed key: \(key)")
         }
 
         let sensitiveFields: [String: String] = [
@@ -137,7 +163,7 @@ struct DiagnosticsTests {
             "note": "path /Users/Jane Doe/Documents/test",
         ]
 
-        let fields = DiagnosticRedaction.sanitizeFields(sensitiveFields, home: home)
+        let fields = DiagnosticRedactor.sanitizeFields(sensitiveFields, home: home)
         #expect(fields["channel"] == "menuBarAgent")
         #expect(fields["durationMs"] == "42")
         #expect(fields["note"] == "path ~/Documents/test")
@@ -150,7 +176,7 @@ struct DiagnosticsTests {
             code: -25204,
             userInfo: [NSLocalizedDescriptionKey: "Sensitive clipboard secret at /Users/Jane Doe/file.txt"]
         )
-        let fields = DiagnosticRedaction.errorFields(error, home: "/Users/Jane Doe")
+        let fields = DiagnosticRedactor.errorFields(error, home: "/Users/Jane Doe")
         #expect(fields["errorDomain"] == "~/custom.domain")
         #expect(fields["errorCode"] == "-25204")
         #expect(fields.count == 2)
@@ -160,11 +186,13 @@ struct DiagnosticsTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let log = DiagnosticLog(
+        let log = DiagnosticCenter(
             directoryURL: dir,
+            appName: "modaBar",
             maxFileBytes: 1024,
             maxBackups: 2,
-            homeDirectory: "/Users/Jane Doe"
+            homeDirectory: "/Users/Jane Doe",
+            subsystem: "com.modainnovation.modabar"
         )
 
         for i in 0..<40 {
@@ -182,10 +210,13 @@ struct DiagnosticsTests {
         }
 
         let fm = FileManager.default
-        #expect(fm.fileExists(atPath: dir.appendingPathComponent("modabar.log").path))
+        let activeURL = dir.appendingPathComponent("modabar.log")
+        #expect(fm.fileExists(atPath: activeURL.path))
         #expect(fm.fileExists(atPath: dir.appendingPathComponent("modabar.log.1").path))
         #expect(fm.fileExists(atPath: dir.appendingPathComponent("modabar.log.2").path))
         #expect(!fm.fileExists(atPath: dir.appendingPathComponent("modabar.log.3").path))
+        let perms = (try fm.attributesOfItem(atPath: activeURL.path)[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
         #expect(log.totalDiskBytes() <= 1024 * 3 + 512)
 
         let truncated = log.recentLogs(maxBytes: 450)
@@ -204,11 +235,21 @@ struct DiagnosticsTests {
         #expect(seqs.last == 39)
     }
 
-    @Test func diagnosticsCenterCapsRecentScanHistory() throws {
+    @Test func diagnosticsCenterCapsRecentScanHistoryAndDelegatesContributor() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let center = DiagnosticsCenter(log: DiagnosticLog(directoryURL: dir))
+        let center = DiagnosticsCenter(
+            center: DiagnosticCenter(directoryURL: dir, appName: "modaBar")
+        )
+        let contributor = MenuBarDiagnosticContributor(
+            state: sampleMenuBarState(),
+            scan: sampleScan()
+        )
+        center.register(contributor: contributor)
+        #expect(center.diagnosticSections().count == 4)
+        #expect(center.diagnosticAttachments().map(\.fileName) == ["menubar-state.json", "scan-diagnostics.json"])
+
         for i in 0..<15 {
             let stats = MenuScanStats(
                 timestamp: "2026-12-19T07:00:\(String(format: "%02d", i))Z",
@@ -235,7 +276,7 @@ struct DiagnosticsTests {
         #expect(history.last?.durationMs == 14)
     }
 
-    @Test func exportArchiveRedactsLegacyLogsOverwritesSafelyAndCleansTempFiles() throws {
+    @Test func exportArchiveRedactsLegacyLogsOverwritesSafelyAndIncludesContributorSnapshots() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -248,11 +289,16 @@ struct DiagnosticsTests {
         let zipURL = dir.appendingPathComponent("export.zip")
         try Data("OLD_EXISTING_ARCHIVE".utf8).write(to: zipURL)
 
-        // Overwrite existing file cleanly.
-        try DiagnosticsExporter.exportArchive(
-            summary: sampleSummary(),
-            scan: sampleScan(),
+        let state = sampleMenuBarState()
+        let scan = sampleScan()
+        let contributor = MenuBarDiagnosticContributor(state: state, scan: scan)
+
+        // Overwrite existing file cleanly via ModaDiagnostics.DiagnosticBundleExporter.
+        try DiagnosticBundleExporter.exportArchive(
+            environment: sampleEnvironment(),
             logText: rawLegacyLog,
+            sections: contributor.diagnosticSections(),
+            attachments: contributor.diagnosticAttachments(),
             to: zipURL,
             homeDirectory: "/Users/Jane Doe"
         )
@@ -260,7 +306,7 @@ struct DiagnosticsTests {
 
         // No temporary hidden zip files should remain in destination directory.
         let siblings = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        #expect(siblings.filter { $0.hasPrefix(".modaBar-diag-") }.isEmpty)
+        #expect(siblings.filter { $0.hasPrefix(".moda-diag-") }.isEmpty)
 
         let extracted = dir.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: true)
@@ -271,19 +317,28 @@ struct DiagnosticsTests {
         unzip.waitUntilExit()
         #expect(unzip.terminationStatus == 0)
 
-        let summaryURL = extracted.appendingPathComponent("summary.json")
+        let envURL = extracted.appendingPathComponent("environment.json")
+        let sectionsURL = extracted.appendingPathComponent("sections.json")
+        let reportURL = extracted.appendingPathComponent("report.md")
+        let stateURL = extracted.appendingPathComponent("menubar-state.json")
         let scanURL = extracted.appendingPathComponent("scan-diagnostics.json")
         let logURL = extracted.appendingPathComponent("runtime.log")
-        #expect(FileManager.default.fileExists(atPath: summaryURL.path))
+        #expect(FileManager.default.fileExists(atPath: envURL.path))
+        #expect(FileManager.default.fileExists(atPath: sectionsURL.path))
+        #expect(FileManager.default.fileExists(atPath: reportURL.path))
+        #expect(FileManager.default.fileExists(atPath: stateURL.path))
         #expect(FileManager.default.fileExists(atPath: scanURL.path))
         #expect(FileManager.default.fileExists(atPath: logURL.path))
 
-        let decodedSummary = try JSONDecoder().decode(EnvironmentSummary.self, from: Data(contentsOf: summaryURL))
+        let decodedEnv = try JSONDecoder().decode(DiagnosticEnvironment.self, from: Data(contentsOf: envURL))
+        let decodedState = try JSONDecoder().decode(MenuBarDiagnosticsSnapshot.self, from: Data(contentsOf: stateURL))
         let decodedScan = try JSONDecoder().decode(ScanDiagnosticsSnapshot.self, from: Data(contentsOf: scanURL))
         let exportedLog = try String(contentsOf: logURL, encoding: .utf8)
+        let reportMarkdown = try String(contentsOf: reportURL, encoding: .utf8)
 
-        #expect(decodedSummary == sampleSummary())
-        #expect(decodedScan == sampleScan())
+        #expect(decodedEnv == sampleEnvironment())
+        #expect(decodedState == state)
+        #expect(decodedScan == scan)
         #expect(exportedLog.contains("panel_shown"))
         #expect(exportedLog.contains("~/Desktop/a.txt"))
         #expect(exportedLog.contains("~/Library/Logs/modaBar/old.log"))
@@ -293,10 +348,11 @@ struct DiagnosticsTests {
         #expect(!exportedLog.contains("targetPath"))
         #expect(!exportedLog.contains("/Users/Jane Doe"))
 
-        let markdown = decodedSummary.markdownSummary(scan: decodedScan)
-        #expect(markdown.contains("0.6.3"))
-        #expect(markdown.contains("builtin: 1512x982"))
-        #expect(markdown.contains("regionDropped=2"))
+        #expect(reportMarkdown.contains("0.6.3"))
+        #expect(reportMarkdown.contains("builtin: 1512x982"))
+        #expect(reportMarkdown.contains("display.builtin: 1512x982"))
+        #expect(reportMarkdown.contains("regionDropped=2"))
+        #expect(reportMarkdown.contains("liveReadingCount: 2"))
     }
 
     @Test func exportArchivePreservesExistingFileOnCompressionFailure() throws {
@@ -307,11 +363,13 @@ struct DiagnosticsTests {
         let original = Data("KEEP_ORIGINAL_DATA".utf8)
         try original.write(to: zipURL)
 
-        #expect(throws: DiagnosticsExporterError.self) {
-            try DiagnosticsExporter.exportArchive(
-                summary: sampleSummary(),
-                scan: sampleScan(),
+        let contributor = MenuBarDiagnosticContributor(state: sampleMenuBarState(), scan: sampleScan())
+        #expect(throws: DiagnosticExportError.self) {
+            try DiagnosticBundleExporter.exportArchive(
+                environment: sampleEnvironment(),
                 logText: "",
+                sections: contributor.diagnosticSections(),
+                attachments: contributor.diagnosticAttachments(),
                 to: zipURL,
                 compressorPath: "/usr/bin/false"
             )
@@ -320,7 +378,7 @@ struct DiagnosticsTests {
         let remaining = try Data(contentsOf: zipURL)
         #expect(remaining == original)
         let siblings = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        #expect(siblings.filter { $0.hasPrefix(".modaBar-diag-") }.isEmpty)
+        #expect(siblings.filter { $0.hasPrefix(".moda-diag-") }.isEmpty)
     }
 
     @Test func scanCollectorResetsFallbackCountsAndSupportsConcurrentUpdates() {
@@ -369,39 +427,75 @@ struct DiagnosticsTests {
         #expect(captured?.successCount == 0)
     }
 
-    @Test func newDiagnosticLocalizationsLoadInEnglish() {
+    @Test func diagnosticAndFeedbackLocalizationsLoadInEnglish() {
         #expect(AppLocale.englishString("诊断与反馈") == "Diagnostics & Feedback")
         #expect(AppLocale.englishString("导出诊断报告…") == "Export Diagnostic Report…")
         #expect(AppLocale.englishString("复制环境摘要") == "Copy Environment Summary")
         #expect(AppLocale.englishString("反馈问题") == "Report an Issue")
+        #expect(AppLocale.englishString("反馈问题…") == "Report an Issue…")
+        #expect(AppLocale.englishString("导出诊断包…") == "Export Diagnostics…")
+        #expect(AppLocale.englishString("提交 GitHub Issue") == "Open GitHub Issue")
+        #expect(AppLocale.englishString("发送邮件") == "Send Email")
+    }
+
+    @Test func feedbackConfigTargetsModaBarRepositoryAndSupportEmail() {
+        let config = DiagnosticsCenter.feedbackConfig
+        #expect(config.appName == "modaBar")
+        #expect(config.issueURL.absoluteString == "https://github.com/ModaInnovation/modabar/issues/new")
+        #expect(config.supportEmail == "support@modainnovation.com")
+
+        let draft = IssueReportDraft(title: "Drawer layout issue", category: .bug, summary: "Icons clipped")
+        let markdown = IssueReportBuilder.buildMarkdown(
+            draft: draft,
+            environment: sampleEnvironment(),
+            extraSections: MenuBarDiagnosticContributor(state: sampleMenuBarState(), scan: sampleScan()).diagnosticSections()
+        )
+        let plan = IssueReportBuilder.buildGitHubIssuePlan(config: config, draft: draft, fullMarkdown: markdown)
+        #expect(plan.url.absoluteString.hasPrefix("https://github.com/ModaInnovation/modabar/issues/new?"))
+        #expect(markdown.contains("Permissions & Environment"))
+        #expect(markdown.contains("Menu Scan & Cache"))
+
+        let mailPlan = IssueReportBuilder.buildMailtoPlan(config: config, draft: draft, fullMarkdown: markdown)
+        #expect(mailPlan?.url.absoluteString.hasPrefix("mailto:support@modainnovation.com?") == true)
     }
 
     @Test func updaterEventsLogRedactedDiagnostics() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let center = DiagnosticsCenter(log: DiagnosticLog(directoryURL: dir, homeDirectory: "/Users/Jane Doe"))
-        UpdaterDiagnostics.handle(.startFailed("Failed at /Users/Jane Doe/Applications/modaBar.app"), center: center)
-        UpdaterDiagnostics.handle(.error("Appcast error at /Users/Jane Doe/Library/Caches"), center: center)
-        UpdaterDiagnostics.handle(.blocked("Busy recording"), center: center)
-        UpdaterDiagnostics.handle(.upToDate, center: center)
+        let center = DiagnosticCenter(
+            directoryURL: dir,
+            appName: "modaBar",
+            homeDirectory: "/Users/Jane Doe"
+        )
+        let handler: (UpdateEvent) -> Void = center.updateEventHandler()
+        handler(.startFailed("Failed at /Users/Jane Doe/Applications/modaBar.app"))
+        handler(.error("Appcast error at /Users/Jane Doe/Library/Caches"))
+        handler(.blocked("Busy recording"))
+        handler(.upToDate)
 
-        let lines = center.log.recentLogs().split(separator: "\n")
-        #expect(lines.count == 3)
+        let lines = center.recentLogs().split(separator: "\n")
+        #expect(lines.count == 4)
         let entries = try lines.map { try JSONDecoder().decode(DiagnosticLogEntry.self, from: Data($0.utf8)) }
         #expect(entries[0].level == .error)
         #expect(entries[0].category == "updater")
-        #expect(entries[0].event == "updater_start_failed")
-        #expect(entries[0].fields["reason"] == "Failed at ~/Applications/modaBar.app")
+        #expect(entries[0].event == "startFailed")
+        #expect(entries[0].fields["detail"] == "Failed at ~/Applications/modaBar.app")
 
-        #expect(entries[1].level == .warning)
+        #expect(entries[1].level == .error)
         #expect(entries[1].category == "updater")
-        #expect(entries[1].event == "updater_error")
-        #expect(entries[1].fields["reason"] == "Appcast error at ~/Library/Caches")
+        #expect(entries[1].event == "error")
+        #expect(entries[1].fields["detail"] == "Appcast error at ~/Library/Caches")
 
         #expect(entries[2].level == .warning)
         #expect(entries[2].category == "updater")
-        #expect(entries[2].event == "updater_blocked")
+        #expect(entries[2].event == "blocked")
         #expect(entries[2].fields["reason"] == "Busy recording")
+
+        #expect(entries[3].level == .info)
+        #expect(entries[3].category == "updater")
+        #expect(entries[3].event == "upToDate")
+
+        #expect(center.recentErrors().count == 2)
     }
 }
