@@ -1,5 +1,19 @@
 import AppKit
 
+enum ClickDispatchPath: Equatable {
+    case directAXPress
+    case cgEventFallback
+}
+
+enum MenuClickPolicy {
+    static func preferredPath(intent: MenuClickIntent, hasValidElement: Bool, isOverflow: Bool) -> ClickDispatchPath {
+        guard !isOverflow, !intent.right, intent.flags.isEmpty, hasValidElement else {
+            return .cgEventFallback
+        }
+        return .directAXPress
+    }
+}
+
 struct MenuClickIntent {
     let right: Bool
     let flags: CGEventFlags

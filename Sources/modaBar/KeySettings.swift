@@ -6,8 +6,8 @@ struct QuickSettings: View {
     @ObservedObject var quick: QuickAccess
 
     var body: some View {
-        ModaSettingRow(tr("第二栏显示最近使用"), "clock.arrow.circlepath") {
-            Toggle(tr("第二栏显示最近使用"), isOn: $quick.showRecent).labelsHidden()
+        ModaSettingRow(tr("第二菜单栏显示最近使用"), "clock.arrow.circlepath") {
+            Toggle(tr("第二菜单栏显示最近使用"), isOn: $quick.showRecent).labelsHidden()
         }
         ModaSettingsDivider()
         ModaSettingRow(tr("新图标先显示 15 秒"), "sparkle") {

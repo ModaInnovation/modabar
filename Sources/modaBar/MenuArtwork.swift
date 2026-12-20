@@ -14,10 +14,20 @@ struct MenuArtwork {
     let image: NSImage
     let lightGlyph: Bool
 
-    // 浅色界面只调整亮色的中性笔画。保留透明边缘、彩色通知角标和仪表颜色。
+    // 浅色界面只调整亮色的中性笔画，深色界面只提亮暗色的中性笔画。保留透明边缘、彩色通知角标和仪表颜色。
     let onLightSurface: NSImage
+    let onDarkSurface: NSImage
 
-    private static func darken(_ source: CGImage, original image: NSImage) -> NSImage {
+    func image(isDark: Bool) -> NSImage {
+        isDark ? onDarkSurface : onLightSurface
+    }
+
+    private static func recolorNeutral(
+        _ source: CGImage,
+        original image: NSImage,
+        targetRGB: (Int, Int, Int),
+        matches: (_ low: Int, _ high: Int, _ alpha: Int) -> Bool
+    ) -> NSImage {
         let width = source.width
         let height = source.height
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -27,15 +37,28 @@ struct MenuArtwork {
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
         for offset in stride(from: 0, to: width * height * 4, by: 4) {
             let alpha = Int(bytes[offset + 3])
+            guard alpha > 0 else { continue }
             let low = Int(min(bytes[offset], bytes[offset + 1], bytes[offset + 2]))
             let high = Int(max(bytes[offset], bytes[offset + 1], bytes[offset + 2]))
-            guard low * 2 > alpha, (high - low) * 5 < alpha else { continue }
-            bytes[offset] = UInt8(alpha * 37 / 255)
-            bytes[offset + 1] = UInt8(alpha * 41 / 255)
-            bytes[offset + 2] = UInt8(alpha * 57 / 255)
+            guard (high - low) * 5 < alpha, matches(low, high, alpha) else { continue }
+            bytes[offset] = UInt8(alpha * targetRGB.0 / 255)
+            bytes[offset + 1] = UInt8(alpha * targetRGB.1 / 255)
+            bytes[offset + 2] = UInt8(alpha * targetRGB.2 / 255)
         }
         guard let output = context.makeImage() else { return image }
         return NSImage(cgImage: output, size: image.size)
+    }
+
+    private static func darken(_ source: CGImage, original image: NSImage) -> NSImage {
+        recolorNeutral(source, original: image, targetRGB: (37, 41, 57)) { low, _, alpha in
+            low * 2 > alpha
+        }
+    }
+
+    private static func lighten(_ source: CGImage, original image: NSImage) -> NSImage {
+        recolorNeutral(source, original: image, targetRGB: (242, 244, 248)) { _, high, alpha in
+            high * 2 < alpha
+        }
     }
 
     init?(pixels: CGImage, size: CGSize) {
@@ -62,6 +85,7 @@ struct MenuArtwork {
         lightGlyph = brightness > 2 * alpha
         image = NSImage(cgImage: pixels, size: size)
         onLightSurface = lightGlyph ? Self.darken(pixels, original: image) : image
+        onDarkSurface = lightGlyph ? image : Self.lighten(pixels, original: image)
     }
 
     private static func positions(_ items: [MenuEntry], region: CGRect) async -> [UUID: CGRect] {

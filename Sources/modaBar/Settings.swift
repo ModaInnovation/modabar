@@ -76,7 +76,6 @@ struct SettingsView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicators(.automatic)
-                .id(bar.page)
                 .transition(reducedMotion ? .identity : .opacity)
                 if bar.page == .keys {
                     ShortcutActions(keys: bar.shortcuts, choose: bar.chooseShortcut)
@@ -88,7 +87,7 @@ struct SettingsView: View {
         .background(ModaTheme.canvas)
         .foregroundStyle(ModaTheme.ink)
         .tint(ModaTheme.accent)
-        .preferredColorScheme(.light)
+        .modaAppearance()
         .ignoresSafeArea()
         .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
         .onChange(of: bar.page) { if bar.page != .keys { bar.shortcuts.cancel() } }
@@ -227,7 +226,7 @@ struct DrawerPicker: View {
     var body: some View {
         let layout = Binding(get: { bar.drawerLayout(for: display) }, set: { bar.setDrawerLayout($0, for: display) })
         HStack(spacing: 12) {
-            Picker(tr("第二栏布局"), selection: layout.multiline) {
+            Picker(tr("第二菜单栏布局"), selection: layout.multiline) {
                 Text(tr("单行")).tag(false)
                 Text(tr("多行")).tag(true)
             }.labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -320,18 +319,20 @@ private struct GeneralSettings: View {
             ModaSettingsSection(tr("权限")) {
                 ModaPermissionRow(
                     tr("菜单栏访问权限"),
+                    kind: .accessibility,
+                    monitor: bar.permissionMonitor,
                     symbol: "lock.shield",
                     detail: bar.access == .full ? tr("可以读取、排列并打开菜单栏项目。") : tr("部分功能需要完成系统授权。"),
-                    status: ModaPermissionStatus(accessibility: bar.access),
                     statusLabel: bar.access.menuTitle,
                     actionTitle: tr("授权指引…"),
                     actionDisabled: bar.conflict != nil,
-                    onAction: bar.showAccessGuide,
-                    onRefresh: bar.refreshAccess
+                    onAction: bar.showAccessGuide
                 )
             }
 
             ModaSettingsSection(tr("界面")) {
+                ModaAppearanceRow(symbol: "circle.lefthalf.filled")
+                ModaSettingsDivider()
                 ModaSettingRow(tr("语言"), "globe") {
                     Picker(tr("语言"), selection: $appLocale.preference) {
                         Text(tr("跟随系统")).tag(ModaLanguage.system)

@@ -1,5 +1,10 @@
 import Foundation
 import ModaAppCore
+import ModaDesign
+import ModaDiagnostics
+import ModaHotKey
+import ModaPermissions
+import ModaUpdate
 
 typealias AppLanguage = ModaLanguage
 typealias AppLocale = ModaLocale
@@ -25,21 +30,29 @@ extension ModaLocale {
         #endif
     }()
 
-    private static let englishBundle: Bundle? = appBundle
-        .url(forResource: "en", withExtension: "lproj")
-        .flatMap(Bundle.init(url:))
-
     func string(_ key: String) -> String {
         localized(key, bundle: Self.appBundle)
     }
 
+    static func registerAllModuleLocalizations() {
+        registerModuleLocalizations([
+            ModaDesignLocalization.table,
+            ModaDiagnosticsLocalization.table,
+            ModaHotKeyLocalization.table,
+            ModaPermissionsLocalization.table,
+            ModaUpdateLocalization.table,
+        ])
+    }
+
     static func englishString(_ key: String) -> String {
-        let sentinel = "\u{0000}MODA_MISSING\u{0000}"
-        if let value = englishBundle?.localizedString(forKey: key, value: sentinel, table: nil),
-           value != sentinel {
-            return value
+        registerAllModuleLocalizations()
+        let suite = "com.modainnovation.modabar.englishLookup"
+        let lookupDefaults = UserDefaults(suiteName: suite) ?? .standard
+        if lookupDefaults !== UserDefaults.standard {
+            lookupDefaults.removeObject(forKey: defaultsKey)
         }
-        return builtInEnglish[key] ?? key
+        let probe = ModaLocale(defaults: lookupDefaults, preferredLanguages: { ["en"] })
+        return probe.localized(key, bundle: appBundle)
     }
 }
 

@@ -102,8 +102,9 @@ struct MenuEntry: Identifiable {
         return !ambiguous && bounds == current && identifier == (AX.read(element, kAXIdentifierAttribute) as? String ?? "")
     }
 
-    func activate() -> Bool {
-        guard MenuAccess.current().permits(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier) else {
+    func isAXTargetValid() -> Bool {
+        guard MenuAccess.current().permits(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier),
+              NSRunningApplication(processIdentifier: pid)?.isTerminated == false else {
             return false
         }
         var currentPID: pid_t = 0
@@ -114,7 +115,12 @@ struct MenuEntry: Identifiable {
             let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute) as? String ?? ""
             guard StatModule.identify(identifier: identifier, title: title) == stat else { return false }
         }
-        AXUIElementSetMessagingTimeout(element, 1.5)
+        return true
+    }
+
+    func activate(timeout: CFTimeInterval = 1.5) -> Bool {
+        guard isAXTargetValid() else { return false }
+        AXUIElementSetMessagingTimeout(element, Float(timeout))
         let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
         // 有些应用会等菜单跟踪结束才响应，超时后重复点击会立即合上菜单。
         return result == .success || result == .cannotComplete
