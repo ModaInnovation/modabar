@@ -1,47 +1,73 @@
 import AppKit
+import Combine
 import ModaPermissions
 
 @MainActor
 final class MenuOrganizer: ObservableObject {
+    enum SyncState: Equatable {
+        case idle
+        case pending(count: Int)
+        case syncing(completed: Int, total: Int)
+        case failed(message: String, remaining: Int)
+    }
+
     let strip = StatusStrip()
-    @Published private(set) var items: [MenuEntry] = []
-    @Published private(set) var images: [UUID: MenuArtwork] = [:]
+    let preferences: PreferencesStore
+    let repository: MenuBarRepository
+    private let defaults: UserDefaults
+
+    var items: [MenuEntry] { repository.entries }
+    var images: [UUID: MenuArtwork] { repository.images }
+    var iconStyle: MenuIconStyle {
+        get { preferences.iconStyle }
+        set { preferences.iconStyle = newValue }
+    }
+    var usesOriginals: Bool { preferences.iconStyle.usesOriginals(canCapture: canCapture) }
+
     @Published private(set) var busy = false
     @Published private(set) var message = ""
     @Published private(set) var canCapture = ScreenCaptureAccess.preflight()
-    @Published var iconStyle: MenuIconStyle {
-        didSet {
-            guard iconStyle != oldValue else { return }
-            UserDefaults.standard.set(iconStyle.rawValue, forKey: "menuIconStyle")
-            artworkChanged()
-        }
-    }
-    var usesOriginals: Bool { iconStyle.usesOriginals(canCapture: canCapture) }
+    @Published private(set) var syncState: SyncState = .idle
+    @Published private(set) var batchQueue = LayoutBatchQueue()
+
     var didChangeArtwork: (() -> Void)?
     @Published private(set) var layout: IconLayout
     private static let storageKey = "iconLayout.v1"
     private static let previousKey = "previousLayout.v1"
     private static let originalKey = "originalLayout.v1"
+    private static let checkpointKey = "confirmedLayout.v1"
     @Published private(set) var previous: IconLayout?
     @Published private(set) var original: IconLayout?
     @Published private(set) var checkpoint: IconLayout?
-    private static let checkpointKey = "confirmedLayout.v1"
     var didAddItems: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
-    private let overflow = SystemOverflow()
-    private var work: Task<Void, Never>?
-    private var generation = 0
-    private var restoreGeneration = 0
-    private var knownEntries: [MenuEntry] = []
-    private var expandedSnapshotReady = false
-    private var lastCollapsedSignature: String?
     var didRestore: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
 
-    init() {
-        let preference = UserDefaults.standard.string(forKey: "menuIconStyle")
-        iconStyle = preference.flatMap(MenuIconStyle.init(rawValue:))
-            ?? (ScreenCaptureAccess.preflight() ? .menuBar : .application)
+    private let overflow = SystemOverflow()
+    private var work: Task<Void, Never>?
+    private var batchSyncTask: Task<Void, Never>?
+    private var batchSyncDelay: Duration
+    private var generation = 0
+    private var restoreGeneration = 0
+    private var expandedSnapshotReady = false
+    private var lastCollapsedSignature: String?
+    private var repositoryCancellable: AnyCancellable?
+    private var preferencesCancellable: AnyCancellable?
+
+    init(
+        preferences: PreferencesStore? = nil,
+        repository: MenuBarRepository? = nil,
+        defaults: UserDefaults = .standard,
+        batchSyncDelay: Duration = .milliseconds(600)
+    ) {
+        let resolvedPreferences = preferences ?? PreferencesStore(defaults: defaults)
+        let resolvedRepository = repository ?? MenuBarRepository()
+        self.preferences = resolvedPreferences
+        self.repository = resolvedRepository
+        self.defaults = defaults
+        self.batchSyncDelay = batchSyncDelay
+
         func load(_ key: String) -> IconLayout? {
-            guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+            guard let data = defaults.data(forKey: key) else { return nil }
             return try? JSONDecoder().decode(IconLayout.self, from: data)
         }
         let last = load(Self.previousKey)
@@ -50,9 +76,17 @@ final class MenuOrganizer: ObservableObject {
         original = first
         checkpoint = load(Self.checkpointKey)
         layout = load(Self.storageKey) ?? last ?? first ?? IconLayout()
+
+        repositoryCancellable = resolvedRepository.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        preferencesCancellable = resolvedPreferences.$iconStyle.dropFirst().sink { [weak self] _ in
+            self?.handleIconStyleChanged()
+        }
     }
 
     var configured: Bool { !layout.order.isEmpty }
+    var canUndo: Bool { batchQueue.canUndoLocally || previous != nil }
     var newItems: MenuSection? {
         get { layout.newItems }
         set { layout.newItems = newValue; save() }
@@ -62,26 +96,34 @@ final class MenuOrganizer: ObservableObject {
         guard let data = try? JSONEncoder().encode(layout) else { return }
         if let before, before != layout, let backup = try? JSONEncoder().encode(before) {
             previous = before
-            UserDefaults.standard.set(backup, forKey: Self.previousKey)
+            defaults.set(backup, forKey: Self.previousKey)
         }
         if original == nil, configured {
             original = layout
-            UserDefaults.standard.set(data, forKey: Self.originalKey)
+            defaults.set(data, forKey: Self.originalKey)
         }
-        UserDefaults.standard.set(data, forKey: Self.storageKey)
+        defaults.set(data, forKey: Self.storageKey)
     }
 
     func cancel() {
         restoreGeneration += 1
         lastCollapsedSignature = nil
+        batchSyncTask?.cancel()
+        batchSyncTask = nil
         work?.cancel()
         overflow.restore()
         generation += 1
         work = nil
         busy = false
         message = ""
-        items = []
-        images = [:]
+        syncState = .idle
+        batchQueue.syncBaseline(repository.entries)
+    }
+
+    func clearForStop() {
+        cancel()
+        repository.clear()
+        batchQueue.syncBaseline([])
     }
 
     private func geometry() -> MenuGeometry? {
@@ -90,6 +132,22 @@ final class MenuOrganizer: ObservableObject {
         guard let top = displays.first?.frame.maxY, let frame = strip.anchorFrame,
               let source = displays.first(where: { $0.menuRegion.intersects(frame) }) else { return nil }
         return MenuGeometry(display: source, primaryTop: top, strip: strip)
+    }
+
+    private func waitForBarStabilization(timeout: Duration, initialDelay: Duration = .milliseconds(40)) async {
+        _ = await InteractionEngine.waitUntilStable(
+            timeout: timeout,
+            pollInterval: .milliseconds(35),
+            initialDelay: initialDelay,
+            requiredMatches: 2
+        ) { [weak self] () -> [CGFloat]? in
+            guard let self else { return nil }
+            self.strip.syncOrder()
+            guard let anchor = self.strip.anchorFrame else { return nil }
+            let marker = self.strip.markerFrame?.minX ?? -1
+            let hidden = self.strip.hiddenFrame?.minX ?? -1
+            return [anchor.minX.rounded(), marker.rounded(), hidden.rounded()]
+        }
     }
 
     private func snapshot(expanded: Bool = true, owners: Set<pid_t> = []) async -> [MenuEntry]? {
@@ -102,7 +160,7 @@ final class MenuOrganizer: ObservableObject {
         let geometry = expanded ? geometry() : nil
         let divider = expanded ? nil : source.anchorX(strip.anchorFrame, displays: screens)
         let hidden = expanded ? nil : source.anchorX(strip.hiddenFrame, displays: screens)
-        let remembered = expanded ? [] : knownEntries
+        let remembered = expanded ? [] : repository.entries
         let entries = await Task.detached(priority: .userInitiated) { () -> [MenuEntry]? in
             if let geometry { return try? geometry.read() }
             if expanded, MenuReader.overflow(in: region) == nil { return nil }
@@ -130,11 +188,36 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
+    /// Ensures the organizer canvas has live items when first shown.
+    /// If the repository already holds cached entries, displays them immediately at 0ms.
+    func prepareCanvas() {
+        guard MenuAccess.current() == .full else { return }
+        if !repository.entries.isEmpty && !batchQueue.isDirty {
+            batchQueue.syncBaseline(repository.entries)
+        }
+        if repository.entries.isEmpty && !busy {
+            refresh()
+        }
+    }
+
     func refresh(adopt: Bool = false) {
         guard !busy else { return }
+        batchSyncTask?.cancel()
+        batchSyncTask = nil
         start { [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(850))
+            let wasFolded = self.strip.folded
+            let wasShowingAll = self.strip.showingAll
+            if wasFolded || !wasShowingAll {
+                self.strip.setFolded(false, revealHidden: true)
+                self.strip.prepareHidden()
+            }
+            defer {
+                if !Task.isCancelled && wasFolded {
+                    self.strip.setFolded(true)
+                }
+            }
+            await self.waitForBarStabilization(timeout: .milliseconds(850), initialDelay: .milliseconds(60))
             guard let entries = await self.snapshot() else {
                 if !Task.isCancelled { self.message = "暂时无法读取图标，请展开系统菜单栏后刷新。" }
                 return
@@ -146,23 +229,29 @@ final class MenuOrganizer: ObservableObject {
                 for key in keys where self.layout.placement(of: key, available: keys) != before.placement(of: key, available: keys) {
                     self.layout.arranged.insert(key)
                 }
-            } else { self.layout.merge(entries, applyDefault: false) }
+            } else {
+                self.layout.merge(entries, applyDefault: false)
+            }
             self.save(before: adopt ? before : nil)
             if adopt || self.checkpoint == nil { self.confirm(entries) }
+            self.syncState = .idle
             await self.show(entries)
         }
     }
 
     private func show(_ entries: [MenuEntry]) async {
         guard !Task.isCancelled else { return }
-        items = layout.resolved(entries)
-        images = [:]
+        let resolved = layout.resolved(entries)
+        var captured: [UUID: MenuArtwork] = [:]
         canCapture = ScreenCaptureAccess.preflight()
         if usesOriginals, let geometry = geometry() {
             let icons = await MenuArtwork.capture(entries, in: geometry.region)
             guard !Task.isCancelled, usesOriginals else { return }
-            images = icons
+            captured = icons
         }
+        repository.update(entries: resolved, images: captured, includesHidden: true, replaceImages: captured.isEmpty && !usesOriginals)
+        batchQueue.syncBaseline(resolved)
+        didRestore?(resolved, repository.images)
     }
 
     private func confirm(_ entries: [MenuEntry]) {
@@ -172,20 +261,22 @@ final class MenuOrganizer: ObservableObject {
         snapshot.arranged.formUnion(entries.filter(\.canMove).map(\.key))
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         checkpoint = snapshot
-        UserDefaults.standard.set(data, forKey: Self.checkpointKey)
+        defaults.set(data, forKey: Self.checkpointKey)
     }
 
-    private func artworkChanged() {
-        images = [:]
+    private func handleIconStyleChanged() {
+        repository.clearImages()
         didChangeArtwork?()
-        if usesOriginals, !items.isEmpty, !busy { refresh() }
+        if usesOriginals, !repository.entries.isEmpty, !busy {
+            refresh()
+        }
     }
 
     func refreshCaptureAccess() {
         let granted = ScreenCaptureAccess.preflight()
         guard granted != canCapture else { return }
         canCapture = granted
-        artworkChanged()
+        handleIconStyleChanged()
     }
 
     func requestArtwork() {
@@ -193,25 +284,169 @@ final class MenuOrganizer: ObservableObject {
         refreshCaptureAccess()
     }
 
+    // MARK: - Optimistic Batch Drag & Drop Queue
+
+    /// Immediately updates the canvas order in 0ms without locking the UI or hijacking the mouse.
+    /// Schedules a debounced batch sync after the user stops dragging.
+    func enqueueMove(_ move: LayoutMove) {
+        guard move.key != move.before else { return }
+        if batchQueue.baselineEntries.isEmpty && !repository.entries.isEmpty {
+            batchQueue.syncBaseline(repository.entries)
+        }
+        if !batchQueue.canUndoLocally && !batchQueue.isDirty {
+            batchQueue.syncBaseline(repository.entries)
+        }
+        guard let updated = batchQueue.enqueue(move) else { return }
+        message = ""
+        repository.applyOptimisticEntries(updated)
+        let count = batchQueue.pendingCount
+        if count > 0 {
+            syncState = .pending(count: count)
+            scheduleBatchSync()
+        } else {
+            batchSyncTask?.cancel()
+            batchSyncTask = nil
+            syncState = .idle
+        }
+    }
+
+    /// Alias kept for callers that invoke `move(_:)`.
     func move(_ move: LayoutMove) {
-        guard !busy, move.key != move.before, items.contains(where: { $0.canMove && $0.key == move.key }) else { return }
+        enqueueMove(move)
+    }
+
+    private func scheduleBatchSync() {
+        batchSyncTask?.cancel()
+        let delay = batchSyncDelay
+        batchSyncTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.flushPendingMoves()
+        }
+    }
+
+    /// Immediately flushes queued optimistic moves without waiting for the debounce timer.
+    func applyPendingMoves() {
+        batchSyncTask?.cancel()
+        batchSyncTask = nil
+        flushPendingMoves()
+    }
+
+    /// Reverts the last optimistic drag edit in 0ms, or restores the previous confirmed layout when idle.
+    func undo() {
+        if batchQueue.canUndoLocally {
+            batchSyncTask?.cancel()
+            batchSyncTask = nil
+            if let reverted = batchQueue.undoLast() {
+                repository.applyOptimisticEntries(reverted)
+            }
+            let count = batchQueue.pendingCount
+            if count > 0 {
+                syncState = .pending(count: count)
+                scheduleBatchSync()
+            } else {
+                syncState = .idle
+                message = ""
+            }
+            return
+        }
+        if let previous {
+            recover(previous)
+        }
+    }
+
+    /// Discards all pending uncommitted drag edits and restores the baseline order in 0ms.
+    func discardPendingMoves() {
+        batchSyncTask?.cancel()
+        batchSyncTask = nil
+        let restored = batchQueue.discardAll()
+        if !restored.isEmpty {
+            repository.applyOptimisticEntries(restored)
+        }
+        syncState = .idle
+        message = ""
+    }
+
+    private func flushPendingMoves() {
+        guard !busy else {
+            // Re-schedule once current system operation finishes.
+            scheduleBatchSync()
+            return
+        }
+        let diff = batchQueue.pendingDiffMoves()
+        guard !diff.isEmpty else {
+            syncState = .idle
+            return
+        }
+        let total = diff.count
+        syncState = .syncing(completed: 0, total: total)
+
         start { [weak self] in
             guard let self else { return }
-            let before = self.layout
-            try? await Task.sleep(for: .milliseconds(160))
-            guard let entries = await self.apply(move), !Task.isCancelled else {
-                if !Task.isCancelled { self.message = "无法确认位置，请刷新后重试。" }
+            let wasFolded = self.strip.folded
+            if wasFolded || !self.strip.showingAll {
+                self.strip.setFolded(false, revealHidden: true)
+                self.strip.prepareHidden()
+            }
+            defer {
+                if !Task.isCancelled && wasFolded {
+                    self.strip.setFolded(true)
+                }
+            }
+            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
+            guard var entries = await self.snapshot(), !Task.isCancelled else {
+                if !Task.isCancelled {
+                    let msg = "暂时无法读取图标，请展开系统菜单栏后重试。"
+                    self.message = msg
+                    self.syncState = .failed(message: msg, remaining: total)
+                }
                 return
             }
-            if move.matches(entries) {
-                self.layout.remember(move)
-                self.layout.arranged.insert(move.key)
-                self.save(before: before)
-                self.confirm(entries)
-            } else {
-                self.message = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
+
+            let before = self.layout
+            var completed = 0
+            for move in diff {
+                guard !Task.isCancelled else { return }
+                if move.matches(entries) {
+                    completed += 1
+                    self.syncState = .syncing(completed: completed, total: total)
+                    continue
+                }
+                guard let updated = await self.apply(move), !Task.isCancelled else {
+                    if !Task.isCancelled {
+                        let msg = "无法确认位置，请重试或撤销。"
+                        self.message = msg
+                        self.syncState = .failed(message: msg, remaining: total - completed)
+                    }
+                    return
+                }
+                entries = updated
+                if move.matches(entries) {
+                    self.layout.remember(move)
+                    self.layout.arranged.insert(move.key)
+                    self.save(before: completed == 0 ? before : nil)
+                    completed += 1
+                    self.syncState = .syncing(completed: completed, total: total)
+                } else {
+                    let msg = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
+                    self.message = msg
+                    self.syncState = .failed(message: msg, remaining: total - completed)
+                    await self.show(entries)
+                    return
+                }
             }
-            await self.show(entries)
+            self.confirm(entries)
+            if self.batchQueue.pendingDiffMoves() == diff {
+                self.syncState = .idle
+                await self.show(entries)
+            } else {
+                // User queued additional edits while syncing; keep optimistic state and schedule next batch.
+                let remainingCount = self.batchQueue.pendingCount
+                self.syncState = remainingCount > 0 ? .pending(count: remainingCount) : .idle
+                if remainingCount > 0 {
+                    self.scheduleBatchSync()
+                }
+            }
         }
     }
 
@@ -236,7 +471,7 @@ final class MenuOrganizer: ObservableObject {
                     self.strip.setFolded(true)
                 }
             }
-            try? await Task.sleep(for: .milliseconds(350))
+            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
             guard !Task.isCancelled, let live = await self.snapshot() else {
                 if !Task.isCancelled {
                     finished(false, tr("无法读取菜单栏，请展开系统菜单栏后重试。"))
@@ -289,17 +524,51 @@ final class MenuOrganizer: ObservableObject {
             guard let geometry = geometry(),
                   !result.contains(where: { $0.obscured && ($0.key == move.key || $0.key == move.before) }),
                   await MenuDrag.perform(move, entries: result, geometry: geometry) else { break }
-            try? await Task.sleep(for: .milliseconds(540))
-            guard let updated = await snapshot() else { return nil }
+            // Condition-poll until the move is reflected instead of always sleeping 540ms.
+            var latest: [MenuEntry]?
+            let matched = await InteractionEngine.waitUntilOnMain(
+                timeout: .milliseconds(560),
+                pollInterval: .milliseconds(60),
+                initialDelay: .milliseconds(80)
+            ) {
+                guard let current = try? geometry.read() else { return false }
+                latest = current
+                return move.matches(current)
+            }
+            if matched, let latest {
+                result = latest
+                break
+            }
+            let updated: [MenuEntry]?
+            if let latest {
+                updated = latest
+            } else {
+                updated = await snapshot()
+            }
+            guard let updated else { return nil }
             result = updated
         }
         return result
     }
 
     func recover(_ saved: IconLayout) {
-        guard !busy, !items.isEmpty else { return }
+        guard !busy, !repository.entries.isEmpty else { return }
+        batchSyncTask?.cancel()
+        batchSyncTask = nil
         start { [weak self] in
-            guard let self, var entries = await self.snapshot() else { return }
+            guard let self else { return }
+            let wasFolded = self.strip.folded
+            if wasFolded || !self.strip.showingAll {
+                self.strip.setFolded(false, revealHidden: true)
+                self.strip.prepareHidden()
+            }
+            defer {
+                if !Task.isCancelled && wasFolded {
+                    self.strip.setFolded(true)
+                }
+            }
+            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
+            guard var entries = await self.snapshot() else { return }
             let before = self.layout
             var target = saved
             target.migrateModules(entries)
@@ -315,8 +584,7 @@ final class MenuOrganizer: ObservableObject {
                     await self.show(entries)
                     return
                 }
-                // 每一步回读后即落盘，切屏中断时仍保留已确认的移动。
-                if !Task.isCancelled && !move.matches(self.items) {
+                if !Task.isCancelled && !move.matches(self.repository.entries) {
                     self.layout.remember(move)
                     self.layout.arranged.insert(key)
                     self.save()
@@ -328,6 +596,7 @@ final class MenuOrganizer: ObservableObject {
             self.layout = target
             self.save(before: before)
             self.confirm(entries)
+            self.syncState = .idle
             await self.show(entries)
         }
     }
@@ -349,7 +618,6 @@ final class MenuOrganizer: ObservableObject {
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
                   !silently || self.strip.folded else { return }
             if silently {
-                // 折叠时先用 AX 和上次身份缓存核对，只有确有变化才需要让系统提供可拖动的完整坐标。
                 self.strip.prepareHidden()
                 let probeOwners = self.probeOwners(owners: owners)
                 if let entries = await self.snapshot(expanded: false, owners: probeOwners) {
@@ -366,7 +634,7 @@ final class MenuOrganizer: ObservableObject {
             }
             self.strip.setFolded(false, revealHidden: true)
             self.strip.prepareHidden()
-            try? await Task.sleep(for: .milliseconds(350))
+            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
                   var entries = await self.snapshot() else { return }
             if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
@@ -383,7 +651,6 @@ final class MenuOrganizer: ObservableObject {
             desired.merge(entries, applyDefault: true)
             let candidates = entries.filter { $0.canMove && (owners?.contains($0.pid) ?? true) }
             let keys = Set(candidates.map(\.key))
-            // 每组从右到左落位，右侧目标已就位时才调整它的前一项。
             let ordered = MenuSection.allCases.flatMap { desired.keys(in: $0).reversed() }
             for key in ordered where keys.contains(key) && !Task.isCancelled {
                 let added = self.layout.section(of: key) == nil
@@ -424,7 +691,7 @@ final class MenuOrganizer: ObservableObject {
     }
 
     private func needsRestore(_ entries: [MenuEntry], owners: Set<pid_t>?, runningBundles: Set<String>, stable: Bool) -> Bool {
-        RestoreDecision.needsRestore(entries, knownEntries: knownEntries, layout: layout, owners: owners,
+        RestoreDecision.needsRestore(entries, knownEntries: repository.entries, layout: layout, owners: owners,
                                      runningBundles: runningBundles, stableCollapsed: stable)
     }
 
@@ -486,13 +753,17 @@ final class MenuOrganizer: ObservableObject {
 
     @discardableResult
     private func cacheDrawer(_ entries: [MenuEntry], editing: Bool) async -> [UUID: MenuArtwork] {
-        var images: [UUID: MenuArtwork] = [:]
+        var captured: [UUID: MenuArtwork] = [:]
         if !editing, usesOriginals, let geometry = geometry() {
-            images = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
+            captured = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
         }
         guard !Task.isCancelled, MenuAccess.current() == .full else { return [:] }
-        knownEntries = entries
-        didRestore?(entries, images)
-        return images
+        let resolved = layout.resolved(entries)
+        repository.update(entries: resolved, images: captured, includesHidden: true)
+        if !batchQueue.isDirty {
+            batchQueue.syncBaseline(resolved)
+        }
+        didRestore?(resolved, repository.images)
+        return repository.images
     }
 }

@@ -64,7 +64,9 @@ final class MenuSearch: ObservableObject {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let latin = key.lowercased().filter { !$0.isWhitespace }
         return key.isEmpty ? choices : choices.filter {
-            $0.title.localizedStandardContains(key) || $0.entry.stat?.matchesSearch(key) == true || $0.phonetic.matches(latin)
+            $0.title.localizedStandardContains(key)
+                || $0.entry.reading.map { LiveReadingRegistry.shared.matchesSearch(identity: $0, query: key) } == true
+                || $0.phonetic.matches(latin)
         }
     }
 
@@ -99,7 +101,7 @@ final class MenuSearch: ObservableObject {
             counts[name, default: 0] += 1
             let ordinal = (totals[name]?.count ?? 0) > 1 ? counts[name] : nil
             let icon = entry.systemSymbol == nil ? NSRunningApplication(processIdentifier: entry.pid)?.icon : nil
-            let source = entry.stat?.labelKey ?? name
+            let source = entry.reading?.labelKey ?? name
             let phonetic = phonetics[source] ?? PhoneticIndex(source)
             phonetics[source] = phonetic
             return Choice(entry: entry, icon: icon, ordinal: ordinal, phonetic: phonetic)

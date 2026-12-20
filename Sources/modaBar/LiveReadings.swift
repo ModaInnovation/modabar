@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 
 extension StatModule {
@@ -44,7 +45,11 @@ struct LiveReading: Equatable {
 
     init(entry: MenuEntry, title: String) {
         self.title = title
-        self.value = entry.stat?.reading(from: title) ?? Self.metric(title) ?? ""
+        if let reading = entry.reading {
+            self.value = LiveReadingRegistry.shared.reading(for: reading, from: title)
+        } else {
+            self.value = Self.metric(title) ?? ""
+        }
     }
 
     // 普通应用只显示完整的短读数，避免将消息正文或其他长标题带入第二栏。
@@ -61,21 +66,65 @@ struct LiveReading: Equatable {
 
     static func sample(_ entries: [MenuEntry]) -> [UUID: LiveReading] {
         var values: [UUID: LiveReading] = [:]
-        for entry in entries where entry.stat != nil || entry.metric != nil {
+        for entry in entries where entry.reading != nil || entry.metric != nil {
             guard !Task.isCancelled else { break }
             let title = entry.liveTitle() ?? ""
             values[entry.id] = LiveReading(entry: entry, title: title)
         }
         // 综合项只给出名称。仅合并同一进程、同一轮读取到的数值。
-        for combined in entries where combined.stat == .combined {
-            func reading(_ module: StatModule) -> String? {
-                guard let item = entries.first(where: { $0.pid == combined.pid && $0.stat == module }) else { return nil }
-                return values[item.id]?.value
-            }
-            if let cpu = reading(.cpu), let memory = reading(.memory), !cpu.isEmpty, !memory.isEmpty {
-                values[combined.id] = LiveReading(cpu: cpu, memory: memory)
+        for combined in entries where combined.reading?.isCombined == true {
+            if let merged = LiveReadingRegistry.shared.combinedReading(for: combined, among: entries, values: values) {
+                values[combined.id] = merged
             }
         }
         return values
+    }
+}
+
+extension MenuEntry {
+    /// Compatibility accessor for callers and tests working directly with iStat Menus `StatModule`.
+    var stat: StatModule? {
+        get {
+            guard reading?.providerID == IStatMenusReadingProvider.providerID,
+                  let token = reading?.token else { return nil }
+            return StatModule(rawValue: token)
+        }
+        set {
+            reading = newValue.map(IStatMenusReadingProvider.identity(for:))
+        }
+    }
+
+    init(
+        pid: pid_t,
+        name: String,
+        systemSymbol: String?,
+        frame: CGRect,
+        element: AXUIElement,
+        isOverflow: Bool,
+        inDrawer: Bool,
+        key: String = "",
+        alwaysHidden: Bool = false,
+        isSystem: Bool = false,
+        canMove: Bool = false,
+        detail: String = "",
+        stat: StatModule?,
+        metric: String? = nil
+    ) {
+        self.init(
+            pid: pid,
+            name: name,
+            systemSymbol: systemSymbol,
+            frame: frame,
+            element: element,
+            isOverflow: isOverflow,
+            inDrawer: inDrawer,
+            key: key,
+            alwaysHidden: alwaysHidden,
+            isSystem: isSystem,
+            canMove: canMove,
+            detail: detail,
+            reading: stat.map(IStatMenusReadingProvider.identity(for:)),
+            metric: metric
+        )
     }
 }

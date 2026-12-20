@@ -27,6 +27,12 @@ struct DrawerSnapshot {
 
     mutating func clearImages() { images.removeAll() }
 
+    mutating func replace(entries newEntries: [MenuEntry], images newImages: [UUID: MenuArtwork], hasCurrentPositions current: Bool) {
+        entries = newEntries
+        images = newImages
+        hasCurrentPositions = current
+    }
+
     mutating func removeExitedProcesses(_ live: Set<pid_t>) -> Bool {
         let remaining = entries.filter { live.contains($0.pid) }
         guard remaining.count != entries.count else { return false }

@@ -62,7 +62,7 @@ struct DesktopPreview: View {
     private var menuBar: some View {
         HStack(spacing: 0) {
             if let display = bar.settingsDisplay {
-                Button { bar.page = .displays } label: {
+                Button { bar.page = .expansion } label: {
                     HStack(spacing: 8) {
                         Image(systemName: display.builtIn ? "macbook.gen2" : "display")
                         Text(display.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)

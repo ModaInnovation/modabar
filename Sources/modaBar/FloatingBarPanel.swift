@@ -83,7 +83,7 @@ enum FloatingBarMetrics {
     }
 
     static func iconButtonWidth(entry: MenuEntry, artwork: MenuArtwork?) -> CGFloat {
-        if let width = entry.stat?.displayWidth { return width }
+        if let width = entry.reading?.displayWidth { return width }
         if entry.metric != nil { return 118 }
         return min(108, max(36, (artwork?.image.size.width ?? 0) + 8))
     }
@@ -1120,7 +1120,7 @@ private struct FloatingBarIconCell: View {
     }
 
     private var tooltipText: String {
-        let detail = entry.stat == nil ? (reading?.value ?? "") : (reading?.title ?? "")
+        let detail = entry.reading == nil ? (reading?.value ?? "") : (reading?.title ?? "")
         let hint = tr("⌥+右键可快速管理")
         let parts = [entry.displayName, detail, hint].filter { !$0.isEmpty }
         return parts.joined(separator: "\n")
@@ -1196,7 +1196,7 @@ private struct FloatingBarIconCell: View {
 
     @ViewBuilder
     private var glyphView: some View {
-        if entry.stat == nil, entry.metric == nil, let artwork {
+        if entry.reading == nil, entry.metric == nil, let artwork {
             Image(nsImage: artwork.image(isDark: isDark))
                 .renderingMode(.original)
                 .resizable()
