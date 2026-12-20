@@ -42,7 +42,8 @@ struct DesktopPreview: View {
                     }
                     .frame(width: CGFloat(min(columns, count) * 21 - 5))
                     .padding(.vertical, 5).padding(.horizontal, 8)
-                    .background(.white.opacity(0.94), in: RoundedRectangle(cornerRadius: 8))
+                    .background(ModaTheme.surfaceElevated.opacity(0.94), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ModaTheme.separator, lineWidth: 0.5))
                     .padding(.top, 5).accessibilityHidden(true)
                 }
                 Spacer()
@@ -52,7 +53,7 @@ struct DesktopPreview: View {
         .frame(height: 138)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(.black.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false))
+            .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
         .animation(reducedMotion ? nil : .snappy(duration: 0.32), value: folded)
         .animation(reducedMotion ? nil : .easeInOut(duration: 0.22), value: bar.editingLayout)
         .onChange(of: bar.conflict) { demoFolded = false }
@@ -111,18 +112,21 @@ struct DesktopPreview: View {
         }
         .font(.system(size: 14, weight: .medium))
         .padding(.horizontal, 18).frame(height: 37)
-        .background(opaque ? Color.white : Color.white.opacity(0.76))
+        .background(opaque ? ModaTheme.surfaceElevated : ModaTheme.surfaceElevated.opacity(0.78))
+        .foregroundStyle(ModaTheme.textPrimary)
         .overlay(alignment: .top) {
             if hasCutout {
                 UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8)
-                    .fill(Theme.ink).frame(width: 76, height: 23).accessibilityHidden(true)
+                    .fill(Color.black).frame(width: 76, height: 23).accessibilityHidden(true)
             }
         }
     }
 
     private func zone(_ name: String) -> some View {
         Label(name, systemImage: "arrow.up").font(.system(size: 12, weight: .semibold)).fixedSize()
-            .padding(.horizontal, 11).frame(height: 27).background(.white.opacity(0.96), in: Capsule())
+            .padding(.horizontal, 11).frame(height: 27)
+            .background(ModaTheme.surfaceElevated.opacity(0.96), in: Capsule())
+            .overlay(Capsule().strokeBorder(ModaTheme.separator, lineWidth: 0.5))
     }
 
     private var controls: some View {
@@ -152,13 +156,14 @@ struct DesktopPreview: View {
         .padding(4)
         .background {
             if opaque {
-                Capsule().fill(.white)
+                Capsule().fill(ModaTheme.surfaceElevated)
             } else if #available(macOS 26, *) {
-                Capsule().fill(.white.opacity(0.81)).glassEffect(.regular, in: Capsule())
+                Capsule().fill(ModaTheme.surfaceElevated.opacity(0.82)).glassEffect(.regular, in: Capsule())
             } else {
-                Capsule().fill(.regularMaterial).overlay(Capsule().fill(.white.opacity(0.32)))
+                Capsule().fill(.regularMaterial).overlay(Capsule().fill(ModaTheme.surfaceElevated.opacity(0.32)))
             }
         }
+        .overlay(Capsule().strokeBorder(ModaTheme.separator, lineWidth: 0.5).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
     }
 }
@@ -168,7 +173,7 @@ private struct DesktopButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, 13).frame(height: 32).contentShape(Capsule())
-            .background(.white.opacity(configuration.isPressed ? 0.85 : hovered ? 0.6 : 0), in: Capsule())
+            .background(ModaTheme.surfaceWell.opacity(configuration.isPressed ? 1.0 : hovered ? 0.85 : 0), in: Capsule())
             .onHover { hovered = $0 }
     }
 }

@@ -10,6 +10,7 @@ struct LayoutEditor: View {
     @ViewState private var sections = [MenuSection: CGRect]()
     @ViewState private var frames = [UUID: CGRect]()
     @ViewState private var hover: UUID?
+    @Environment(\.colorScheme) private var colorScheme
     @GestureState private var dragging: DragGesture.Value?
     private let space = "menuLayout"
 
@@ -49,7 +50,8 @@ struct LayoutEditor: View {
         .overlay(alignment: .topLeading) {
             if let drag = dragging, let source = at(drag.startLocation) {
                 tile(source).frame(width: 74, height: 58)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                    .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ModaTheme.separator, lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
                     .position(drag.location).allowsHitTesting(false)
             }
@@ -151,7 +153,7 @@ struct LayoutEditor: View {
                 } else if let stat = item.stat {
                     Image(systemName: stat.symbol).font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.ink)
                 } else if let artwork = organizer.images[item.id] {
-                    Image(nsImage: artwork.onLightSurface).renderingMode(.original).resizable().scaledToFit()
+                    Image(nsImage: artwork.image(isDark: colorScheme == .dark)).renderingMode(.original).resizable().scaledToFit()
                 } else if let systemSymbol = item.systemSymbol {
                     Image(systemName: systemSymbol).font(.system(size: 21, weight: .medium))
                         .foregroundStyle(item.detail.isEmpty ? Theme.ink : Theme.tint)

@@ -37,7 +37,7 @@ struct DisplaySettings: View {
                                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.tint)
                         }
                         Spacer(minLength: 0)
-                        Button(open ? tr("收起第二菜单栏") : tr("打开第二栏")) { bar.toggleDrawer(on: display) }
+                        Button(open ? tr("收起第二菜单栏") : tr("打开第二菜单栏")) { bar.toggleDrawer(on: display) }
                             .buttonStyle(ActionStyle()).disabled(bar.conflict != nil)
                             .accessibilityLabel(open ? tr("收起第二菜单栏") : tr("在%@上打开第二菜单栏", display.name))
                     }
@@ -46,7 +46,7 @@ struct DisplaySettings: View {
                             RevealPicker(bar: bar, display: display).fixedSize()
                         }
                         ModaSettingsDivider()
-                        ModaSettingRow(tr("第二栏布局"), "rectangle.grid.3x2") {
+                        ModaSettingRow(tr("第二菜单栏布局"), "rectangle.grid.3x2") {
                             DrawerPicker(bar: bar, display: display)
                         }
                         if bar.drawerLayout(for: display).multiline {
@@ -141,7 +141,8 @@ private struct ScreenPreview: View {
                     Image(systemName: "battery.75percent")
                 }
                 .font(.system(size: 5, weight: .bold))
-                .padding(.horizontal, 5).frame(height: 10).background(.white.opacity(0.8))
+                .foregroundStyle(ModaTheme.textPrimary)
+                .padding(.horizontal, 5).frame(height: 10).background(ModaTheme.surfaceElevated.opacity(0.84))
                 if display.hasCutout || (top != nil && settings.style == .notch && settings.policy != .split) {
                     UnevenRoundedRectangle(bottomLeadingRadius: 3, bottomTrailingRadius: 3)
                         .fill(.black).frame(width: display.hasCutout ? 18 : 15, height: 6)
@@ -158,7 +159,9 @@ private struct ScreenPreview: View {
                         Image(systemName: "pin")
                         Image(systemName: "magnifyingglass").foregroundStyle(Theme.quiet)
                     }.font(.system(size: 6, weight: .semibold))
-                        .padding(4).background(.white.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(ModaTheme.textPrimary)
+                        .padding(4).background(ModaTheme.surfaceElevated.opacity(0.96), in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ModaTheme.separator, lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                         .offset(x: top != nil && settings.policy == .split ? 36 : (top != nil || display.hasCutout ? 0 : 31), y: 13)
                         .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .top)))

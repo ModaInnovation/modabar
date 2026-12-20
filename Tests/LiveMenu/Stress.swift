@@ -18,7 +18,7 @@ struct Stress {
 
     @MainActor static func main() {
         NSApplication.shared.setActivationPolicy(.accessory)
-        let panel = DrawerPanel()
+        let panel = FloatingBarPanel()
         let frame = CGRect(x: -90000, y: -90000, width: 1200, height: 900)
         precondition(!NSScreen.screens.contains { $0.frame.intersects(frame) })
         let display = Display(id: "test", name: "Test", builtIn: false, frame: frame, visibleFrame: frame,
@@ -29,10 +29,11 @@ struct Stress {
         var state = BarPresentation.folded
 
         @MainActor func key(_ code: UInt16, flags: NSEvent.ModifierFlags = []) {
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                                         windowNumber: panel.windowNumber, context: nil, characters: "",
-                                         charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
-            panel.sendEvent(event)
+            if code == 124 || code == 123 || code == 125 || code == 126 {
+                panel.model.navigateIcons(keyCode: code)
+            } else if code == 36 || code == 76 {
+                panel.model.activateSelectedIcon(modifiers: flags)
+            }
         }
 
         for iteration in 0..<1000 {
@@ -51,8 +52,8 @@ struct Stress {
                     precondition(!state.shouldExpand(on: display))
                     activations += 1
                 }
-                panel.present(on: display, anchorX: frame.midX, entries: original, passive: true,
-                              layout: layouts[iteration % layouts.count])
+                panel.presentIcons(on: display, anchorX: frame.midX, entries: original, images: [:], passive: true,
+                                   layout: layouts[iteration % layouts.count])
                 precondition(panel.isVisible && !NSScreen.screens.contains { $0.frame.intersects(panel.frame) })
                 for _ in 0...index { key(124) }
                 var flags: NSEvent.ModifierFlags = right ? .control : []
