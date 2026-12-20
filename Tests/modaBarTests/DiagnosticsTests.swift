@@ -498,4 +498,51 @@ struct DiagnosticsTests {
 
         #expect(center.recentErrors().count == 2)
     }
+
+    @Test func mainActorContributorRunsSafelyFromBackgroundThread() async throws {
+        final class MainActorStateBox: @unchecked Sendable {
+            @MainActor var readsOnMain = 0
+            let state: MenuBarDiagnosticsSnapshot
+            let scan: ScanDiagnosticsSnapshot
+
+            init(state: MenuBarDiagnosticsSnapshot, scan: ScanDiagnosticsSnapshot) {
+                self.state = state
+                self.scan = scan
+            }
+
+            @MainActor func read() -> MenuBarDiagnosticContributor.SnapshotPair {
+                #expect(Thread.isMainThread)
+                readsOnMain += 1
+                return (state, scan)
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let box = MainActorStateBox(state: sampleMenuBarState(), scan: sampleScan())
+        let contributor = MenuBarDiagnosticContributor.mainActor { box.read() }
+        let center = DiagnosticsCenter(
+            center: DiagnosticCenter(directoryURL: dir, appName: "modaBar")
+        )
+        center.register(contributor: contributor)
+
+        let (sections, attachments, ranOffMain) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let offMain = !Thread.isMainThread
+                let sections = center.diagnosticSections()
+                let attachments = center.diagnosticAttachments()
+                continuation.resume(returning: (sections, attachments, offMain))
+            }
+        }
+
+        #expect(ranOffMain)
+        #expect(sections.count == 4)
+        #expect(attachments.map(\.fileName) == ["menubar-state.json", "scan-diagnostics.json"])
+
+        let mainSections = await MainActor.run { center.diagnosticSections() }
+        #expect(mainSections.count == 4)
+        let mainReads = await MainActor.run { box.readsOnMain }
+        #expect(mainReads == 3)
+    }
 }

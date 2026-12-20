@@ -27,14 +27,14 @@ extension DiagnosticRedactor {
     }
 }
 
-enum MenuScanChannel: String, Codable, Equatable {
+enum MenuScanChannel: String, Codable, Equatable, Sendable {
     case menuBarAgent
     case applicationFallback
     case windowList
     case denied
 }
 
-struct MenuScanStats: Codable, Equatable {
+struct MenuScanStats: Codable, Equatable, Sendable {
     let timestamp: String
     let channel: MenuScanChannel
     let durationMs: Int
@@ -139,7 +139,7 @@ final class MenuScanCollector: @unchecked Sendable {
     }
 }
 
-struct ScanDiagnosticsSnapshot: Codable, Equatable {
+struct ScanDiagnosticsSnapshot: Codable, Equatable, Sendable {
     let generatedAt: String
     let folded: Bool
     let showingAll: Bool
@@ -151,7 +151,7 @@ struct ScanDiagnosticsSnapshot: Codable, Equatable {
     let recentScans: [MenuScanStats]
 }
 
-struct DisplaySummary: Codable, Equatable {
+struct DisplaySummary: Codable, Equatable, Sendable {
     let label: String
     let builtIn: Bool
     let width: Int
@@ -168,7 +168,7 @@ struct DisplaySummary: Codable, Equatable {
     let drawerCompact: Bool
 }
 
-struct SettingsSummary: Codable, Equatable {
+struct SettingsSummary: Codable, Equatable, Sendable {
     let foldAtLaunch: Bool
     let autoFoldDelay: Int
     let hover: Bool
@@ -182,7 +182,7 @@ struct SettingsSummary: Codable, Equatable {
     let shortcutFailedActions: [String]
 }
 
-struct MenuBarDiagnosticsSnapshot: Codable, Equatable {
+struct MenuBarDiagnosticsSnapshot: Codable, Equatable, Sendable {
     let generatedAt: String
     let menuAccess: String
     let screenCaptureAccess: Bool
@@ -197,26 +197,34 @@ struct MenuBarDiagnosticsSnapshot: Codable, Equatable {
     let settings: SettingsSummary
 }
 
-struct MenuBarDiagnosticContributor: DiagnosticContributor {
-    private let stateProvider: () -> MenuBarDiagnosticsSnapshot?
-    private let scanProvider: () -> ScanDiagnosticsSnapshot?
+struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
+    typealias SnapshotPair = (state: MenuBarDiagnosticsSnapshot?, scan: ScanDiagnosticsSnapshot?)
+    private let provider: @Sendable () -> SnapshotPair
 
-    init(
-        stateProvider: @escaping () -> MenuBarDiagnosticsSnapshot?,
-        scanProvider: @escaping () -> ScanDiagnosticsSnapshot?
-    ) {
-        self.stateProvider = stateProvider
-        self.scanProvider = scanProvider
+    init(provider: @escaping @Sendable () -> SnapshotPair) {
+        self.provider = provider
     }
 
     init(state: MenuBarDiagnosticsSnapshot, scan: ScanDiagnosticsSnapshot) {
-        self.init(stateProvider: { state }, scanProvider: { scan })
+        self.init(provider: { (state, scan) })
+    }
+
+    static func mainActor(
+        _ provider: @escaping @Sendable @MainActor () -> SnapshotPair
+    ) -> MenuBarDiagnosticContributor {
+        MenuBarDiagnosticContributor {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated(provider)
+            }
+            return DispatchQueue.main.sync {
+                MainActor.assumeIsolated(provider)
+            }
+        }
     }
 
     func diagnosticSections() -> [DiagnosticSection] {
         var sections: [DiagnosticSection] = []
-        let state = stateProvider()
-        let scan = scanProvider()
+        let (state, scan) = provider()
 
         if let state {
             sections.append(DiagnosticSection(
@@ -304,11 +312,12 @@ struct MenuBarDiagnosticContributor: DiagnosticContributor {
 
     func diagnosticAttachments() -> [DiagnosticAttachment] {
         var attachments: [DiagnosticAttachment] = []
-        if let state = stateProvider(),
+        let (state, scan) = provider()
+        if let state,
            let attachment = try? DiagnosticAttachment.json(fileName: "menubar-state.json", value: state) {
             attachments.append(attachment)
         }
-        if let scan = scanProvider(),
+        if let scan,
            let attachment = try? DiagnosticAttachment.json(fileName: "scan-diagnostics.json", value: scan) {
             attachments.append(attachment)
         }

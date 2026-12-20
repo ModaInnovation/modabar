@@ -102,14 +102,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     override init() {
         super.init()
-        diagnostics.register(contributor: MenuBarDiagnosticContributor(
-            stateProvider: { [weak self] in
-                MainActor.assumeIsolated { self?.menuBarDiagnosticsSnapshot() }
-            },
-            scanProvider: { [weak self] in
-                MainActor.assumeIsolated { self?.scanDiagnostics() }
-            }
-        ))
+        diagnostics.register(contributor: MenuBarDiagnosticContributor.mainActor { [weak self] in
+            (self?.menuBarDiagnosticsSnapshot(), self?.scanDiagnostics())
+        })
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
