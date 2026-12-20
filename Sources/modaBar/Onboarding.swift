@@ -305,7 +305,10 @@ private struct OnboardingView: View {
                 ModaLoginItemRow(controller: bar.loginItem, locale: ModaLocale.shared, symbol: "power")
                 ModaSettingsDivider(hasIcon: true)
                 ModaSettingRow(tr("悬停展开"), "cursorarrow.rays", detail: tr("鼠标停在箭头或刘海附近时自动展开第二菜单栏。")) {
-                    Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
+                    Toggle(tr("悬停展开"), isOn: Binding(
+                        get: { bar.preferences.hover },
+                        set: { bar.preferences.hover = $0 }
+                    )).labelsHidden()
                 }
             }
             Text(tr("点击「开始使用」后将为你收起图标，并在已授权时演示展开第二菜单栏。"))

@@ -7,8 +7,8 @@ import ModaUpdate
 import SwiftUI
 
 enum SettingsPage: String, CaseIterable, Hashable {
-    case menuBar = "菜单栏"
-    case displays = "显示器"
+    case menuBar = "菜单栏整理"
+    case expansion = "展开与触发"
     case keys = "快捷键"
     case general = "通用"
     case updates = "更新"
@@ -18,7 +18,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
     var icon: String {
         switch self {
         case .menuBar: "menubar.rectangle"
-        case .displays: "display"
+        case .expansion: "slider.horizontal.3"
         case .keys: "keyboard"
         case .general: "gearshape"
         case .updates: "arrow.triangle.2.circlepath"
@@ -27,7 +27,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
 
     var group: ModaSettingsNavGroup {
         switch self {
-        case .menuBar, .displays, .keys: .primary
+        case .menuBar, .expansion, .keys: .primary
         case .general, .updates: .system
         }
     }
@@ -78,8 +78,14 @@ struct SettingsView: View {
                 .scrollIndicators(.automatic)
                 .transition(reducedMotion ? .identity : .opacity)
                 if bar.page == .keys {
-                    ShortcutActions(keys: bar.shortcuts, choose: bar.chooseShortcut)
-                        .disabled(bar.conflict != nil)
+                    ShortcutActions(
+                        keys: bar.shortcuts,
+                        repository: bar.repository,
+                        organizer: bar.organizer,
+                        access: bar.access,
+                        onRequestAccess: bar.showAccessGuide
+                    )
+                    .disabled(bar.conflict != nil)
                 }
             }
             .padding(.horizontal, ModaSettingsLayout.contentInset)
@@ -90,7 +96,12 @@ struct SettingsView: View {
         .modaAppearance()
         .ignoresSafeArea()
         .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
-        .onChange(of: bar.page) { if bar.page != .keys { bar.shortcuts.cancel() } }
+        .onChange(of: bar.page) { previous, next in
+            if next != .keys { bar.shortcuts.cancel() }
+            if previous == .menuBar && next != .menuBar {
+                bar.organizer.discardAndCancel()
+            }
+        }
     }
 }
 
@@ -120,18 +131,23 @@ private struct SettingsPageContent: View {
     var body: some View {
         switch bar.page {
         case .menuBar:
-            if bar.editingLayout && bar.access == .full {
-                LayoutEditor(organizer: bar.organizer, quick: bar.quick, choosingShortcut: bar.choosingShortcut,
-                             done: bar.editLayout, bind: bar.bindShortcut)
+            if bar.access == .full && bar.conflict == nil {
+                LayoutEditor(
+                    organizer: bar.organizer,
+                    quick: bar.quick,
+                    preferences: bar.preferences,
+                    bind: bar.bindShortcut
+                )
+                .onAppear { bar.organizer.prepareCanvas() }
             } else {
-                MenuBarSettings(bar: bar)
+                MenuBarLockedView(bar: bar)
             }
-        case .displays:
-            DisplaySettings(bar: bar)
+        case .expansion:
+            DisplaySettings(bar: bar, preferences: bar.preferences, quick: bar.quick)
         case .keys:
             KeySettings(keys: bar.shortcuts, quick: bar.quick).disabled(bar.conflict != nil)
         case .general:
-            GeneralSettings(bar: bar, loginItem: bar.loginItem)
+            GeneralSettings(bar: bar, preferences: bar.preferences, loginItem: bar.loginItem)
         case .updates:
             ModaUpdateView(
                 productSuffix: "Bar",
@@ -143,88 +159,53 @@ private struct SettingsPageContent: View {
     }
 }
 
-private struct MenuBarSettings: View {
+private struct MenuBarLockedView: View {
     @ObservedObject var bar: BarController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             DesktopPreview(bar: bar)
-            if bar.editingLayout {
-                ModaSettingsCard {
-                    ModaSettingRow(tr("在设置中拖拽图标"), "hand.draw") {
-                        Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
-                    }
+            ModaSettingsCard {
+                ModaSettingRow(
+                    tr("直接编排真实菜单栏图标"),
+                    "lock.shield",
+                    detail: tr("授权「菜单栏访问权限」后，可在这里拖动图标调整常驻区、收纳区和始终隐藏。")
+                ) {
+                    Button(tr("授权指引…"), action: bar.showAccessGuide)
+                        .buttonStyle(ActionStyle(prominent: true))
+                        .disabled(bar.conflict != nil)
                 }
             }
-
-            ModaSettingsSection(tr("图标管理")) {
-                IconStylePicker(organizer: bar.organizer)
-                ModaSettingsDivider()
-                QuickSettings(quick: bar.quick)
-            }
-
-            ModaSettingsSection(tr("展开与收起")) {
-                ModaSettingRow(tr("自动收起"), "timer") {
-                    Picker(tr("自动收起"), selection: $bar.delay) {
-                        ForEach([5, 10, 15, 30, 60, 0], id: \.self) { seconds in
-                            Text(seconds == 0 ? tr("从不") : tr("%ld 秒后", seconds)).tag(seconds)
-                        }
-                    }.labelsHidden().fixedSize().controlSize(.regular)
-                }
-                ModaSettingsDivider()
-                ModaSettingRow(tr("悬停展开"), "cursorarrow.rays") {
-                    HStack(spacing: 10) {
-                        if bar.hover {
-                            Button(tr("配置悬停入口")) { bar.page = .displays }
-                                .buttonStyle(.link).foregroundStyle(ModaTheme.tint)
-                        }
-                        Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
-                    }
-                }
-                if bar.hover {
-                    ModaSettingsDivider()
-                    ModaSettingRow(tr("展开延迟"), "cursorarrow.click.2") {
-                        Picker(tr("展开延迟"), selection: $bar.hoverDelay) {
-                            ForEach([150, 250, 400, 500, 750], id: \.self) {
-                                Text(tr("%ld 毫秒", $0)).tag($0)
-                            }
-                        }.labelsHidden().fixedSize()
-                    }
-                    ModaSettingsDivider()
-                    ModaSettingRow(tr("移开后收起第二菜单栏"), "cursorarrow.motionlines") {
-                        Picker(tr("移开后收起第二菜单栏"), selection: $bar.leaveDelay) {
-                            ForEach([250, 400, 600, 1000, 0], id: \.self) {
-                                Text($0 == 0 ? tr("从不") : tr("%ld 毫秒", $0)).tag($0)
-                            }
-                        }.labelsHidden().fixedSize()
-                    }
-                    ModaSettingsDivider()
-                    ModaSettingRow(tr("全屏时暂停悬停"), "arrow.up.left.and.arrow.down.right") {
-                        Toggle(tr("全屏时暂停悬停"), isOn: $bar.pauseFullScreen).labelsHidden()
-                    }
-                }
+            ModaSettingsSection(tr("外观")) {
+                IconStylePicker(preferences: bar.preferences, organizer: bar.organizer)
             }
         }
     }
 }
 
 struct RevealPicker: View {
-    @ObservedObject var bar: BarController
+    @ObservedObject var preferences: PreferencesStore
     let display: Display
 
     var body: some View {
-        Picker(tr("展开方式"), selection: Binding(get: { bar.mode(for: display) }, set: { bar.setMode($0, for: display) })) {
+        Picker(tr("展开方式"), selection: Binding(
+            get: { preferences.mode(for: display) },
+            set: { preferences.setMode($0, for: display) }
+        )) {
             ForEach(RevealMode.allCases, id: \.self) { Text($0.title).tag($0) }
         }.labelsHidden().pickerStyle(.segmented)
     }
 }
 
 struct DrawerPicker: View {
-    @ObservedObject var bar: BarController
+    @ObservedObject var preferences: PreferencesStore
     let display: Display
 
     var body: some View {
-        let layout = Binding(get: { bar.drawerLayout(for: display) }, set: { bar.setDrawerLayout($0, for: display) })
+        let layout = Binding(
+            get: { preferences.drawerLayout(for: display) },
+            set: { preferences.setDrawerLayout($0, for: display) }
+        )
         HStack(spacing: 12) {
             Picker(tr("第二菜单栏布局"), selection: layout.multiline) {
                 Text(tr("单行")).tag(false)
@@ -242,11 +223,14 @@ struct DrawerPicker: View {
 }
 
 struct GridModePicker: View {
-    @ObservedObject var bar: BarController
+    @ObservedObject var preferences: PreferencesStore
     let display: Display
 
     var body: some View {
-        let layout = Binding(get: { bar.drawerLayout(for: display) }, set: { bar.setDrawerLayout($0, for: display) })
+        let layout = Binding(
+            get: { preferences.drawerLayout(for: display) },
+            set: { preferences.setDrawerLayout($0, for: display) }
+        )
         Picker(tr("显示模式"), selection: layout.compact) {
             Text(tr("简洁（仅图标）")).tag(true)
             Text(tr("完整（含名称）")).tag(false)
@@ -255,18 +239,19 @@ struct GridModePicker: View {
 }
 
 struct IconStylePicker: View {
+    @ObservedObject var preferences: PreferencesStore
     @ObservedObject var organizer: MenuOrganizer
 
     var body: some View {
         VStack(spacing: 0) {
             ModaSettingRow(tr("图标样式"), "square.grid.2x2") {
-                Picker(tr("图标样式"), selection: $organizer.iconStyle) {
+                Picker(tr("图标样式"), selection: $preferences.iconStyle) {
                     Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
                     Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     .help(tr("用于第二菜单栏和整理图标"))
             }
-            if organizer.iconStyle == .menuBar && !organizer.canCapture {
+            if preferences.iconStyle == .menuBar && !organizer.canCapture {
                 HStack {
                     Text(tr("读取原图需要屏幕录制权限，当前使用 App 图标。"))
                         .foregroundStyle(ModaTheme.quiet).fixedSize(horizontal: false, vertical: true)
@@ -280,6 +265,7 @@ struct IconStylePicker: View {
 
 private struct GeneralSettings: View {
     @ObservedObject var bar: BarController
+    @ObservedObject var preferences: PreferencesStore
     @ObservedObject var loginItem: LoginItemController
     @Bindable private var appLocale = ModaLocale.shared
 
@@ -287,7 +273,7 @@ private struct GeneralSettings: View {
         VStack(alignment: .leading, spacing: 16) {
             ModaSettingsSection(tr("启动行为")) {
                 ModaSettingRow(tr("启动时收起图标"), "arrow.right.to.line.compact") {
-                    Toggle(tr("启动时收起图标"), isOn: $bar.foldAtLaunch).labelsHidden()
+                    Toggle(tr("启动时收起图标"), isOn: $preferences.foldAtLaunch).labelsHidden()
                 }
                 ModaSettingsDivider()
                 ModaSettingRow(tr("登录时启动"), "power") {

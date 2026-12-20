@@ -14,7 +14,7 @@ struct MenuEntry: Identifiable {
     var isSystem = false
     var canMove = false
     var detail = ""
-    var stat: StatModule?
+    var reading: LiveReadingIdentity?
     var metric: String?
     var obscured = false
     var overflowExpanded = false
@@ -28,7 +28,7 @@ struct MenuEntry: Identifiable {
 
     // 缓存中只保留原始名称。应用自己的标题和系统项目在显示时按当前语言生成。
     var displayName: String {
-        if let stat { return "iStat Menus · " + stat.label }
+        if let reading { return LiveReadingRegistry.shared.displayName(for: reading) }
         if isOverflow { return tr("更多图标") }
         guard isSystem else { return name }
         switch systemSymbol {
@@ -44,8 +44,7 @@ struct MenuEntry: Identifiable {
     }
 
     var shortName: String {
-        if stat == .memory && AppLocale.shared.language == .english { return tr("内存") }
-        if let stat { return stat.label }
+        if let reading { return LiveReadingRegistry.shared.shortName(for: reading) }
         let title = displayName
         return title.components(separatedBy: " · ").first ?? title
     }
@@ -65,7 +64,7 @@ struct MenuEntry: Identifiable {
     }
 
     func drawerTarget(in entries: [MenuEntry], section expected: MenuSection = .drawer) -> MenuEntry? {
-        let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow && $0.stat == stat }
+        let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow && $0.reading == reading }
         if let exact = matches.first(where: { CFEqual($0.element, element) }) {
             return exact.section == expected ? exact : nil
         }
@@ -80,10 +79,11 @@ struct MenuEntry: Identifiable {
     func containsTarget(at point: CGPoint) -> Bool {
         guard !obscured, frame.contains(point), let current = AX.frame(element), current.contains(point),
               NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return false }
-        if let stat {
+        if let reading {
+            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
             let id = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
             let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute) as? String ?? ""
-            guard StatModule.identify(identifier: id, title: title) == stat else { return false }
+            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: id, title: title) == reading else { return false }
         }
         var hit: AXUIElement?
         let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
@@ -95,9 +95,10 @@ struct MenuEntry: Identifiable {
               AX.read(hit, kAXRoleAttribute) as? String == kAXMenuBarItemRole,
               let bounds = AX.frame(hit), bounds.contains(point) else { return false }
         let identifier = AX.read(hit, kAXIdentifierAttribute) as? String ?? ""
-        if let stat {
+        if let reading {
+            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
             let title = AX.read(hit, kAXTitleAttribute) as? String ?? ""
-            return StatModule.identify(identifier: identifier, title: title) == stat
+            return LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: identifier, title: title) == reading
         }
         return !ambiguous && bounds == current && identifier == (AX.read(element, kAXIdentifierAttribute) as? String ?? "")
     }
@@ -110,10 +111,11 @@ struct MenuEntry: Identifiable {
         var currentPID: pid_t = 0
         guard AXUIElementGetPid(element, &currentPID) == .success, currentPID == pid,
               AX.read(element, kAXRoleAttribute) != nil else { return false }
-        if let stat {
+        if let reading {
+            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
             let identifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
             let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute) as? String ?? ""
-            guard StatModule.identify(identifier: identifier, title: title) == stat else { return false }
+            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: identifier, title: title) == reading else { return false }
         }
         return true
     }
@@ -232,9 +234,9 @@ enum MenuReader {
                     let recovered = applicationEntries(Array(recoveredOwners), region: region,
                                                        dividerX: dividerX, hiddenX: hiddenX,
                                                        collector: collector)
-                    let existing = Set(items.map { "\($0.pid)|\($0.key)|\($0.stat?.rawValue ?? "")" })
+                    let existing = Set(items.map { "\($0.pid)|\($0.key)|\($0.reading?.token ?? "")" })
                     items.append(contentsOf: recovered.filter {
-                        !existing.contains("\($0.pid)|\($0.key)|\($0.stat?.rawValue ?? "")")
+                        !existing.contains("\($0.pid)|\($0.key)|\($0.reading?.token ?? "")")
                     })
                 }
             }
@@ -245,7 +247,7 @@ enum MenuReader {
                     guard !Task.isCancelled, let app = NSRunningApplication(processIdentifier: old.pid),
                           !app.isTerminated, let bundle = app.bundleIdentifier, old.key.hasPrefix(bundle + "/"),
                           var item = entry(for: old.element, frame: overflow.frame, boundary: nil, agent: nil, collector: collector),
-                          item.pid == old.pid, item.key == old.key, item.stat == old.stat else { continue }
+                          item.pid == old.pid, item.key == old.key, item.reading == old.reading else { continue }
                     item.obscured = true
                     item.recovered = true
                     item.inDrawer = old.inDrawer
@@ -447,13 +449,17 @@ enum MenuReader {
         let identifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
         let label = AX.read(element, kAXDescriptionAttribute) as? String
         let bundle = app.bundleIdentifier ?? ""
-        let isStat = bundle.lowercased().hasPrefix("com.bjango.istatmenus")
+        let readingProvider = LiveReadingRegistry.shared.provider(forBundleIdentifier: bundle)
         let title = AX.read(element, kAXTitleAttribute) as? String ?? ""
-        let module = isStat ? StatModule.identify(identifier: identifier, title: title.isEmpty ? label ?? "" : title) : nil
+        let readingIdentity = readingProvider?.identify(
+            bundleIdentifier: bundle,
+            identifier: identifier,
+            title: title.isEmpty ? label ?? "" : title
+        )
         let appName = app.localizedName ?? app.bundleIdentifier ?? tr("菜单栏项目")
         let name: String
-        if module != nil {
-            name = "iStat Menus"
+        if let readingIdentity {
+            name = readingIdentity.providerName
         } else if system {
             name = label?.prefix { !"，,\n".contains($0) }.description ?? ""
         } else if let label, !label.isEmpty, label.count < 32, label != appName, !label.contains("\n") {
@@ -461,15 +467,15 @@ enum MenuReader {
         } else {
             name = appName
         }
-        let symbol = system ? systemSymbol(identifier) : module?.symbol
+        let symbol = system ? systemSymbol(identifier) : readingIdentity?.symbol
         let fixed = ["clock", "controlcenter", "siri", "notificationcenter"]
         let movable = !bundle.isEmpty && (!system || (!identifier.isEmpty && !fixed.contains(String(identifier.split(separator: ".").last ?? ""))))
-        let key = bundle + "/" + (module?.rawValue ?? identifier)
+        let key = bundle + "/" + (readingIdentity?.token ?? identifier)
         return MenuEntry(pid: pid, name: name, systemSymbol: symbol, frame: frame, element: element,
                          isOverflow: false, inDrawer: boundary.map { frame.midX < $0 } ?? false,
-                         key: key, isSystem: system, canMove: movable && (!isStat || module != nil),
-                         detail: isStat ? title : "", stat: module,
-                         metric: isStat || system ? nil : LiveReading.metric(title))
+                         key: key, isSystem: system, canMove: movable && (readingProvider == nil || readingIdentity != nil),
+                         detail: readingIdentity != nil ? title : "", reading: readingIdentity,
+                         metric: readingIdentity != nil || system ? nil : LiveReading.metric(title))
     }
 
     private static func systemSymbol(_ identifier: String) -> String {
