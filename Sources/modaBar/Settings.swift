@@ -1,53 +1,11 @@
 import AppKit
-import ServiceManagement
+import ModaAppCore
+import ModaDesign
+import ModaPermissions
+import ModaUpdate
 import SwiftUI
 
-final class SettingsWindow: NSWindow {
-    private static let size = CGSize(width: 796, height: 620)
-    private unowned let controller: BarController
-
-    init(controller: BarController) {
-        self.controller = controller
-        super.init(contentRect: CGRect(origin: .zero, size: Self.size),
-                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-                   backing: .buffered, defer: false)
-        title = tr("modaBar 设置")
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        titlebarSeparatorStyle = .none
-        isMovableByWindowBackground = true
-        isReleasedWhenClosed = false
-        appearance = NSAppearance(named: .aqua)
-        backgroundColor = NSColor(Theme.canvas)
-        let host = NSHostingView(rootView: SettingsView(bar: controller).appLocale())
-        host.safeAreaRegions = []
-        host.sizingOptions = []
-        contentView = host
-        center()
-    }
-
-    func refreshLanguage() {
-        title = tr("modaBar 设置")
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
-            switch event.charactersIgnoringModifiers {
-            case "w": performClose(nil); return true
-            case "q": NSApp.terminate(nil); return true
-            case let key?:
-                if let index = Int(key), (1...SettingsPage.allCases.count).contains(index) {
-                    controller.page = SettingsPage.allCases[index - 1]
-                    return true
-                }
-            default: break
-            }
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-}
-
-enum SettingsPage: String, CaseIterable {
+enum SettingsPage: String, CaseIterable, Hashable {
     case menuBar = "菜单栏"
     case displays = "显示器"
     case keys = "快捷键"
@@ -65,30 +23,48 @@ enum SettingsPage: String, CaseIterable {
         case .updates: "arrow.triangle.2.circlepath"
         }
     }
+
+    var group: ModaSettingsNavGroup {
+        switch self {
+        case .menuBar, .displays, .keys: .primary
+        case .general, .updates: .system
+        }
+    }
 }
 
-// 左上方留给原生窗口按钮与系统共享指示器，图标和页面标题共用下一行。
-private enum SettingsLayout {
-    static let titleBarHeight: CGFloat = 32
-    static let headingHeight: CGFloat = 40
-    static let contentInset: CGFloat = 22
-}
-
-private struct SettingsView: View {
+struct SettingsView: View {
     @ObservedObject var bar: BarController
+    @ObservedObject private var updates = UpdateCenter.shared
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    private var navItems: [ModaSettingsNavItem<SettingsPage>] {
+        SettingsPage.allCases.map { page in
+            ModaSettingsNavItem(
+                id: page,
+                title: page.title,
+                symbol: page.icon,
+                group: page.group,
+                hasBadge: page == .updates && updates.availableVersion != nil
+            )
+        }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            SettingsSidebar(bar: bar)
-            Rectangle().fill(Theme.line).frame(width: 0.5)
+            ModaSettingsSidebar(
+                productSuffix: "Bar",
+                appIcon: ModaTheme.appIcon,
+                items: navItems,
+                selection: $bar.page
+            )
+            Rectangle().fill(ModaTheme.line).frame(width: 0.5)
             VStack(spacing: 0) {
                 Text(bar.page.title)
                     .font(.system(size: 20, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: SettingsLayout.headingHeight)
-                    .padding(.top, SettingsLayout.titleBarHeight)
+                    .frame(height: ModaSettingsLayout.headingHeight)
+                    .padding(.top, ModaSettingsLayout.titleBarHeight)
                 if let conflict = bar.conflict {
                     ConflictBanner(conflict: conflict, retry: bar.checkConflict)
                 }
@@ -106,83 +82,15 @@ private struct SettingsView: View {
                         .disabled(bar.conflict != nil)
                 }
             }
-            .padding(.horizontal, SettingsLayout.contentInset)
+            .padding(.horizontal, ModaSettingsLayout.contentInset)
         }
-        .background(Theme.canvas)
-        .foregroundStyle(Theme.ink)
-        .tint(Theme.tint)
+        .background(ModaTheme.canvas)
+        .foregroundStyle(ModaTheme.ink)
+        .tint(ModaTheme.accent)
         .preferredColorScheme(.light)
         .ignoresSafeArea()
         .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
         .onChange(of: bar.page) { if bar.page != .keys { bar.shortcuts.cancel() } }
-    }
-}
-
-private struct SettingsSidebar: View {
-    @ObservedObject var bar: BarController
-    @ObservedObject private var updates = UpdateCenter.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Image(nsImage: Theme.appIcon)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 36, height: 36)
-                    .accessibilityHidden(true)
-                BrandName(size: 18)
-            }
-            .frame(height: SettingsLayout.headingHeight)
-            .padding(.top, SettingsLayout.titleBarHeight)
-
-            ForEach(SettingsPage.allCases, id: \.self) { page in
-                if page == .general {
-                    Divider().padding(.horizontal, 10).padding(.vertical, 10)
-                }
-                SettingsNavigationRow(page: page, selected: page == bar.page,
-                                      updateAvailable: page == .updates && updates.availableVersion != nil) {
-                    bar.page = page
-                }
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 8)
-        .frame(width: 136)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.well.opacity(0.35))
-    }
-}
-
-private struct SettingsNavigationRow: View {
-    let page: SettingsPage
-    let selected: Bool
-    let updateAvailable: Bool
-    let action: () -> Void
-    @ViewState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: page.icon).font(.system(size: 14, weight: .medium))
-                    .frame(width: 18).accessibilityHidden(true)
-                Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if updateAvailable {
-                    Circle().fill(Theme.tint).frame(width: 6, height: 6)
-                }
-            }
-            .foregroundStyle(selected ? Theme.tint : Theme.ink)
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(selected ? Theme.tint.opacity(0.11) : hovered ? Theme.well : .clear,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .padding(.vertical, 1)
-        .onHover { hovered = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -192,16 +100,16 @@ private struct ConflictBanner: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: "pause.circle.fill").foregroundStyle(Theme.warning)
+            Image(systemName: "pause.circle.fill").foregroundStyle(ModaTheme.warning)
             Text(tr("%@ 正在管理菜单栏，modaBar 已暂停。", conflict))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             IconAction(title: tr("重新检测"), symbol: "arrow.clockwise", action: retry)
         }
-        .font(.system(size: 12)).foregroundStyle(Theme.quiet)
+        .font(.system(size: 12)).foregroundStyle(ModaTheme.quiet)
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Theme.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.warning.opacity(0.18), lineWidth: 0.7))
+        .background(ModaTheme.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ModaTheme.warning.opacity(0.18), lineWidth: 0.7))
         .padding(.bottom, 12)
     }
 }
@@ -223,31 +131,14 @@ private struct SettingsPageContent: View {
         case .keys:
             KeySettings(keys: bar.shortcuts, quick: bar.quick).disabled(bar.conflict != nil)
         case .general:
-            GeneralSettings(bar: bar)
+            GeneralSettings(bar: bar, loginItem: bar.loginItem)
         case .updates:
-            UpdatePreferences()
-        }
-    }
-}
-
-struct SettingsSection<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 13, weight: .semibold))
-                .accessibilityAddTraits(.isHeader).padding(.leading, 2)
-            VStack(alignment: .leading, spacing: 0) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .background(.white, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.7))
+            ModaUpdateView(
+                productSuffix: "Bar",
+                appIcon: ModaTheme.appIcon,
+                repositoryURL: URL(string: "https://github.com/ModaInnovation/modabar")!,
+                releasesURL: URL(string: "https://github.com/ModaInnovation/modabar/releases")!
+            )
         }
     }
 }
@@ -259,52 +150,56 @@ private struct MenuBarSettings: View {
         VStack(alignment: .leading, spacing: 14) {
             DesktopPreview(bar: bar)
             if bar.editingLayout {
-                SettingRow(tr("在设置中拖拽图标"), "hand.draw") {
-                    Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
+                ModaSettingsCard {
+                    ModaSettingRow(tr("在设置中拖拽图标"), "hand.draw") {
+                        Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
+                    }
                 }
             }
 
-            SettingsSection(tr("图标管理")) {
+            ModaSettingsSection(tr("图标管理")) {
                 IconStylePicker(organizer: bar.organizer)
-                Divider().padding(.leading, 35)
+                ModaSettingsDivider()
                 QuickSettings(quick: bar.quick)
             }
 
-            SettingsSection(tr("展开与收起")) {
-                SettingRow(tr("自动收起"), "timer") {
+            ModaSettingsSection(tr("展开与收起")) {
+                ModaSettingRow(tr("自动收起"), "timer") {
                     Picker(tr("自动收起"), selection: $bar.delay) {
                         ForEach([5, 10, 15, 30, 60, 0], id: \.self) { seconds in
                             Text(seconds == 0 ? tr("从不") : tr("%ld 秒后", seconds)).tag(seconds)
                         }
                     }.labelsHidden().fixedSize().controlSize(.regular)
                 }
-                Divider().padding(.leading, 35)
-                SettingRow(tr("悬停展开"), "cursorarrow.rays") {
-                    if bar.hover {
-                        Button(tr("配置悬停入口")) { bar.page = .displays }
-                            .buttonStyle(.link).foregroundStyle(Theme.tint)
+                ModaSettingsDivider()
+                ModaSettingRow(tr("悬停展开"), "cursorarrow.rays") {
+                    HStack(spacing: 10) {
+                        if bar.hover {
+                            Button(tr("配置悬停入口")) { bar.page = .displays }
+                                .buttonStyle(.link).foregroundStyle(ModaTheme.tint)
+                        }
+                        Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
                     }
-                    Toggle(tr("悬停展开"), isOn: $bar.hover).labelsHidden()
                 }
                 if bar.hover {
-                    Divider().padding(.leading, 35)
-                    SettingRow(tr("展开延迟"), "cursorarrow.click.2") {
+                    ModaSettingsDivider()
+                    ModaSettingRow(tr("展开延迟"), "cursorarrow.click.2") {
                         Picker(tr("展开延迟"), selection: $bar.hoverDelay) {
                             ForEach([150, 250, 400, 500, 750], id: \.self) {
                                 Text(tr("%ld 毫秒", $0)).tag($0)
                             }
                         }.labelsHidden().fixedSize()
                     }
-                    Divider().padding(.leading, 35)
-                    SettingRow(tr("移开后收起第二菜单栏"), "cursorarrow.motionlines") {
+                    ModaSettingsDivider()
+                    ModaSettingRow(tr("移开后收起第二菜单栏"), "cursorarrow.motionlines") {
                         Picker(tr("移开后收起第二菜单栏"), selection: $bar.leaveDelay) {
                             ForEach([250, 400, 600, 1000, 0], id: \.self) {
                                 Text($0 == 0 ? tr("从不") : tr("%ld 毫秒", $0)).tag($0)
                             }
                         }.labelsHidden().fixedSize()
                     }
-                    Divider().padding(.leading, 35)
-                    SettingRow(tr("全屏时暂停悬停"), "arrow.up.left.and.arrow.down.right") {
+                    ModaSettingsDivider()
+                    ModaSettingRow(tr("全屏时暂停悬停"), "arrow.up.left.and.arrow.down.right") {
                         Toggle(tr("全屏时暂停悬停"), isOn: $bar.pauseFullScreen).labelsHidden()
                     }
                 }
@@ -364,7 +259,7 @@ struct IconStylePicker: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingRow(tr("图标样式"), "square.grid.2x2") {
+            ModaSettingRow(tr("图标样式"), "square.grid.2x2") {
                 Picker(tr("图标样式"), selection: $organizer.iconStyle) {
                     Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
                     Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
@@ -374,7 +269,7 @@ struct IconStylePicker: View {
             if organizer.iconStyle == .menuBar && !organizer.canCapture {
                 HStack {
                     Text(tr("读取原图需要屏幕录制权限，当前使用 App 图标。"))
-                        .foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(ModaTheme.quiet).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button(tr("授权…"), action: organizer.requestArtwork).buttonStyle(.link)
                 }.font(.system(size: 12)).padding(.leading, 35).padding(.bottom, 12)
@@ -385,78 +280,90 @@ struct IconStylePicker: View {
 
 private struct GeneralSettings: View {
     @ObservedObject var bar: BarController
-    @Bindable private var appLocale = AppLocale.shared
+    @ObservedObject var loginItem: LoginItemController
+    @Bindable private var appLocale = ModaLocale.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsSection(tr("启动行为")) {
-                SettingRow(tr("启动时收起图标"), "arrow.right.to.line.compact") {
+            ModaSettingsSection(tr("启动行为")) {
+                ModaSettingRow(tr("启动时收起图标"), "arrow.right.to.line.compact") {
                     Toggle(tr("启动时收起图标"), isOn: $bar.foldAtLaunch).labelsHidden()
                 }
-                Divider().padding(.leading, 35)
-                SettingRow(tr("登录时启动"), "power") {
-                    if bar.login == .requiresApproval {
-                        Button(tr("前往批准")) { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link)
+                ModaSettingsDivider()
+                ModaSettingRow(tr("登录时启动"), "power") {
+                    HStack(spacing: 10) {
+                        if loginItem.requiresApproval {
+                            Button(tr("前往批准"), action: loginItem.openSystemSettings).buttonStyle(.link)
+                        }
+                        Toggle(
+                            tr("登录时启动"),
+                            isOn: Binding(
+                                get: { loginItem.isEnabled },
+                                set: { enabled in
+                                    loginItem.setEnabled(enabled)
+                                    if loginItem.requiresApproval {
+                                        loginItem.openSystemSettings()
+                                    }
+                                }
+                            )
+                        ).labelsHidden()
                     }
-                    Toggle(tr("登录时启动"), isOn: Binding(get: { bar.login == .enabled }, set: bar.setLogin)).labelsHidden()
                 }
-                if !bar.loginError.isEmpty {
-                    Text(tr("请将 modaBar 放入「应用程序」后重试。%@", bar.loginError))
-                        .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                if let error = loginItem.lastError, !error.isEmpty {
+                    Text(tr("请将 modaBar 放入「应用程序」后重试。%@", error))
+                        .font(.callout).foregroundStyle(ModaTheme.danger).fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 35).padding(.bottom, 12)
                 }
             }
 
-            SettingsSection(tr("权限")) {
-                SettingRow(tr("菜单栏访问权限"), "lock.shield") {
-                    if bar.access == .full {
-                        Label(bar.access.title, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                    } else {
-                        Text(bar.access.title).foregroundStyle(bar.access == .limited ? Theme.warning : Theme.quiet)
-                        Button(tr("授权指引…"), action: bar.showAccessGuide).buttonStyle(ActionStyle())
-                            .disabled(bar.conflict != nil)
-                    }
-                    IconAction(title: tr("重新检测"), symbol: "arrow.clockwise", action: bar.refreshAccess)
-                }
-                Text(bar.access == .full ? tr("可以读取、排列并打开菜单栏项目。") : tr("部分功能需要完成系统授权。"))
-                    .font(.system(size: 12)).foregroundStyle(Theme.quiet)
-                    .padding(.leading, 35).padding(.bottom, 12)
+            ModaSettingsSection(tr("权限")) {
+                ModaPermissionRow(
+                    tr("菜单栏访问权限"),
+                    symbol: "lock.shield",
+                    detail: bar.access == .full ? tr("可以读取、排列并打开菜单栏项目。") : tr("部分功能需要完成系统授权。"),
+                    status: ModaPermissionStatus(accessibility: bar.access),
+                    statusLabel: bar.access.menuTitle,
+                    actionTitle: tr("授权指引…"),
+                    actionDisabled: bar.conflict != nil,
+                    onAction: bar.showAccessGuide,
+                    onRefresh: bar.refreshAccess
+                )
             }
 
-            SettingsSection(tr("界面")) {
-                SettingRow(tr("语言"), "globe") {
+            ModaSettingsSection(tr("界面")) {
+                ModaSettingRow(tr("语言"), "globe") {
                     Picker(tr("语言"), selection: $appLocale.preference) {
-                        Text(tr("跟随系统")).tag(AppLanguage.system)
-                        Text(verbatim: "简体中文").tag(AppLanguage.chinese)
-                        Text(verbatim: "English").tag(AppLanguage.english)
+                        Text(tr("跟随系统")).tag(ModaLanguage.system)
+                        Text(verbatim: "简体中文").tag(ModaLanguage.chinese)
+                        Text(verbatim: "English").tag(ModaLanguage.english)
                     }.labelsHidden().fixedSize()
                 }
             }
 
-            SettingsSection(tr("诊断与反馈")) {
-                SettingRow(tr("诊断报告"), "doc.zipper") {
+            ModaSettingsSection(tr("诊断与反馈")) {
+                ModaSettingRow(tr("诊断报告"), "doc.zipper") {
                     Button(tr("导出诊断报告…"), action: bar.exportDiagnosticsReport)
                         .buttonStyle(ActionStyle())
                 }
-                Divider().padding(.leading, 35)
-                SettingRow(tr("环境摘要"), "doc.on.clipboard") {
+                ModaSettingsDivider()
+                ModaSettingRow(tr("环境摘要"), "doc.on.clipboard") {
                     Button(tr("复制环境摘要"), action: bar.copyEnvironmentSummary)
                         .buttonStyle(ActionStyle())
                 }
                 if !bar.diagnosticsNotice.isEmpty {
                     Text(bar.diagnosticsNotice)
-                        .font(.system(size: 12)).foregroundStyle(Theme.success)
+                        .font(.system(size: 12)).foregroundStyle(ModaTheme.success)
                         .padding(.leading, 35).padding(.bottom, 6)
                 }
                 if !bar.diagnosticsError.isEmpty {
                     Text(bar.diagnosticsError)
-                        .font(.system(size: 12)).foregroundStyle(Theme.warning)
+                        .font(.system(size: 12)).foregroundStyle(ModaTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 35).padding(.bottom, 6)
                 }
                 HStack(spacing: 12) {
                     Text(tr("诊断包仅保存在本机，不含截图、搜索词或菜单栏文本，发送前可自行解压检查。"))
-                        .font(.system(size: 12)).foregroundStyle(Theme.quiet)
+                        .font(.system(size: 12)).foregroundStyle(ModaTheme.quiet)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Link(destination: DiagnosticsCenter.feedbackURL) {
@@ -466,11 +373,11 @@ private struct GeneralSettings: View {
                         }
                         .font(.system(size: 12, weight: .medium))
                     }
-                    .foregroundStyle(Theme.tint)
+                    .foregroundStyle(ModaTheme.tint)
                 }
                 .padding(.leading, 35).padding(.bottom, 12)
             }
         }
-        .onAppear { bar.refreshAccess() }
+        .onAppear { bar.refreshPermissions() }
     }
 }

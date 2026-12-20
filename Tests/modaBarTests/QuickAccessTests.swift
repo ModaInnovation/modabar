@@ -1,4 +1,7 @@
 import AppKit
+import Carbon.HIToolbox
+import ModaAppCore
+import ModaHotKey
 import Testing
 @testable import modaBar
 
@@ -69,7 +72,7 @@ struct QuickAccessTests {
         let current = item(.network)
         defaults.set([old.key], forKey: "favorites")
         defaults.set(try JSONEncoder().encode([Action.item(old.key): Action.find.standard]), forKey: "shortcuts")
-        let keys = Shortcuts(defaults: defaults)
+        let keys = Shortcuts.makeModaBar(defaults: defaults)
         let quick = QuickAccess(defaults: defaults)
         let dual = ItemLink.channelChanges(entries: [current], running: Set(StatModule.channels))
         #expect(dual.isEmpty)
@@ -77,7 +80,7 @@ struct QuickAccessTests {
         quick.migrate(changes)
         keys.migrate(changes)
         #expect(QuickAccess(defaults: defaults).favorites == [current.key])
-        #expect(Shortcuts(defaults: defaults).bindings == [.item(current.key): Action.find.standard])
+        #expect(Shortcuts.makeModaBar(defaults: defaults).bindings == [.item(current.key): Action.find.standard])
     }
 
     @Test func legacyBindingsAndPerItemConflicts() throws {
@@ -86,7 +89,7 @@ struct QuickAccessTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let old = #"["toggle",{"name":"B","code":11,"modifiers":6144}]"#
         defaults.set(Data(old.utf8), forKey: "shortcuts")
-        let keys = Shortcuts(defaults: defaults)
+        let keys = Shortcuts.makeModaBar(defaults: defaults)
         #expect(keys.bindings[.toggle] == Action.toggle.standard)
         #expect(keys.bindings[.find] == nil)
         let cpu = Action.item(item(.cpu).key)
@@ -95,10 +98,96 @@ struct QuickAccessTests {
         #expect(!keys.message.isEmpty && keys.bindings[cpu] == nil)
         let saved = [cpu: Action.find.standard, network: Action.toggle.standard]
         defaults.set(try JSONEncoder().encode(saved), forKey: "shortcuts")
-        let restored = Shortcuts(defaults: defaults)
+        let restored = Shortcuts.makeModaBar(defaults: defaults)
         restored.assign(Action.find.standard, to: network)
         #expect(restored.bindings == saved)
         restored.assign(nil, to: cpu)
-        #expect(Shortcuts(defaults: defaults).bindings == [network: Action.toggle.standard])
+        #expect(Shortcuts.makeModaBar(defaults: defaults).bindings == [network: Action.toggle.standard])
+    }
+
+    @Test func legacySpaceNormalizationAndBuiltinResetPreserveItemShortcuts() throws {
+        let suite = "modabar.keys.compat." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let cpuKey = item(.cpu).key
+        let legacyJSON = """
+        ["toggle",{"code":\(kVK_Space),"modifiers":\(controlKey | optionKey),"name":"空格"},"\(cpuKey)",{"code":\(kVK_ANSI_B),"modifiers":\(controlKey | optionKey),"name":""}]
+        """
+        defaults.set(Data(legacyJSON.utf8), forKey: "shortcuts")
+
+        let keys = Shortcuts.makeModaBar(defaults: defaults)
+        let toggleCombo = try #require(keys.bindings[.toggle])
+        #expect(toggleCombo.code == UInt32(kVK_Space))
+        #expect(toggleCombo.name == "Space")
+
+        let zhLocale = ModaLocale(defaults: defaults, preferredLanguages: { ["zh-Hans"] })
+        let enLocale = ModaLocale(defaults: defaults, preferredLanguages: { ["en"] })
+        #expect(toggleCombo.display(in: zhLocale) == "⌃⌥空格")
+        #expect(toggleCombo.display(in: enLocale) == "⌃⌥Space")
+
+        let cpuCombo = try #require(keys.bindings[.item(cpuKey)])
+        #expect(cpuCombo == Action.toggle.standard)
+        #expect(cpuCombo.name == "B")
+
+        // 恢复默认只重置内置快捷键，保留已配置的图标快捷键，且不与图标快捷键冲突。
+        keys.resetBuiltins()
+        #expect(keys.bindings[.item(cpuKey)] == Action.toggle.standard)
+        #expect(keys.bindings[.toggle] == nil)
+        #expect(keys.bindings[.find] == Action.find.standard)
+
+        let reloaded = Shortcuts.makeModaBar(defaults: defaults)
+        #expect(reloaded.bindings[.item(cpuKey)] == Action.toggle.standard)
+        #expect(reloaded.bindings[.find] == Action.find.standard)
+    }
+
+    @Test func shortcutFailuresRecordSanitizedDiagnostics() throws {
+        final class FailingBackend: HotKeyRegistrationBackend {
+            var installStatus: OSStatus = noErr
+            var reservedCodes: Set<UInt32> = []
+            var failRegisterCodes: Set<UInt32> = []
+
+            @MainActor func installHandler(onHotKey: @escaping @MainActor (UInt32) -> Void) -> OSStatus {
+                installStatus
+            }
+            @MainActor func removeHandler() {}
+            @MainActor func isReservedBySystem(_ combo: KeyCombo) -> Bool {
+                reservedCodes.contains(combo.code)
+            }
+            @MainActor func register(_ combo: KeyCombo) -> Result<HotKeyRegistrationToken, HotKeyFailureReason> {
+                if failRegisterCodes.contains(combo.code) {
+                    return .failure(.registrationFailed(-9878))
+                }
+                return .success(HotKeyRegistrationToken(rawValue: UInt64(combo.id)))
+            }
+            @MainActor func unregister(_ token: HotKeyRegistrationToken) {}
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("modaBar-shortcut-diag-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suite = "modabar.keys.diag." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let diagnostics = DiagnosticsCenter(log: DiagnosticLog(directoryURL: dir))
+        let backend = FailingBackend()
+        backend.reservedCodes = [Action.toggle.standard.code]
+        backend.failRegisterCodes = [Action.find.standard.code]
+
+        let keys = Shortcuts.makeModaBar(defaults: defaults, backend: backend, diagnostics: diagnostics)
+        keys.start()
+        #expect(keys.failed == Set([Action.toggle, Action.find]))
+
+        let logs = diagnostics.log.recentLogs()
+        #expect(logs.contains(#""category":"shortcuts""#))
+        #expect(logs.contains(#""event":"hotkey_register_failed""#))
+        #expect(logs.contains(#""action":"toggle""#))
+        #expect(logs.contains(#""reservedBySystem":"true""#))
+        #expect(logs.contains(#""action":"find""#))
+        #expect(logs.contains(#""reservedBySystem":"false""#))
+        keys.stop()
     }
 }

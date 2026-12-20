@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ModaUpdate
 import Testing
 @testable import modaBar
 
@@ -373,5 +374,34 @@ struct DiagnosticsTests {
         #expect(AppLocale.englishString("导出诊断报告…") == "Export Diagnostic Report…")
         #expect(AppLocale.englishString("复制环境摘要") == "Copy Environment Summary")
         #expect(AppLocale.englishString("反馈问题") == "Report an Issue")
+    }
+
+    @Test func updaterEventsLogRedactedDiagnostics() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let center = DiagnosticsCenter(log: DiagnosticLog(directoryURL: dir, homeDirectory: "/Users/Jane Doe"))
+        UpdaterDiagnostics.handle(.startFailed("Failed at /Users/Jane Doe/Applications/modaBar.app"), center: center)
+        UpdaterDiagnostics.handle(.error("Appcast error at /Users/Jane Doe/Library/Caches"), center: center)
+        UpdaterDiagnostics.handle(.blocked("Busy recording"), center: center)
+        UpdaterDiagnostics.handle(.upToDate, center: center)
+
+        let lines = center.log.recentLogs().split(separator: "\n")
+        #expect(lines.count == 3)
+        let entries = try lines.map { try JSONDecoder().decode(DiagnosticLogEntry.self, from: Data($0.utf8)) }
+        #expect(entries[0].level == .error)
+        #expect(entries[0].category == "updater")
+        #expect(entries[0].event == "updater_start_failed")
+        #expect(entries[0].fields["reason"] == "Failed at ~/Applications/modaBar.app")
+
+        #expect(entries[1].level == .warning)
+        #expect(entries[1].category == "updater")
+        #expect(entries[1].event == "updater_error")
+        #expect(entries[1].fields["reason"] == "Appcast error at ~/Library/Caches")
+
+        #expect(entries[2].level == .warning)
+        #expect(entries[2].category == "updater")
+        #expect(entries[2].event == "updater_blocked")
+        #expect(entries[2].fields["reason"] == "Busy recording")
     }
 }

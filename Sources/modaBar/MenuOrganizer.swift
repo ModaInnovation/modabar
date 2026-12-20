@@ -1,4 +1,5 @@
 import AppKit
+import ModaPermissions
 
 @MainActor
 final class MenuOrganizer: ObservableObject {
@@ -7,7 +8,7 @@ final class MenuOrganizer: ObservableObject {
     @Published private(set) var images: [UUID: MenuArtwork] = [:]
     @Published private(set) var busy = false
     @Published private(set) var message = ""
-    @Published private(set) var canCapture = CGPreflightScreenCaptureAccess()
+    @Published private(set) var canCapture = ScreenCaptureAccess.preflight()
     @Published var iconStyle: MenuIconStyle {
         didSet {
             guard iconStyle != oldValue else { return }
@@ -38,7 +39,7 @@ final class MenuOrganizer: ObservableObject {
     init() {
         let preference = UserDefaults.standard.string(forKey: "menuIconStyle")
         iconStyle = preference.flatMap(MenuIconStyle.init(rawValue:))
-            ?? (CGPreflightScreenCaptureAccess() ? .menuBar : .application)
+            ?? (ScreenCaptureAccess.preflight() ? .menuBar : .application)
         func load(_ key: String) -> IconLayout? {
             guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
             return try? JSONDecoder().decode(IconLayout.self, from: data)
@@ -156,7 +157,7 @@ final class MenuOrganizer: ObservableObject {
         guard !Task.isCancelled else { return }
         items = layout.resolved(entries)
         images = [:]
-        canCapture = CGPreflightScreenCaptureAccess()
+        canCapture = ScreenCaptureAccess.preflight()
         if usesOriginals, let geometry = geometry() {
             let icons = await MenuArtwork.capture(entries, in: geometry.region)
             guard !Task.isCancelled, usesOriginals else { return }
@@ -181,20 +182,14 @@ final class MenuOrganizer: ObservableObject {
     }
 
     func refreshCaptureAccess() {
-        let granted = CGPreflightScreenCaptureAccess()
+        let granted = ScreenCaptureAccess.preflight()
         guard granted != canCapture else { return }
         canCapture = granted
         artworkChanged()
     }
 
     func requestArtwork() {
-        if !CGPreflightScreenCaptureAccess() {
-            CGRequestScreenCaptureAccess()
-            if !CGPreflightScreenCaptureAccess(),
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                NSWorkspace.shared.open(url)
-            }
-        }
+        _ = ScreenCaptureAccess.requestOrOpenSettings()
         refreshCaptureAccess()
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import ModaPermissions
 import ScreenCaptureKit
 
 // 系统排列和图标过渡并行。过渡期间只按身份转交点击，不能点到下面正在移动的相邻项。
@@ -22,7 +23,7 @@ final class InlineReveal {
     // 在入口按下时开始，只复用本次手势的菜单栏背景。拖出按钮取消时也会释放。
     func prepare(region: CGRect, primaryTop: CGFloat) {
         guard #available(macOS 15.2, *), region.width > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              CGPreflightScreenCaptureAccess() else { return }
+              ScreenCaptureAccess.preflight() else { return }
         prepared?.capture.cancel()
         let source = CGRect(x: region.minX, y: primaryTop - region.maxY, width: region.width, height: region.height)
         let capture = Task { try? await SCScreenshotManager.captureImage(in: source) }
@@ -38,7 +39,7 @@ final class InlineReveal {
         prepared = nil
         cancel()
         guard #available(macOS 15.2, *), region.width > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              CGPreflightScreenCaptureAccess() else {
+              ScreenCaptureAccess.preflight() else {
             expand()
             return
         }

@@ -1,4 +1,6 @@
 import AppKit
+import ModaAppCore
+import ModaDesign
 import SwiftUI
 
 struct PhoneticIndex {
