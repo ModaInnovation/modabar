@@ -1,5 +1,6 @@
 import AppKit
 import ModaDesign
+import ModaPermissions
 import Testing
 @testable import modaBar
 
@@ -117,13 +118,137 @@ struct FloatingBarTests {
     }
 
     @Test func clickPolicyPrefersAXPressOnlyForPlainValidLeftClicks() {
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: true, isOverflow: false) == .directAXPress)
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: false, isOverflow: false) == .cgEventFallback)
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: true, isOverflow: true) == .cgEventFallback)
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: true), hasValidElement: true, isOverflow: false) == .cgEventFallback)
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .option), hasValidElement: true, isOverflow: false) == .cgEventFallback)
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .shift), hasValidElement: true, isOverflow: false) == .cgEventFallback)
-        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .control), hasValidElement: true, isOverflow: false) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true) == .directAXPress)
+        // Collapsed / obscured / off-screen items must NOT take direct AXPress
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: false) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: false, isOverflow: false, isVisibleInStatusBar: true) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: true, isOverflow: true, isVisibleInStatusBar: true) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: true), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .option), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .shift), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .control), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true) == .cgEventFallback)
+
+        // Strict AXPress verification: cannotComplete timeout without menu appearing must fall back
+        #expect(!MenuClickPolicy.didAXPressSucceed(outcome: .cannotComplete, menuAppeared: false))
+        #expect(MenuClickPolicy.didAXPressSucceed(outcome: .cannotComplete, menuAppeared: true))
+        #expect(!MenuClickPolicy.didAXPressSucceed(outcome: .succeeded, menuAppeared: false))
+        #expect(MenuClickPolicy.didAXPressSucceed(outcome: .succeeded, menuAppeared: true))
+        #expect(!MenuClickPolicy.didAXPressSucceed(outcome: .failed, menuAppeared: true))
+    }
+
+    @Test func originalMenuIntentUsesPlainRightClickWithoutModifiers() {
+        let intent = FloatingBarClickPolicy.originalMenuIntent()
+        #expect(intent.right)
+        #expect(intent.flags.isEmpty)
+        #expect(intent.matchesHeldKeys([]))
+    }
+
+    @Test func existingUsersMigrateAsOnboardingCompletedAndFoldNormally() throws {
+        for legacyKey in OnboardingStore.legacyUserKeys {
+            let suite = "modabar.legacy." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            defaults.set(true, forKey: legacyKey)
+            let store = OnboardingStore(defaults: defaults)
+            #expect(store.isCompleted)
+            #expect(store.shouldFoldAtLaunch(foldAtLaunch: true))
+            #expect(!store.shouldFoldAtLaunch(foldAtLaunch: false))
+        }
+    }
+
+    @Test func pinnedAndContextMenuBlockOutsideClickDismissalAndMonitorsDoNotLeak() {
+        #expect(BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: false))
+        #expect(!BarController.shouldDismissOnOutsideClick(pinned: true, contextMenuVisible: false, awaitingGrant: false))
+        #expect(!BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: true, awaitingGrant: false))
+        #expect(!BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: true))
+
+        let display = Display(
+            id: "test",
+            name: "Test",
+            builtIn: true,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            topInset: 0,
+            rightArea: nil,
+            leftArea: nil
+        )
+        let controller = BarController()
+        defer { controller.clearMonitorsForTesting() }
+
+        controller.installMonitorsForTesting(presentation: .drawer(display))
+        let firstCount = controller.activePanelMonitorCount
+        #expect(firstCount == 3) // escapeMonitor + mouseMonitor + localMouseMonitor
+
+        for _ in 0..<5 {
+            controller.installMonitorsForTesting(presentation: .search(display))
+            controller.installMonitorsForTesting(presentation: .drawer(display))
+        }
+        #expect(controller.activePanelMonitorCount == firstCount)
+    }
+
+    @Test func onboardingCloseStopsPermissionMonitorPolling() {
+        let isolated = PermissionMonitor(
+            kinds: [.accessibility],
+            checker: { _ in .denied },
+            requester: { _ in false },
+            settingsOpener: { _ in false }
+        )
+        isolated.startPolling(for: .accessibility, interval: 0.5, timeout: 60)
+        #expect(isolated.isPolling)
+
+        let winController = OnboardingWindowController(permissionMonitor: isolated) { _ in }
+        winController.close()
+        #expect(!isolated.isPolling)
+    }
+
+    @Test func inPlaceSnapshotRefreshPreservesActiveNoticeAndSearchSwitchSyncsMode() {
+        let model = FloatingBarModel()
+        let first = entry("First")
+        let second = entry("Second")
+        model.presentIcons(
+            entries: [first],
+            images: [:],
+            favorites: 0,
+            recent: 0,
+            favoriteKeys: [],
+            message: "",
+            hovering: false,
+            pinned: false,
+            passive: false,
+            layout: DrawerLayout(stored: -5),
+            bounds: CGSize(width: 1200, height: 800)
+        )
+        model.showNotice("未能打开", tone: .warning, duration: 0)
+        model.updateSnapshotInPlace(
+            entries: [first, second],
+            images: [:],
+            favorites: 0,
+            recent: 0,
+            favoriteKeys: [],
+            layout: DrawerLayout(stored: -5)
+        )
+        #expect(model.entries.count == 2)
+        #expect(model.notice?.message == "未能打开")
+
+        var reportedModes: [FloatingBarMode] = []
+        model.onModeChanged = { reportedModes.append($0) }
+        model.switchToGuide()
+        #expect(model.mode == .guide)
+        #expect(model.search.showingGuide)
+        #expect(reportedModes == [.guide])
+
+        // IME composing blocks search.choose()
+        model.search.update([first])
+        var activated = false
+        model.search.activate = { _ in activated = true }
+        model.search.showingGuide = false
+        model.search.isComposingText = { true }
+        model.search.choose()
+        #expect(!activated)
+        model.search.isComposingText = { false }
+        model.search.choose()
+        #expect(activated)
     }
 
     @Test func onboardingPreventsPrematureAutoFoldOnFirstLaunch() throws {

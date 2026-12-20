@@ -30,6 +30,12 @@ enum FloatingBarClickPolicy {
         right && modifiers.contains(.option)
     }
 
+    /// When the user picks "Open Original Menu" from the quick menu, send a plain right-click
+    /// without requiring Option to remain held after clicking the NSMenuItem.
+    static func originalMenuIntent() -> MenuClickIntent {
+        MenuClickIntent(right: true, modifiers: [])
+    }
+
     static func shouldTriggerTypeToSearch(characters: String?, modifiers: NSEvent.ModifierFlags, keyCode: UInt16) -> Bool {
         guard let characters, !characters.isEmpty else { return false }
         let blocked: Set<UInt16> = [36, 48, 49, 51, 53, 76, 117, 123, 124, 125, 126]
@@ -161,6 +167,7 @@ final class FloatingBarModel: ObservableObject {
     @Published var selectedIndex: Int?
     @Published var notice: FloatingBarNotice?
     @Published var focusSearchTrigger: Int = 0
+    @Published var isPanelVisible: Bool = false
 
     var searchEntriesProvider: (() -> [MenuEntry])?
     var onActivate: ((MenuEntry, MenuClickIntent) -> Void)?
@@ -170,6 +177,8 @@ final class FloatingBarModel: ObservableObject {
     var onOrganize: (() -> Void)?
     var onToggleFavorite: ((String) -> Void)?
     var onMoveEntry: ((MenuEntry, MenuSection) -> Void)?
+    var onRequestKeyFocus: (() -> Void)?
+    var onQuickMenuVisibilityChange: ((Bool) -> Void)?
     var onSizeInvalidated: (() -> Void)?
     var onModeChanged: ((FloatingBarMode) -> Void)?
 
@@ -275,6 +284,35 @@ final class FloatingBarModel: ObservableObject {
         onSizeInvalidated?()
     }
 
+    func updateSnapshotInPlace(
+        entries: [MenuEntry],
+        images: [UUID: MenuArtwork],
+        favorites: Int,
+        recent: Int,
+        favoriteKeys: Set<String>,
+        layout: DrawerLayout
+    ) {
+        self.entries = entries
+        self.images = images
+        self.favoritesCount = favorites
+        self.recentCount = recent
+        self.favoriteKeys = favoriteKeys
+        self.layout = layout
+        self.isRefreshing = false
+        self.readings = Dictionary(uniqueKeysWithValues: entries.map { entry in
+            (entry.id, LiveReading(entry: entry, title: entry.metric ?? entry.detail))
+        })
+        onSizeInvalidated?()
+    }
+
+    func switchToGuide() {
+        search.showingGuide = true
+        let changed = mode != .guide
+        mode = .guide
+        if changed { onModeChanged?(.guide) }
+        onSizeInvalidated?()
+    }
+
     /// Transitions in-place from the icon bar to the search field inside the same panel.
     func beginSearch(initialQuery: String = "", access: MenuAccess? = nil) {
         let resolvedAccess = access ?? search.access
@@ -291,6 +329,7 @@ final class FloatingBarModel: ObservableObject {
                 onReload?()
             }
         }
+        onRequestKeyFocus?()
         let nextMode: FloatingBarMode = search.showingGuide ? .guide : .search
         let changed = mode != nextMode
         mode = nextMode
@@ -429,6 +468,12 @@ final class FloatingBarPanel: ModaFloatingPanel {
         self.model.onSizeInvalidated = { [weak self] in
             self?.syncFrame(animated: true)
         }
+        self.model.onRequestKeyFocus = { [weak self] in
+            self?.makeKey()
+        }
+        self.model.search.isComposingText = { [weak self] in
+            (self?.firstResponder as? NSTextView)?.hasMarkedText() == true
+        }
     }
 
     private func placement(for size: CGSize) -> CGRect {
@@ -447,11 +492,8 @@ final class FloatingBarPanel: ModaFloatingPanel {
         }
         guard frame != next else { return }
         contentView?.frame = CGRect(origin: .zero, size: next.size)
-        if animated && isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            setFrame(next, display: true, animate: false)
-        } else {
-            setFrame(next, display: true)
-        }
+        let shouldAnimate = animated && isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        setFrame(next, display: true, animate: shouldAnimate)
     }
 
     func presentIcons(
@@ -495,6 +537,7 @@ final class FloatingBarPanel: ModaFloatingPanel {
         let target = placement(for: size)
         setFrame(target, display: true)
         contentView?.frame = CGRect(origin: .zero, size: target.size)
+        model.isPanelVisible = true
         installKeyMonitorIfNeeded()
         show(makeKey: !(passive || (hovering && !pinned)))
     }
@@ -524,6 +567,7 @@ final class FloatingBarPanel: ModaFloatingPanel {
         let target = placement(for: model.preferredSize)
         setFrame(target, display: true)
         contentView?.frame = CGRect(origin: .zero, size: target.size)
+        model.isPanelVisible = true
         installKeyMonitorIfNeeded()
         show(makeKey: true)
     }
@@ -554,6 +598,7 @@ final class FloatingBarPanel: ModaFloatingPanel {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
+        model.isPanelVisible = false
         orderOut(nil)
         model.reset()
     }
@@ -673,16 +718,27 @@ private struct FloatingBarView: View {
         .animation(ModaMotion.animation(ModaMotion.quick, reducedMotion: reducedMotion), value: model.mode)
         .animation(ModaMotion.animation(ModaMotion.quick, reducedMotion: reducedMotion), value: model.notice?.id)
         .onChange(of: model.focusSearchTrigger) {
-            if model.mode == .search { searchFocused = true }
+            if model.mode == .search { focusSearchAndMoveCaretToEnd() }
         }
         .onChange(of: search.panelHeight) { onLayoutChange() }
         .onChange(of: search.guideHeight) { onLayoutChange() }
-        .task {
+        .task(id: model.isPanelVisible && model.mode == .guide) {
+            guard model.isPanelVisible && model.mode == .guide else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 search.refreshAccess?()
             }
+        }
+    }
+
+    private func focusSearchAndMoveCaretToEnd() {
+        model.onRequestKeyFocus?()
+        searchFocused = true
+        DispatchQueue.main.async {
+            guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+            let end = (editor.string as NSString).length
+            editor.setSelectedRange(NSRange(location: end, length: 0))
         }
     }
 
@@ -841,7 +897,8 @@ private struct FloatingBarView: View {
             size: CGSize(width: width, height: height),
             onActivate: { intent in model.onActivate?(entry, intent) },
             onToggleFavorite: { model.onToggleFavorite?(entry.key) },
-            onMove: { section in model.onMoveEntry?(entry, section) }
+            onMove: { section in model.onMoveEntry?(entry, section) },
+            onQuickMenuVisibilityChange: { visible in model.onQuickMenuVisibilityChange?(visible) }
         )
     }
 
@@ -856,7 +913,10 @@ private struct FloatingBarView: View {
                     .font(.system(size: 15))
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
-                    .onSubmit { search.choose() }
+                    .onSubmit {
+                        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+                        search.choose()
+                    }
                 HStack(spacing: 2) {
                     if !search.query.isEmpty {
                         IconAction(title: tr("清空搜索"), symbol: "xmark.circle.fill") {
@@ -890,7 +950,7 @@ private struct FloatingBarView: View {
                 .foregroundStyle(ModaTheme.textSecondary)
                 Spacer()
                 if search.access == .limited {
-                    Button { search.showingGuide = true; model.mode = .guide; onLayoutChange() } label: {
+                    Button { model.switchToGuide() } label: {
                         Label(tr("仅部分 App"), systemImage: "lock.shield")
                     }
                     .buttonStyle(.plain)
@@ -913,7 +973,7 @@ private struct FloatingBarView: View {
             .padding(.horizontal, 14)
             .frame(height: SearchPanelLayout.footerHeight)
         }
-        .onAppear { searchFocused = true }
+        .onAppear { focusSearchAndMoveCaretToEnd() }
     }
 
     @ViewBuilder
@@ -1051,6 +1111,7 @@ private struct FloatingBarIconCell: View {
     let onActivate: (MenuClickIntent) -> Void
     let onToggleFavorite: () -> Void
     let onMove: (MenuSection) -> Void
+    let onQuickMenuVisibilityChange: (Bool) -> Void
     @ViewState private var hovered = false
 
     private var valueText: String {
@@ -1099,7 +1160,8 @@ private struct FloatingBarIconCell: View {
                 onActivate: onActivate,
                 onToggleFavorite: onToggleFavorite,
                 onMove: onMove,
-                onHoverChange: { hovered = $0 }
+                onHoverChange: { hovered = $0 },
+                onQuickMenuVisibilityChange: onQuickMenuVisibilityChange
             )
         )
         .help(tooltipText)
@@ -1166,6 +1228,7 @@ private struct IconClickOverlay: NSViewRepresentable {
     let onToggleFavorite: () -> Void
     let onMove: (MenuSection) -> Void
     let onHoverChange: (Bool) -> Void
+    let onQuickMenuVisibilityChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> IconClickView {
         let view = IconClickView()
@@ -1185,6 +1248,7 @@ private struct IconClickOverlay: NSViewRepresentable {
         view.onToggleFavorite = onToggleFavorite
         view.onMove = onMove
         view.onHoverChange = onHoverChange
+        view.onQuickMenuVisibilityChange = onQuickMenuVisibilityChange
     }
 }
 
@@ -1196,6 +1260,7 @@ private final class IconClickView: NSView {
     var onToggleFavorite: (() -> Void)?
     var onMove: ((MenuSection) -> Void)?
     var onHoverChange: ((Bool) -> Void)?
+    var onQuickMenuVisibilityChange: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -1258,6 +1323,8 @@ private final class IconClickView: NSView {
         let passItem = menu.addItem(withTitle: tr("打开原菜单"), action: #selector(passThroughOptionRight), keyEquivalent: "")
         passItem.image = NSImage(systemSymbolName: "cursorarrow.click", accessibilityDescription: nil)
         passItem.target = self
+        onQuickMenuVisibilityChange?(true)
+        defer { onQuickMenuVisibilityChange?(false) }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
@@ -1270,6 +1337,6 @@ private final class IconClickView: NSView {
     }
 
     @objc private func passThroughOptionRight() {
-        onActivate?(MenuClickIntent(right: true, modifiers: [.option]))
+        onActivate?(FloatingBarClickPolicy.originalMenuIntent())
     }
 }

@@ -7,10 +7,29 @@ import SwiftUI
 
 struct OnboardingStore {
     static let completedKey = "hasCompletedOnboarding.v1"
+    static let legacyUserKeys: [String] = [
+        "NSStatusItem Preferred Position modaBar.0",
+        "foldAtLaunch",
+        "delay",
+        "hover",
+        "modes",
+        "drawerLayouts",
+        "iconLayout.v1",
+        "confirmedLayout.v1",
+        "menuIconStyle",
+    ]
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        migrateExistingUserIfNeeded()
+    }
+
+    private func migrateExistingUserIfNeeded() {
+        guard defaults.object(forKey: Self.completedKey) == nil else { return }
+        if Self.legacyUserKeys.contains(where: { defaults.object(forKey: $0) != nil }) {
+            defaults.set(true, forKey: Self.completedKey)
+        }
     }
 
     var isCompleted: Bool {
@@ -27,13 +46,23 @@ struct OnboardingStore {
 @MainActor
 final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    private weak var permissionMonitor: PermissionMonitor?
     private let onFinish: (Bool) -> Void
 
-    init(onFinish: @escaping (Bool) -> Void) {
+    init(permissionMonitor: PermissionMonitor? = nil, onFinish: @escaping (Bool) -> Void) {
+        self.permissionMonitor = permissionMonitor
         self.onFinish = onFinish
     }
 
+    deinit {
+        let monitor = permissionMonitor
+        Task { @MainActor in
+            monitor?.stopPolling()
+        }
+    }
+
     func show(bar: BarController) {
+        permissionMonitor = bar.permissionMonitor
         if window == nil {
             let content = OnboardingView(
                 bar: bar,
@@ -70,11 +99,14 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        permissionMonitor?.stopPolling()
+        window?.delegate = nil
         window?.orderOut(nil)
         window = nil
     }
 
     private func complete(demo: Bool) {
+        permissionMonitor?.stopPolling()
         let win = window
         window = nil
         win?.delegate = nil
@@ -83,6 +115,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        permissionMonitor?.stopPolling()
         window = nil
         onFinish(false)
     }
@@ -137,10 +170,15 @@ private struct OnboardingView: View {
         .onAppear {
             bar.permissionMonitor.refresh()
         }
-        .onChange(of: step) { _, next in
+        .onDisappear {
+            bar.permissionMonitor.stopPolling()
+        }
+        .onChange(of: step) { previous, next in
             if next == 1 {
                 bar.permissionMonitor.refresh()
                 bar.permissionMonitor.startPolling(for: .accessibility, interval: 0.8, timeout: 120)
+            } else if previous == 1 {
+                bar.permissionMonitor.stopPolling()
             }
         }
     }

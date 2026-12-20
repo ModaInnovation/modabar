@@ -215,6 +215,65 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
+    /// Moves a single icon from the floating bar's Option+Right-click quick menu:
+    /// unfolds, reads live entries, performs the move, refreshes snapshot, and restores folded state.
+    func moveFromFloatingBar(
+        key: String,
+        to section: MenuSection,
+        finished: @escaping @MainActor (Bool, String?) -> Void
+    ) {
+        guard !busy, MenuAccess.current() == .full else {
+            finished(false, tr("当前正在整理或未授权，请稍后重试。"))
+            return
+        }
+        start { [weak self] in
+            guard let self else { return }
+            let wasFolded = self.strip.folded
+            self.strip.setFolded(false, revealHidden: true)
+            self.strip.prepareHidden()
+            defer {
+                if !Task.isCancelled && wasFolded {
+                    self.strip.setFolded(true)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let live = await self.snapshot() else {
+                if !Task.isCancelled {
+                    finished(false, tr("无法读取菜单栏，请展开系统菜单栏后重试。"))
+                }
+                return
+            }
+            guard let current = live.first(where: { $0.key == key && $0.canMove }) else {
+                finished(false, tr("这个图标位置固定或已移动，无法调整分区。"))
+                return
+            }
+            if current.section == section {
+                await self.cacheDrawer(live, editing: false)
+                finished(true, nil)
+                return
+            }
+            let move = LayoutMove(key: key, section: section, before: nil)
+            let before = self.layout
+            guard let updated = await self.apply(move), !Task.isCancelled else {
+                if !Task.isCancelled {
+                    finished(false, tr("无法确认位置，请刷新后重试。"))
+                }
+                return
+            }
+            if move.matches(updated) {
+                self.layout.remember(move)
+                self.layout.arranged.insert(key)
+                self.save(before: before)
+                self.confirm(updated)
+                await self.cacheDrawer(updated, editing: false)
+                finished(true, nil)
+            } else {
+                await self.cacheDrawer(updated, editing: false)
+                finished(false, tr("系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"))
+            }
+        }
+    }
+
     private func apply(_ move: LayoutMove) async -> [MenuEntry]? {
         guard var result = await snapshot() else { return nil }
         defer { if !Task.isCancelled { overflow.restore() } }

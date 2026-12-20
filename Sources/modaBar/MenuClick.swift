@@ -6,11 +6,25 @@ enum ClickDispatchPath: Equatable {
 }
 
 enum MenuClickPolicy {
-    static func preferredPath(intent: MenuClickIntent, hasValidElement: Bool, isOverflow: Bool) -> ClickDispatchPath {
-        guard !isOverflow, !intent.right, intent.flags.isEmpty, hasValidElement else {
+    static func preferredPath(
+        intent: MenuClickIntent,
+        hasValidElement: Bool,
+        isOverflow: Bool,
+        isVisibleInStatusBar: Bool
+    ) -> ClickDispatchPath {
+        guard !isOverflow, !intent.right, intent.flags.isEmpty, hasValidElement, isVisibleInStatusBar else {
             return .cgEventFallback
         }
         return .directAXPress
+    }
+
+    /// Strict confirmation for direct AXPress: never treat `.cannotComplete` timeout as success
+    /// unless a new menu/popover window actually appeared in the tracked region.
+    static func didAXPressSucceed(outcome: MenuEntry.AXPressOutcome, menuAppeared: Bool) -> Bool {
+        switch outcome {
+        case .failed: return false
+        case .cannotComplete, .succeeded: return menuAppeared
+        }
     }
 }
 
@@ -83,6 +97,21 @@ struct MenuTracking {
                   isMenu(layer: layer, owner: owner, target: pid, frame: frame, region: region) else { return nil }
             return window[kCGWindowNumber as String] as? CGWindowID
         })
+    }
+
+    func hasNewMenu() -> Bool {
+        !Self.windows(pid: pid, region: region).isSubset(of: existing)
+    }
+
+    func waitForNewMenu(timeout: TimeInterval = 0.18, pollInterval: TimeInterval = 0.03) async -> Bool {
+        let start = ProcessInfo.processInfo.systemUptime
+        while !Task.isCancelled {
+            if hasNewMenu() { return true }
+            if ProcessInfo.processInfo.systemUptime - start >= timeout { return false }
+            let nanos = UInt64(max(0.01, pollInterval) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+        }
+        return false
     }
 
     func waitForDismissal() async {

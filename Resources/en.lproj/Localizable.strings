@@ -291,3 +291,7 @@
 "常用偏好" = "Preferences";
 "鼠标停在箭头或刘海附近时自动展开第二菜单栏。" = "Automatically show the Second Menu Bar when hovering near the arrow or notch.";
 "点击「开始使用」后将为你收起图标，并在已授权时演示展开第二菜单栏。" = "Click Get Started to tuck your icons away and preview the Second Menu Bar if authorized.";
+"当前正在整理或未授权，请稍后重试。" = "Organizing is in progress or access is missing. Try again shortly.";
+"无法读取菜单栏，请展开系统菜单栏后重试。" = "Couldn’t read the menu bar. Show the menu bar and try again.";
+"这个图标位置固定或已移动，无法调整分区。" = "This icon is fixed or has moved and can’t be reassigned.";
+"已移至%@" = "Moved to %@";

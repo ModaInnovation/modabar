@@ -118,12 +118,26 @@ struct MenuEntry: Identifiable {
         return true
     }
 
-    func activate(timeout: CFTimeInterval = 1.5) -> Bool {
-        guard isAXTargetValid() else { return false }
+    enum AXPressOutcome: Equatable {
+        case succeeded
+        case cannotComplete
+        case failed
+    }
+
+    func performAXPress(timeout: CFTimeInterval = 0.45, checkValid: Bool = true) -> AXPressOutcome {
+        if checkValid && !isAXTargetValid() { return .failed }
         AXUIElementSetMessagingTimeout(element, Float(timeout))
         let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        switch result {
+        case .success: return .succeeded
+        case .cannotComplete: return .cannotComplete
+        default: return .failed
+        }
+    }
+
+    func activate(timeout: CFTimeInterval = 1.5) -> Bool {
         // 有些应用会等菜单跟踪结束才响应，超时后重复点击会立即合上菜单。
-        return result == .success || result == .cannotComplete
+        performAXPress(timeout: timeout, checkValid: true) != .failed
     }
 }
 

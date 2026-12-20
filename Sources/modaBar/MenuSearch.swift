@@ -57,6 +57,7 @@ final class MenuSearch: ObservableObject {
     var permission: (() -> Void)?
     var refreshAccess: (() -> Void)?
     var inline: (() -> Void)?
+    var isComposingText: (() -> Bool)?
     private var phonetics: [String: PhoneticIndex] = [:]
 
     var filtered: [Choice] {
@@ -123,7 +124,7 @@ final class MenuSearch: ObservableObject {
     }
 
     func choose() {
-        guard !showingGuide, !busy, message.isEmpty else { return }
+        guard !showingGuide, !busy, message.isEmpty, isComposingText?() != true else { return }
         let results = filtered
         guard results.indices.contains(selected) else { return }
         activate?(results[selected].entry)

@@ -166,13 +166,35 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         floatingBar.model.onMoveEntry = { [weak self] entry, section in
             guard let self else { return }
-            guard entry.canMove, self.access == .full else { return }
-            self.floatingBar.model.showNotice(tr("正在移动「%@」…", entry.shortName), tone: .info, duration: 2.0)
-            self.organizer.move(LayoutMove(key: entry.key, section: section, before: nil))
+            guard entry.canMove, self.access == .full else {
+                self.floatingBar.model.showNotice(tr("这个图标位置固定或已移动，无法调整分区。"), tone: .warning, duration: 2.0)
+                return
+            }
+            guard !self.organizer.busy else {
+                self.floatingBar.model.showNotice(tr("当前正在整理或未授权，请稍后重试。"), tone: .warning, duration: 2.0)
+                return
+            }
+            self.floatingBar.model.showNotice(tr("正在移动「%@」…", entry.shortName), tone: .info, duration: 4.0)
+            let display = self.panelDisplay
+            self.organizer.moveFromFloatingBar(key: entry.key, to: section) { [weak self] ok, error in
+                guard let self else { return }
+                if let display { self.refreshFloatingBarInPlace(on: display) }
+                if ok {
+                    self.floatingBar.model.showNotice(tr("已移至%@", section.title), tone: .success, duration: 2.0)
+                } else {
+                    self.floatingBar.model.showNotice(error ?? tr("无法确认位置，请刷新后重试。"), tone: .warning, duration: 2.5)
+                }
+            }
+        }
+        floatingBar.model.onQuickMenuVisibilityChange = { [weak self] visible in
+            self?.contextMenuVisible = visible
         }
         floatingBar.model.onModeChanged = { [weak self] nextMode in
             guard let self else { return }
             guard let display = self.panelDisplay else { return }
+            if self.presentation.isGuide && nextMode != .guide {
+                self.permissionMonitor.stopPolling()
+            }
             switch nextMode {
             case .search:
                 self.presentation = .search(display)
@@ -924,17 +946,31 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard let self else { return }
             var sent = false
             var selected: MenuEntry?
-            // 普通左键点击优先尝试 AXPress 直达，避免强制展开系统菜单栏、轮询与鼠标瞬移。
-            if let entry, shortcutKey == nil,
-               MenuClickPolicy.preferredPath(intent: intent, hasValidElement: true, isOverflow: entry.isOverflow) == .directAXPress {
-                let pressed = await Task.detached(priority: .userInitiated) {
-                    guard entry.isAXTargetValid() else { return false }
-                    return entry.activate(timeout: 0.45)
+            // 仅当未折叠且实时 AXFrame 确认位于可见状态栏区域内时，才允许直连 AXPress 并校验弹窗确实出现。
+            let statusRegion = display.statusRegion(primaryTop: primary.frame.maxY)
+            if let entry, shortcutKey == nil, !self.strip.folded, !entry.obscured, !entry.alwaysHidden {
+                let tracking = MenuTracking(pid: entry.pid, region: region)
+                let pressResult = await Task.detached(priority: .userInitiated) { () -> MenuEntry.AXPressOutcome? in
+                    guard let liveFrame = entry.currentFrame else { return nil }
+                    let mid = CGPoint(x: liveFrame.midX, y: liveFrame.midY)
+                    let isVisible = statusRegion.contains(mid)
+                    guard MenuClickPolicy.preferredPath(
+                        intent: intent,
+                        hasValidElement: true,
+                        isOverflow: entry.isOverflow,
+                        isVisibleInStatusBar: isVisible
+                    ) == .directAXPress else { return nil }
+                    guard entry.isAXTargetValid() else { return .failed }
+                    return entry.performAXPress(timeout: 0.45, checkValid: false)
                 }.value
                 guard !Task.isCancelled else { return }
-                if pressed {
-                    sent = true
-                    selected = entry
+                if let pressResult, pressResult != .failed {
+                    let appeared = await tracking.waitForNewMenu(timeout: 0.18)
+                    guard !Task.isCancelled else { return }
+                    if MenuClickPolicy.didAXPressSucceed(outcome: pressResult, menuAppeared: appeared) {
+                        sent = true
+                        selected = entry
+                    }
                 }
             }
             // 带修饰键、右键透传或 AXPress 失败/不支持时，降级走展开 + CGEvent 精确点击兜底。
@@ -1001,13 +1037,26 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
+    private func refreshFloatingBarInPlace(on display: Display) {
+        guard floatingBar.isVisible, usingDrawer, panelDisplay?.id == display.id,
+              floatingBar.model.mode == .icons else { return }
+        let originals = organizer.usesOriginals
+        let groups = quick.sections(drawerCache.entries)
+        let shown = groups.favorites + groups.recent + groups.other
+        floatingBar.model.updateSnapshotInPlace(
+            entries: shown,
+            images: originals ? drawerCache.images : [:],
+            favorites: groups.favorites.count,
+            recent: groups.recent.count,
+            favoriteKeys: Set(quick.favorites),
+            layout: drawerLayout(for: display)
+        )
+    }
+
     private func silentRefreshSnapshot(on display: Display) {
         guard access == .full, !organizer.busy, conflict == nil else { return }
         organizer.restore(owners: nil) { [weak self] in
-            guard let self else { return }
-            if self.floatingBar.isVisible, self.usingDrawer, self.panelDisplay?.id == display.id {
-                self.showDrawer(on: display, hoverTarget: self.activeHover)
-            }
+            self?.refreshFloatingBarInPlace(on: display)
         }
     }
 
@@ -1062,17 +1111,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         overflow.restore()
         pendingScan?.cancel()
         pendingScan = nil
+        let wasGuide = presentation.isGuide
         readGeneration += 1
-        for monitor in [mouseMonitor, localMouseMonitor, escapeMonitor, localEscapeMonitor].compactMap({ $0 }) {
-            NSEvent.removeMonitor(monitor)
-        }
-        mouseMonitor = nil
-        localMouseMonitor = nil
-        escapeMonitor = nil
-        localEscapeMonitor = nil
+        removePanelMonitors()
         activeHover = hover
         pinned = false
         if floatingBar.isVisible { floatingBar.hide() }
+        if wasGuide && !next.isGuide { permissionMonitor.stopPolling() }
         presentation = next
         switch next {
         case .drawer: strip.panelCloseTitle = tr("收起第二菜单栏")
@@ -1085,7 +1130,35 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
+    static func shouldDismissOnOutsideClick(pinned: Bool, contextMenuVisible: Bool, awaitingGrant: Bool) -> Bool {
+        !pinned && !contextMenuVisible && !awaitingGrant
+    }
+
+    private func removePanelMonitors() {
+        for monitor in [mouseMonitor, localMouseMonitor, escapeMonitor, localEscapeMonitor].compactMap({ $0 }) {
+            NSEvent.removeMonitor(monitor)
+        }
+        mouseMonitor = nil
+        localMouseMonitor = nil
+        escapeMonitor = nil
+        localEscapeMonitor = nil
+    }
+
+    var activePanelMonitorCount: Int {
+        [mouseMonitor, localMouseMonitor, escapeMonitor, localEscapeMonitor].compactMap({ $0 }).count
+    }
+
+    func installMonitorsForTesting(presentation next: BarPresentation) {
+        presentation = next
+        monitorPanel()
+    }
+
+    func clearMonitorsForTesting() {
+        removePanelMonitors()
+    }
+
     private func monitorPanel() {
+        removePanelMonitors()
         if panelDisplay == nil || usingDrawer || presentation.isActivating {
             escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 if event.keyCode == 53 { self?.collapse() }
@@ -1099,7 +1172,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         guard !presentation.isActivating else { return }
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, !self.contextMenuVisible, !self.floatingBar.model.search.awaitingGrant else { return }
+            guard let self,
+                  Self.shouldDismissOnOutsideClick(
+                    pinned: self.pinned,
+                    contextMenuVisible: self.contextMenuVisible,
+                    awaitingGrant: self.floatingBar.model.search.awaitingGrant
+                  ) else { return }
             let point = NSEvent.mouseLocation
             if let display = self.displays.first(where: { $0.menuRegion.containsPointer(point) }) {
                 // 按钮松开时才执行切换。不要在同一次按下事件中先收起。
@@ -1109,11 +1187,22 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             self.dismissPanel()
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .rightMouseUp]) { [weak self] event in
-            guard let self, let settings = self.settings, event.window === settings else { return event }
+            guard let self,
+                  Self.shouldDismissOnOutsideClick(
+                    pinned: self.pinned,
+                    contextMenuVisible: self.contextMenuVisible,
+                    awaitingGrant: self.floatingBar.model.search.awaitingGrant
+                  ),
+                  let settings = self.settings, event.window === settings else { return event }
             let generation = self.readGeneration
             // 等设置页按钮处理本次点击，避免先关闭再被同一个按钮重新打开。
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.readGeneration == generation else { return }
+                guard let self, self.readGeneration == generation,
+                      Self.shouldDismissOnOutsideClick(
+                        pinned: self.pinned,
+                        contextMenuVisible: self.contextMenuVisible,
+                        awaitingGrant: self.floatingBar.model.search.awaitingGrant
+                      ) else { return }
                 self.dismissPanel()
             }
             return event
