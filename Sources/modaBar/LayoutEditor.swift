@@ -99,7 +99,7 @@ struct LayoutEditor: View {
             }
             .buttonStyle(ActionStyle())
             .keyboardShortcut("z", modifiers: .command)
-            .disabled(!organizer.canUndo || (organizer.busy && !organizer.batchQueue.canUndoLocally))
+            .disabled(!organizer.canUndo || organizer.isSyncing || (organizer.busy && !organizer.batchQueue.canUndoLocally))
             .help(tr("撤销上次排列"))
             .accessibilityLabel(tr("撤销上次排列"))
 
@@ -187,7 +187,7 @@ struct LayoutEditor: View {
                 }
                 .buttonStyle(ActionStyle())
                 Button(tr("重试")) {
-                    organizer.applyPendingMoves()
+                    organizer.retryPendingMoves()
                 }
                 .buttonStyle(ActionStyle(prominent: true))
             }

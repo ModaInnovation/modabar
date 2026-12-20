@@ -17,6 +17,38 @@ struct LayoutBatchQueue {
         undoStack.removeAll()
     }
 
+    /// Updates `baselineEntries` to the latest confirmed live snapshot (matching fresh `UUID`/frame/element)
+    /// while strictly preserving the user's optimistic section assignments and order.
+    /// This prevents mid-sync edits from being overwritten and ensures only unapplied moves remain in the diff.
+    mutating func rebaseBaseline(_ confirmed: [MenuEntry]) {
+        baselineEntries = confirmed
+        let confirmedByKey = Dictionary(grouping: confirmed, by: \.key)
+        var usedIDs = Set<UUID>()
+        var merged: [MenuEntry] = []
+
+        for existing in optimisticEntries {
+            if let candidates = confirmedByKey[existing.key],
+               let fresh = candidates.first(where: { !usedIDs.contains($0.id) }) {
+                var updated = fresh
+                updated.inDrawer = existing.inDrawer
+                updated.alwaysHidden = existing.alwaysHidden
+                usedIDs.insert(updated.id)
+                merged.append(updated)
+            } else if !existing.canMove {
+                // Keep non-movable entries only when still present in confirmed snapshot.
+                continue
+            }
+        }
+
+        // Append any newly discovered live entries not yet present in the optimistic list.
+        for item in confirmed where !usedIDs.contains(item.id) {
+            merged.append(item)
+            usedIDs.insert(item.id)
+        }
+
+        optimisticEntries = merged
+    }
+
     /// Reorders `move.key` immediately in `optimisticEntries` without touching the system menu bar.
     /// Returns the updated optimistic list, or `nil` if the move is a no-op or invalid.
     @discardableResult
@@ -83,9 +115,25 @@ struct LayoutBatchQueue {
             list.filter { $0.section == section && $0.canMove }.map(\.key)
         }
 
+        // First move items whose target section changed (walking right-to-left so anchors land first).
+        // This prevents items leaving a section (e.g. drawer -> hidden) from causing redundant drags in the source section.
         for section in MenuSection.allCases {
             let desired = movableKeys(in: optimisticEntries, section: section)
-            // Walk right-to-left so each item's `before` anchor is already placed in its final slot.
+            for (index, key) in desired.enumerated().reversed() {
+                let currentSection = simulated.first(where: { $0.key == key && $0.canMove })?.section
+                guard currentSection != nil, currentSection != section else { continue }
+                let before = desired.dropFirst(index + 1).first { candidate in
+                    simulated.first(where: { $0.key == candidate && $0.canMove })?.section == section
+                }
+                let move = LayoutMove(key: key, section: section, before: before)
+                moves.append(move)
+                simulated = Self.applying(move, to: simulated)
+            }
+        }
+
+        // Then reconcile intra-section ordering right-to-left, emitting only moves that still do not match.
+        for section in MenuSection.allCases {
+            let desired = movableKeys(in: optimisticEntries, section: section)
             for (index, key) in desired.enumerated().reversed() {
                 let before = index + 1 < desired.count ? desired[index + 1] : nil
                 let move = LayoutMove(key: key, section: section, before: before)

@@ -50,6 +50,7 @@ final class MenuOrganizer: ObservableObject {
     private var restoreGeneration = 0
     private var expandedSnapshotReady = false
     private var lastCollapsedSignature: String?
+    private var stripRestoreTarget: (folded: Bool, showingAll: Bool)?
     private var repositoryCancellable: AnyCancellable?
     private var preferencesCancellable: AnyCancellable?
 
@@ -87,6 +88,10 @@ final class MenuOrganizer: ObservableObject {
 
     var configured: Bool { !layout.order.isEmpty }
     var canUndo: Bool { batchQueue.canUndoLocally || previous != nil }
+    var isSyncing: Bool {
+        if case .syncing = syncState { return true }
+        return false
+    }
     var newItems: MenuSection? {
         get { layout.newItems }
         set { layout.newItems = newValue; save() }
@@ -117,13 +122,42 @@ final class MenuOrganizer: ObservableObject {
         busy = false
         message = ""
         syncState = .idle
+        restoreStripIfNeeded()
         batchQueue.syncBaseline(repository.entries)
+    }
+
+    /// Cancels any pending 600ms debounce or in-flight sync, restores the menu bar strip,
+    /// and discards uncommitted optimistic drags so UI stays aligned with the real menu bar.
+    func discardAndCancel() {
+        let hadPending = batchQueue.isDirty || batchQueue.canUndoLocally
+        let baseline = batchQueue.baselineEntries
+        cancel()
+        if hadPending && !baseline.isEmpty {
+            repository.applyOptimisticEntries(baseline)
+            batchQueue.syncBaseline(baseline)
+        }
     }
 
     func clearForStop() {
         cancel()
         repository.clear()
         batchQueue.syncBaseline([])
+    }
+
+    private func beginTemporaryReveal() {
+        if stripRestoreTarget == nil {
+            stripRestoreTarget = (folded: strip.folded, showingAll: strip.showingAll)
+        }
+        if strip.folded || !strip.showingAll {
+            strip.setFolded(false, revealHidden: true)
+            strip.prepareHidden()
+        }
+    }
+
+    private func restoreStripIfNeeded() {
+        guard let target = stripRestoreTarget else { return }
+        stripRestoreTarget = nil
+        strip.setFolded(target.folded, revealHidden: target.showingAll)
     }
 
     private func geometry() -> MenuGeometry? {
@@ -174,15 +208,16 @@ final class MenuOrganizer: ObservableObject {
         return entries
     }
 
-    private func start(_ action: @escaping @MainActor () async -> Void) {
+    private func start(_ action: @escaping @MainActor (Int) async -> Void) {
         work?.cancel()
         generation += 1
         let revision = generation
         busy = true
         message = ""
         work = Task { [weak self] in
-            await action()
+            await action(revision)
             guard let self, self.generation == revision else { return }
+            self.restoreStripIfNeeded()
             self.busy = false
             self.work = nil
         }
@@ -204,17 +239,12 @@ final class MenuOrganizer: ObservableObject {
         guard !busy else { return }
         batchSyncTask?.cancel()
         batchSyncTask = nil
-        start { [weak self] in
+        start { [weak self] revision in
             guard let self else { return }
-            let wasFolded = self.strip.folded
-            let wasShowingAll = self.strip.showingAll
-            if wasFolded || !wasShowingAll {
-                self.strip.setFolded(false, revealHidden: true)
-                self.strip.prepareHidden()
-            }
+            self.beginTemporaryReveal()
             defer {
-                if !Task.isCancelled && wasFolded {
-                    self.strip.setFolded(true)
+                if self.generation == revision {
+                    self.restoreStripIfNeeded()
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(850), initialDelay: .milliseconds(60))
@@ -250,7 +280,11 @@ final class MenuOrganizer: ObservableObject {
             captured = icons
         }
         repository.update(entries: resolved, images: captured, includesHidden: true, replaceImages: captured.isEmpty && !usesOriginals)
-        batchQueue.syncBaseline(resolved)
+        if batchQueue.isDirty {
+            batchQueue.rebaseBaseline(resolved)
+        } else {
+            batchQueue.syncBaseline(resolved)
+        }
         didRestore?(resolved, repository.images)
     }
 
@@ -334,6 +368,7 @@ final class MenuOrganizer: ObservableObject {
 
     /// Reverts the last optimistic drag edit in 0ms, or restores the previous confirmed layout when idle.
     func undo() {
+        guard !isSyncing else { return }
         if batchQueue.canUndoLocally {
             batchSyncTask?.cancel()
             batchSyncTask = nil
@@ -367,6 +402,16 @@ final class MenuOrganizer: ObservableObject {
         message = ""
     }
 
+    /// Retries syncing the remaining uncommitted optimistic target moves after a partial failure.
+    func retryPendingMoves() {
+        guard !isSyncing, batchQueue.isDirty else {
+            syncState = .idle
+            return
+        }
+        repository.applyOptimisticEntries(batchQueue.optimisticEntries)
+        applyPendingMoves()
+    }
+
     private func flushPendingMoves() {
         guard !busy else {
             // Re-schedule once current system operation finishes.
@@ -381,16 +426,12 @@ final class MenuOrganizer: ObservableObject {
         let total = diff.count
         syncState = .syncing(completed: 0, total: total)
 
-        start { [weak self] in
+        start { [weak self] revision in
             guard let self else { return }
-            let wasFolded = self.strip.folded
-            if wasFolded || !self.strip.showingAll {
-                self.strip.setFolded(false, revealHidden: true)
-                self.strip.prepareHidden()
-            }
+            self.beginTemporaryReveal()
             defer {
-                if !Task.isCancelled && wasFolded {
-                    self.strip.setFolded(true)
+                if self.generation == revision {
+                    self.restoreStripIfNeeded()
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
@@ -403,6 +444,8 @@ final class MenuOrganizer: ObservableObject {
                 return
             }
 
+            // Rebase baseline onto the live snapshot while keeping all optimistic intents intact.
+            self.batchQueue.rebaseBaseline(entries)
             let before = self.layout
             var completed = 0
             for move in diff {
@@ -414,9 +457,17 @@ final class MenuOrganizer: ObservableObject {
                 }
                 guard let updated = await self.apply(move), !Task.isCancelled else {
                     if !Task.isCancelled {
+                        // Refresh baseline and canvas to true physical state while keeping retry target in batchQueue.
+                        if let live = await self.snapshot() {
+                            entries = live
+                        }
+                        self.batchQueue.rebaseBaseline(entries)
+                        let resolvedLive = self.layout.resolved(entries)
+                        self.repository.update(entries: resolvedLive, includesHidden: true)
+                        let remaining = max(1, self.batchQueue.pendingDiffMoves().count)
                         let msg = "无法确认位置，请重试或撤销。"
                         self.message = msg
-                        self.syncState = .failed(message: msg, remaining: total - completed)
+                        self.syncState = .failed(message: msg, remaining: remaining)
                     }
                     return
                 }
@@ -425,27 +476,36 @@ final class MenuOrganizer: ObservableObject {
                     self.layout.remember(move)
                     self.layout.arranged.insert(move.key)
                     self.save(before: completed == 0 ? before : nil)
+                    self.batchQueue.rebaseBaseline(entries)
                     completed += 1
                     self.syncState = .syncing(completed: completed, total: total)
                 } else {
-                    let msg = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
-                    self.message = msg
-                    self.syncState = .failed(message: msg, remaining: total - completed)
-                    await self.show(entries)
+                    // System refused target placement: display real physical state, keep retry target in batchQueue.
+                    self.batchQueue.rebaseBaseline(entries)
+                    let resolvedLive = self.layout.resolved(entries)
+                    self.repository.update(entries: resolvedLive, includesHidden: true)
+                    let remaining = self.batchQueue.pendingDiffMoves().count
+                    if remaining > 0 {
+                        let msg = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
+                        self.message = msg
+                        self.syncState = .failed(message: msg, remaining: remaining)
+                    } else {
+                        self.syncState = .idle
+                    }
                     return
                 }
             }
             self.confirm(entries)
-            if self.batchQueue.pendingDiffMoves() == diff {
+            self.batchQueue.rebaseBaseline(entries)
+            let remainingDiff = self.batchQueue.pendingDiffMoves()
+            if remainingDiff.isEmpty {
                 self.syncState = .idle
                 await self.show(entries)
             } else {
                 // User queued additional edits while syncing; keep optimistic state and schedule next batch.
-                let remainingCount = self.batchQueue.pendingCount
-                self.syncState = remainingCount > 0 ? .pending(count: remainingCount) : .idle
-                if remainingCount > 0 {
-                    self.scheduleBatchSync()
-                }
+                self.repository.applyOptimisticEntries(self.batchQueue.optimisticEntries)
+                self.syncState = .pending(count: remainingDiff.count)
+                self.scheduleBatchSync()
             }
         }
     }
@@ -461,14 +521,12 @@ final class MenuOrganizer: ObservableObject {
             finished(false, tr("当前正在整理或未授权，请稍后重试。"))
             return
         }
-        start { [weak self] in
+        start { [weak self] revision in
             guard let self else { return }
-            let wasFolded = self.strip.folded
-            self.strip.setFolded(false, revealHidden: true)
-            self.strip.prepareHidden()
+            self.beginTemporaryReveal()
             defer {
-                if !Task.isCancelled && wasFolded {
-                    self.strip.setFolded(true)
+                if self.generation == revision {
+                    self.restoreStripIfNeeded()
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
@@ -511,7 +569,7 @@ final class MenuOrganizer: ObservableObject {
 
     private func apply(_ move: LayoutMove) async -> [MenuEntry]? {
         guard var result = await snapshot() else { return nil }
-        defer { if !Task.isCancelled { overflow.restore() } }
+        defer { overflow.restore() }
         if result.contains(where: { $0.isOverflow && !$0.overflowExpanded }),
            let control = result.first(where: \.isOverflow), let primary = Display.current().first,
            let display = Display.current().first(where: { $0.quartzBar(primaryTop: primary.frame.maxY).intersects(control.frame) }) {
@@ -555,16 +613,12 @@ final class MenuOrganizer: ObservableObject {
         guard !busy, !repository.entries.isEmpty else { return }
         batchSyncTask?.cancel()
         batchSyncTask = nil
-        start { [weak self] in
+        start { [weak self] revision in
             guard let self else { return }
-            let wasFolded = self.strip.folded
-            if wasFolded || !self.strip.showingAll {
-                self.strip.setFolded(false, revealHidden: true)
-                self.strip.prepareHidden()
-            }
+            self.beginTemporaryReveal()
             defer {
-                if !Task.isCancelled && wasFolded {
-                    self.strip.setFolded(true)
+                if self.generation == revision {
+                    self.restoreStripIfNeeded()
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
@@ -606,12 +660,14 @@ final class MenuOrganizer: ObservableObject {
         guard !busy, MenuAccess.current() == .full else { finished(); return }
         restoreGeneration += 1
         let restoreRevision = restoreGeneration
-        start { [weak self] in
+        start { [weak self] revision in
             guard let self else { return }
             let silently = self.strip.folded && !editing
             defer {
+                if self.generation == revision {
+                    self.restoreStripIfNeeded()
+                }
                 if !Task.isCancelled, self.restoreGeneration == restoreRevision {
-                    if silently { self.strip.setFolded(true) }
                     finished()
                 }
             }
@@ -632,8 +688,7 @@ final class MenuOrganizer: ObservableObject {
                     }
                 }
             }
-            self.strip.setFolded(false, revealHidden: true)
-            self.strip.prepareHidden()
+            self.beginTemporaryReveal()
             await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
                   var entries = await self.snapshot() else { return }

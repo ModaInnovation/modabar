@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ModaAppCore
 import ModaDesign
 import ModaDiagnostics
@@ -25,12 +26,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var inlineDisplay: Display? { coordinator.inlineDisplay }
     private var usingDrawer: Bool { coordinator.usingDrawer }
     private var guideOnly: Bool { coordinator.guideOnly }
-    @Published private(set) var editingLayout = false {
-        didSet { settings?.isMovableByWindowBackground = !editingLayout }
-    }
     @Published private(set) var conflict: String?
     @Published var page = SettingsPage.menuBar {
-        didSet { if page != .menuBar && editingLayout { editingLayout = false } }
+        didSet {
+            settings?.isMovableByWindowBackground = (page != .menuBar)
+        }
     }
     @Published private(set) var access = MenuAccess.current()
     let loginItem = LoginItemController()
@@ -106,10 +106,17 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         set { coordinator.contextMenuVisible = newValue }
     }
     private var readGeneration = 0
+    private var cancellables = Set<AnyCancellable>()
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     override init() {
         super.init()
+        preferences.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        coordinator.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         preferences.onDelayChanged = { [weak self] in self?.scheduleFold() }
         preferences.onHoverChanged = { [weak self] in self?.monitorHover() }
         preferences.onPauseFullScreenChanged = { [weak self] in self?.refreshHoverEnvironment() }
@@ -319,7 +326,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 guard let self else { return }
                 self.strip.syncOrder()
-                if self.editingLayout && self.access == .full { self.organizer.refresh(adopt: true) }
+                if self.page == .menuBar && self.access == .full { self.organizer.refresh(adopt: true) }
                 else if !self.strip.folded, let display = self.inlineDisplay ?? self.targetDisplay {
                     self.evaluateSpace(on: display, refresh: true)
                 }
@@ -423,7 +430,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             showDrawer(on: display, hoverTarget: activeHover)
         }
         guard conflict == nil, access == .full else { return }
-        if editingLayout && organizer.items.contains(where: { !live.contains($0.pid) }) {
+        if page == .menuBar && organizer.items.contains(where: { !live.contains($0.pid) }) {
             organizer.refresh()
         }
         let launched = NSWorkspace.shared.runningApplications.filter {
@@ -462,9 +469,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard !owners.isEmpty else { return }
             let wasFolded = self.folded
             let restoreOwners = self.organizer.configured || self.quick.previewNew ? owners : nil
-            self.organizer.restore(owners: restoreOwners, editing: self.editingLayout) { [weak self] in
+            self.organizer.restore(owners: restoreOwners, editing: false) { [weak self] in
                 guard let self else { return }
-                self.strip.setFolded(wasFolded, revealHidden: self.editingLayout)
+                self.strip.setFolded(wasFolded)
             }
         }
     }
@@ -512,7 +519,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         environmentCheck?.cancel()
         clearIndicators()
         foldTimer?.invalidate()
-        editingLayout = false
     }
 
     @objc private func screenChanged() {
@@ -538,14 +544,14 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard conflict == nil else { return }
         strip.prepare(displays: updated)
         if organizer.busy { organizer.cancel() }
-        strip.setFolded(wasFolded, revealHidden: editingLayout)
+        strip.setFolded(wasFolded)
         hoverTracker = HoverTracker()
         refreshHoverEnvironment()
         displayRecovery = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let self, self.displays == updated, self.conflict == nil,
                   self.panelDisplay == nil, !self.organizer.busy, MenuAccess.current() == .full else { return }
-            if self.editingLayout { self.organizer.refresh(); return }
+            if self.page == .menuBar && self.settings?.isVisible == true { self.organizer.refresh(); return }
             let finish = { @MainActor [weak self] in
                 guard let self else { return }
                 self.strip.setFolded(self.folded)
@@ -583,7 +589,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if inlineDisplay == nil { coordinator.setPresentation(.inline(display)) }
         checkingSpace = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled, let self, !self.folded, !self.editingLayout, self.panelDisplay == nil,
+            guard !Task.isCancelled, let self, !self.folded, self.panelDisplay == nil,
                   MenuAccess.current() == .full else { return }
             let region = display.quartzBar(primaryTop: top)
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -629,12 +635,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         )
         repository.clear()
         if usingDrawer || presentation.isActivating || presentation.showsAll { collapse() }
-        if editingLayout || organizer.busy {
+        if organizer.busy {
             organizer.cancel()
-            strip.setFolded(folded, revealHidden: editingLayout)
-            if editingLayout && access == .full { organizer.refresh() }
+            strip.setFolded(folded)
         }
-        if updated == .full && !editingLayout && (guideOnly || panelDisplay == nil) {
+        if updated == .full && (guideOnly || panelDisplay == nil) {
             if guideOnly { dismissPanel() }
             guard conflict == nil else { return }
             // 首次授权时建立快照，以后点第二菜单栏无需临时展开系统菜单栏。
@@ -747,12 +752,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func revealInline(animatedOn display: Display? = nil) {
         guard conflict == nil else { return }
         launching?.cancel()
-        if !editingLayout { organizer.cancel() }
+        if organizer.busy || organizer.batchQueue.isDirty { organizer.discardAndCancel() }
         transition(to: .inline(display))
         clearIndicators()
         scheduleFold()
         guard let display, let top = displays.first?.frame.maxY, strip.folded, let region = revealRegion(on: display) else {
-            strip.setFolded(false, revealHidden: editingLayout)
+            strip.setFolded(false)
             if let display { evaluateSpace(on: display, refresh: true) }
             return
         }
@@ -769,10 +774,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     func collapse() {
         guard conflict == nil else { return }
         launching?.cancel()
-        if !organizer.busy && !organizer.batchQueue.isDirty {
-            organizer.cancel()
+        if organizer.busy || organizer.batchQueue.isDirty || organizer.batchQueue.canUndoLocally {
+            organizer.discardAndCancel()
         }
-        editingLayout = false
         transition(to: .folded)
         strip.setFolded(true)
         hoverTracker.suppress(currentHoverTarget())
@@ -1314,7 +1318,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private func scheduleFold() {
         foldTimer?.invalidate()
-        guard !folded, !editingLayout, foldDelay > 0, conflict == nil, activeHover == nil else { return }
+        guard !folded, foldDelay > 0, conflict == nil, activeHover == nil else { return }
         autoFold.reset(now: now, delay: foldDelay)
         let timer = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkFold() }
@@ -1527,7 +1531,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             ) {
                 SettingsView(bar: self).appLocale()
             }
-            window.isMovableByWindowBackground = !editingLayout
+            window.isMovableByWindowBackground = (page != .menuBar)
             window.delegate = self
             settings = window
         }
@@ -1570,7 +1574,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     func windowWillClose(_ notification: Notification) {
         shortcuts.cancel()
-        if panelDisplay != nil || editingLayout { collapse() }
+        organizer.discardAndCancel()
+        if panelDisplay != nil { collapse() }
         DispatchQueue.main.async { [weak self] in
             guard self?.settings?.isVisible != true else { return }
             NSApp.setActivationPolicy(.accessory)
@@ -1595,7 +1600,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         add(tr("第二菜单栏"), "menubar.dock.rectangle", #selector(drawerFromMenu))
         add(tr("临时显示全部图标"), "eye", #selector(showAllTemporarily))
         add(tr("搜索菜单栏图标…"), "magnifyingglass", #selector(findFromMenu))
-        add(editingLayout ? tr("完成整理并收起") : tr("整理图标…"), editingLayout ? "checkmark" : "slider.horizontal.3", #selector(editFromMenu))
+        add(tr("整理图标…"), "slider.horizontal.3", #selector(editFromMenu))
         menu.addItem(.separator())
         add(tr("modaBar 设置…"), "gearshape", #selector(settingsFromMenu), key: ",")
         let update = UpdateCenter.shared.availableVersion.map { tr("更新至 %@…", $0) } ?? tr("检测更新…")
@@ -1609,9 +1614,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     @objc private func showAllTemporarily() {
         guard conflict == nil, let display = targetDisplay else { return }
-        if editingLayout { collapse() }
         launching?.cancel()
-        organizer.cancel()
+        organizer.discardAndCancel()
         transition(to: .all(display))
         clearIndicators()
         strip.setFolded(false, revealHidden: true)

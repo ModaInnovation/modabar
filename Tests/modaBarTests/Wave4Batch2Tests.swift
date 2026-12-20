@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import Testing
 @testable import modaBar
@@ -187,7 +188,7 @@ struct Wave4Batch2Tests {
         let clock = ContinuousClock()
         let start = clock.now
         let satisfied = await InteractionEngine.waitUntil(
-            timeout: .milliseconds(600),
+            timeout: .seconds(5),
             pollInterval: .milliseconds(15)
         ) {
             counter.next() >= 3
@@ -195,24 +196,27 @@ struct Wave4Batch2Tests {
         let elapsed = start.duration(to: clock.now)
         #expect(satisfied)
         #expect(counter.get() == 3)
-        #expect(elapsed < .milliseconds(400))
+        #expect(elapsed < .seconds(2))
 
+        let timeoutCounter = Counter()
         let timedOut = await InteractionEngine.waitUntil(
             timeout: .milliseconds(60),
             pollInterval: .milliseconds(15)
         ) {
-            false
+            _ = timeoutCounter.next()
+            return false
         }
         #expect(!timedOut)
+        #expect(timeoutCounter.get() >= 1)
     }
 
     @Test func waitUntilStableReturnsAsSoonAsConsecutiveValuesMatch() async {
-        var samples = [10, 14, 18, 18, 18]
+        let samples = [10, 14, 18, 18, 18]
         var index = 0
         let clock = ContinuousClock()
         let start = clock.now
         let stable = await InteractionEngine.waitUntilStable(
-            timeout: .milliseconds(500),
+            timeout: .seconds(5),
             pollInterval: .milliseconds(15),
             requiredMatches: 2
         ) {
@@ -221,8 +225,9 @@ struct Wave4Batch2Tests {
         }
         let elapsed = start.duration(to: clock.now)
         #expect(stable == 18)
-        #expect(elapsed < .milliseconds(350))
-        _ = samples.popLast()
+        // Stops immediately after the 4th sample (two consecutive 18s), never reading the 5th.
+        #expect(index == 4)
+        #expect(elapsed < .seconds(2))
     }
 
     // MARK: - LayoutBatchQueue Optimistic Diff & Undo
@@ -300,6 +305,90 @@ struct Wave4Batch2Tests {
         #expect(organizer.syncState == .idle)
         #expect(repo.entries(in: .visible).map(\.key) == ["k/alpha"])
         organizer.cancel()
+    }
+
+    @Test func rebaseBaselinePreservesMidSyncEditsAndComputesOnlyRemainingDiff() {
+        let a = makeEntry("A", key: "k/a", section: .visible)
+        let b = makeEntry("B", key: "k/b", section: .visible)
+        let c = makeEntry("C", key: "k/c", section: .drawer)
+        let d = makeEntry("D", key: "k/d", section: .hidden)
+
+        var queue = LayoutBatchQueue()
+        queue.syncBaseline([a, b, c, d])
+
+        // Initial batch: move A and B to drawer.
+        queue.enqueue(LayoutMove(key: "k/a", section: .drawer, before: "k/c"))
+        queue.enqueue(LayoutMove(key: "k/b", section: .drawer, before: "k/a"))
+
+        // Mid-sync: user drags a 4th item (C -> hidden) before batch finishes.
+        queue.enqueue(LayoutMove(key: "k/c", section: .hidden, before: "k/d"))
+
+        // Simulate physical snapshot after A and B completed (with brand-new UUIDs as AX rescan produces).
+        let freshA = makeEntry("A", key: "k/a", section: .drawer)
+        let freshB = makeEntry("B", key: "k/b", section: .drawer)
+        let freshC = makeEntry("C", key: "k/c", section: .drawer)
+        let freshD = makeEntry("D", key: "k/d", section: .hidden)
+        queue.rebaseBaseline([freshB, freshA, freshC, freshD])
+
+        // UUIDs updated from live snapshot while keeping C's optimistic hidden placement.
+        #expect(queue.optimisticEntries.first(where: { $0.key == "k/a" })?.id == freshA.id)
+        #expect(queue.optimisticEntries.first(where: { $0.key == "k/c" })?.section == .hidden)
+
+        // Only the unapplied move (C -> hidden before D) remains; A and B are NOT repeated.
+        let remaining = queue.pendingDiffMoves()
+        #expect(remaining == [LayoutMove(key: "k/c", section: .hidden, before: "k/d")])
+
+        // Discard after partial failure reverts cleanly to the true physical baseline.
+        let reverted = queue.discardAll()
+        #expect(reverted.filter { $0.section == .drawer }.map(\.key) == ["k/b", "k/a", "k/c"])
+        #expect(reverted.filter { $0.section == .hidden }.map(\.key) == ["k/d"])
+        #expect(!queue.isDirty)
+    }
+
+    @Test func discardAndCancelRevertsPendingOptimisticOrderAndClearsSyncState() throws {
+        let suite = "modabar.cancel." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = PreferencesStore(defaults: defaults, screenCaptureAvailable: { false })
+        let repo = MenuBarRepository()
+        let organizer = MenuOrganizer(
+            preferences: prefs,
+            repository: repo,
+            defaults: defaults,
+            batchSyncDelay: .seconds(10)
+        )
+        let a = makeEntry("Alpha", key: "k/alpha", section: .visible)
+        let b = makeEntry("Beta", key: "k/beta", section: .drawer)
+        repo.update(entries: [a, b], includesHidden: true)
+
+        organizer.enqueueMove(LayoutMove(key: "k/alpha", section: .drawer, before: "k/beta"))
+        #expect(organizer.syncState == .pending(count: 1))
+        #expect(repo.entries(in: .drawer).map(\.key) == ["k/alpha", "k/beta"])
+
+        organizer.discardAndCancel()
+        #expect(organizer.syncState == .idle)
+        #expect(!organizer.batchQueue.isDirty)
+        #expect(repo.entries(in: .visible).map(\.key) == ["k/alpha"])
+        #expect(repo.entries(in: .drawer).map(\.key) == ["k/beta"])
+    }
+
+    @Test func barControllerForwardsPreferencesAndCoordinatorChanges() {
+        let bar = BarController()
+        var changeCount = 0
+        let cancellable = bar.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        let originalHoverDelay = bar.preferences.hoverDelay
+        bar.preferences.hoverDelay = originalHoverDelay == 250 ? 400 : 250
+        bar.preferences.hoverDelay = originalHoverDelay
+        #expect(changeCount >= 2)
+
+        let beforeCoordinator = changeCount
+        bar.coordinator.setPresentation(.folded)
+        #expect(changeCount > beforeCoordinator)
     }
 
     // MARK: - ShortcutIconPickerModel

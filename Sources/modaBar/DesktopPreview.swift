@@ -55,7 +55,6 @@ struct DesktopPreview: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
         .animation(reducedMotion ? nil : .snappy(duration: 0.32), value: folded)
-        .animation(reducedMotion ? nil : .easeInOut(duration: 0.22), value: bar.editingLayout)
         .onChange(of: bar.conflict) { demoFolded = false }
     }
 
@@ -83,9 +82,6 @@ struct DesktopPreview: View {
             .mask(alignment: .trailing) {
                 Rectangle().scaleEffect(x: folded || panel ? 0 : 1, anchor: .trailing)
             }
-            .overlay(alignment: .bottom) {
-                if bar.editingLayout { zone(tr("收纳区")).offset(y: 37) }
-            }
             HStack(spacing: 7) {
                 Capsule().frame(width: 1.5, height: 15).opacity(folded || panel ? 0 : 0.55)
                 Button(action: toggle) {
@@ -106,9 +102,6 @@ struct DesktopPreview: View {
                 }
             }
             .frame(height: 36).accessibilityHidden(true)
-            .overlay(alignment: .bottom) {
-                if bar.editingLayout { zone(tr("常驻区")).offset(y: 37) }
-            }
         }
         .font(.system(size: 14, weight: .medium))
         .padding(.horizontal, 18).frame(height: 37)
@@ -122,34 +115,20 @@ struct DesktopPreview: View {
         }
     }
 
-    private func zone(_ name: String) -> some View {
-        Label(name, systemImage: "arrow.up").font(.system(size: 12, weight: .semibold)).fixedSize()
-            .padding(.horizontal, 11).frame(height: 27)
-            .background(ModaTheme.surfaceElevated.opacity(0.96), in: Capsule())
-            .overlay(Capsule().strokeBorder(ModaTheme.separator, lineWidth: 0.5))
-    }
-
     private var controls: some View {
         HStack(spacing: 1) {
-            if bar.editingLayout {
-                Label(tr("整理中"), systemImage: "command").padding(.horizontal, 12)
-                    .help(tr("按住 ⌘ 拖动系统菜单栏的图标"))
-                Button(tr("完成"), systemImage: "checkmark", action: bar.editLayout)
-                    .buttonStyle(ActionStyle(prominent: true)).help(tr("完成整理并收起"))
-            } else {
-                Button(action: toggle) {
-                    Label(toggleLabel, systemImage: folded ? "arrow.left" : "arrow.right.to.line.compact")
-                }.buttonStyle(DesktopButton())
-                if bar.conflict == nil {
-                    Divider().frame(height: 15)
-                    Button(action: bar.togglePanel) {
-                        Image(systemName: "magnifyingglass")
-                    }.buttonStyle(DesktopButton()).help(tr("搜索菜单栏图标")).accessibilityLabel(tr("搜索菜单栏图标"))
-                    Divider().frame(height: 15)
-                    Button(tr("整理图标"), systemImage: "slider.horizontal.3", action: bar.editLayout)
-                        .buttonStyle(DesktopButton())
-                        .help(tr("在常驻区、收纳区和始终隐藏区之间拖动图标"))
-                }
+            Button(action: toggle) {
+                Label(toggleLabel, systemImage: folded ? "arrow.left" : "arrow.right.to.line.compact")
+            }.buttonStyle(DesktopButton())
+            if bar.conflict == nil {
+                Divider().frame(height: 15)
+                Button(action: bar.togglePanel) {
+                    Image(systemName: "magnifyingglass")
+                }.buttonStyle(DesktopButton()).help(tr("搜索菜单栏图标")).accessibilityLabel(tr("搜索菜单栏图标"))
+                Divider().frame(height: 15)
+                Button(tr("整理图标"), systemImage: "slider.horizontal.3", action: bar.editLayout)
+                    .buttonStyle(DesktopButton())
+                    .help(tr("在常驻区、收纳区和始终隐藏区之间拖动图标"))
             }
         }
         .font(.system(size: 13, weight: .medium))

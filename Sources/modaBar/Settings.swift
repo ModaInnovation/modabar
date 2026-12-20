@@ -81,6 +81,7 @@ struct SettingsView: View {
                     ShortcutActions(
                         keys: bar.shortcuts,
                         repository: bar.repository,
+                        organizer: bar.organizer,
                         access: bar.access,
                         onRequestAccess: bar.showAccessGuide
                     )
@@ -95,7 +96,12 @@ struct SettingsView: View {
         .modaAppearance()
         .ignoresSafeArea()
         .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
-        .onChange(of: bar.page) { if bar.page != .keys { bar.shortcuts.cancel() } }
+        .onChange(of: bar.page) { previous, next in
+            if next != .keys { bar.shortcuts.cancel() }
+            if previous == .menuBar && next != .menuBar {
+                bar.organizer.discardAndCancel()
+            }
+        }
     }
 }
 

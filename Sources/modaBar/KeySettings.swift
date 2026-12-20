@@ -94,6 +94,7 @@ struct KeySettings: View {
 struct ShortcutActions: View {
     @ObservedObject var keys: Shortcuts
     @ObservedObject var repository: MenuBarRepository
+    @ObservedObject var organizer: MenuOrganizer
     let access: MenuAccess
     let onRequestAccess: () -> Void
     @ViewState private var showingPicker = false
@@ -108,8 +109,12 @@ struct ShortcutActions: View {
             .popover(isPresented: $showingPicker, arrowEdge: .top) {
                 ShortcutIconPickerPopover(
                     repository: repository,
+                    organizer: organizer,
                     keys: keys,
                     access: access,
+                    onEnsureLoaded: {
+                        organizer.prepareCanvas()
+                    },
                     onRequestAccess: {
                         showingPicker = false
                         onRequestAccess()
@@ -137,8 +142,10 @@ struct ShortcutActions: View {
 
 private struct ShortcutIconPickerPopover: View {
     @ObservedObject var repository: MenuBarRepository
+    @ObservedObject var organizer: MenuOrganizer
     @ObservedObject var keys: Shortcuts
     let access: MenuAccess
+    let onEnsureLoaded: () -> Void
     let onRequestAccess: () -> Void
     let onSelect: (String) -> Void
     @ViewState private var query = ""
@@ -192,6 +199,14 @@ private struct ShortcutIconPickerPopover: View {
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, minHeight: 160)
+            } else if filtered.isEmpty && organizer.busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(tr("正在读取菜单栏图标…"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ModaTheme.quiet)
+                }
+                .frame(maxWidth: .infinity, minHeight: 120)
             } else if filtered.isEmpty {
                 Text(query.isEmpty ? tr("暂无可选的菜单栏图标") : tr("未找到匹配的图标"))
                     .font(.system(size: 12.5))
@@ -216,6 +231,9 @@ private struct ShortcutIconPickerPopover: View {
         .frame(width: 280)
         .onAppear {
             searchFocused = true
+            if access == .full && repository.entries.isEmpty {
+                onEnsureLoaded()
+            }
         }
     }
 }
