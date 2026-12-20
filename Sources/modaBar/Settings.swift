@@ -1,6 +1,7 @@
 import AppKit
 import ModaAppCore
 import ModaDesign
+import ModaDiagnostics
 import ModaPermissions
 import ModaUpdate
 import SwiftUI
@@ -340,43 +341,13 @@ private struct GeneralSettings: View {
                 }
             }
 
-            ModaSettingsSection(tr("诊断与反馈")) {
-                ModaSettingRow(tr("诊断报告"), "doc.zipper") {
-                    Button(tr("导出诊断报告…"), action: bar.exportDiagnosticsReport)
-                        .buttonStyle(ActionStyle())
-                }
-                ModaSettingsDivider()
-                ModaSettingRow(tr("环境摘要"), "doc.on.clipboard") {
-                    Button(tr("复制环境摘要"), action: bar.copyEnvironmentSummary)
-                        .buttonStyle(ActionStyle())
-                }
-                if !bar.diagnosticsNotice.isEmpty {
-                    Text(bar.diagnosticsNotice)
-                        .font(.system(size: 12)).foregroundStyle(ModaTheme.success)
-                        .padding(.leading, 35).padding(.bottom, 6)
-                }
-                if !bar.diagnosticsError.isEmpty {
-                    Text(bar.diagnosticsError)
-                        .font(.system(size: 12)).foregroundStyle(ModaTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 35).padding(.bottom, 6)
-                }
-                HStack(spacing: 12) {
-                    Text(tr("诊断包仅保存在本机，不含截图、搜索词或菜单栏文本，发送前可自行解压检查。"))
-                        .font(.system(size: 12)).foregroundStyle(ModaTheme.quiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Link(destination: DiagnosticsCenter.feedbackURL) {
-                        HStack(spacing: 4) {
-                            Text(tr("反馈问题"))
-                            Image(systemName: "arrow.up.right").font(.caption)
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(ModaTheme.tint)
-                }
-                .padding(.leading, 35).padding(.bottom, 12)
-            }
+            ModaDiagnosticsSection(
+                config: DiagnosticsCenter.feedbackConfig,
+                center: bar.diagnostics.center,
+                locale: appLocale,
+                extraSectionsProvider: { bar.diagnostics.diagnosticSections() },
+                extraAttachmentsProvider: { bar.diagnostics.diagnosticAttachments() }
+            )
         }
         .onAppear { bar.refreshPermissions() }
     }

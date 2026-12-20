@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import ModaAppCore
+import ModaDiagnostics
 import ModaHotKey
 import Testing
 @testable import modaBar
@@ -172,7 +173,7 @@ struct QuickAccessTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let diagnostics = DiagnosticsCenter(log: DiagnosticLog(directoryURL: dir))
+        let diagnostics = DiagnosticsCenter(center: DiagnosticCenter(directoryURL: dir, appName: "modaBar"))
         let backend = FailingBackend()
         backend.reservedCodes = [Action.toggle.standard.code]
         backend.failRegisterCodes = [Action.find.standard.code]
@@ -181,7 +182,7 @@ struct QuickAccessTests {
         keys.start()
         #expect(keys.failed == Set([Action.toggle, Action.find]))
 
-        let logs = diagnostics.log.recentLogs()
+        let logs = diagnostics.center.recentLogs()
         #expect(logs.contains(#""category":"shortcuts""#))
         #expect(logs.contains(#""event":"hotkey_register_failed""#))
         #expect(logs.contains(#""action":"toggle""#))

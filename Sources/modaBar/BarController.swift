@@ -1,41 +1,12 @@
 import AppKit
 import ModaAppCore
 import ModaDesign
+import ModaDiagnostics
 import ModaHotKey
 import ModaPermissions
 import ModaUpdate
 import ServiceManagement
 import SwiftUI
-
-enum UpdaterDiagnostics {
-    static func handle(_ event: UpdateEvent, center: DiagnosticsCenter = .shared) {
-        switch event {
-        case .startFailed(let message):
-            center.log(
-                level: .error,
-                category: "updater",
-                event: "updater_start_failed",
-                fields: ["reason": message]
-            )
-        case .error(let message):
-            center.log(
-                level: .warning,
-                category: "updater",
-                event: "updater_error",
-                fields: ["reason": message]
-            )
-        case .blocked(let reason):
-            center.log(
-                level: .warning,
-                category: "updater",
-                event: "updater_blocked",
-                fields: ["reason": reason]
-            )
-        default:
-            break
-        }
-    }
-}
 
 @MainActor
 final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDelegate {
@@ -87,8 +58,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @Published private var drawerLayouts = UserDefaults.standard.dictionary(forKey: "drawerLayouts") as? [String: Int] ?? [:]
     @Published private var compactGrids = UserDefaults.standard.dictionary(forKey: "compactGrids") as? [String: Bool] ?? [:]
     let diagnostics = DiagnosticsCenter.shared
-    @Published private(set) var diagnosticsNotice = ""
-    @Published private(set) var diagnosticsError = ""
     let shortcuts = Shortcuts.makeModaBar()
     let quick = QuickAccess()
     private var shortcutWait: Task<Void, Never>?
@@ -131,18 +100,25 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var readGeneration = 0
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    override init() {
+        super.init()
+        diagnostics.register(contributor: MenuBarDiagnosticContributor.mainActor { [weak self] in
+            (self?.menuBarDiagnosticsSnapshot(), self?.scanDiagnostics())
+        })
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launch = AppLaunch.current()
         guard launch.claimInstance(onReopenFailure: { error in
-            DiagnosticsCenter.shared.log(
-                level: .warning,
+            DiagnosticsCenter.shared.recordError(
+                error,
                 category: "launch",
                 event: "reopen_forward_failed",
-                fields: DiagnosticRedaction.errorFields(error)
+                level: .warning
             )
             NSLog("modaBar 转交设置窗口请求失败：%@", error.localizedDescription)
         }) else { exit(0) }
-        UpdateCenter.shared.onEvent = { UpdaterDiagnostics.handle($0) }
+        UpdateCenter.shared.onEvent = diagnostics.center.updateEventHandler()
         UpdateCenter.shared.start()
         strip.onClick = { [weak self] event in self?.clicked(event) }
         shortcuts.perform = { [weak self] action in
@@ -254,7 +230,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 "access": accessDiagnosticName(access),
                 "displays": String(displays.count),
                 "hasConflict": String(conflict != nil),
-                "inApplications": String(DiagnosticRedaction.isInApplications()),
+                "inApplications": String(DiagnosticRedactor.isInApplications()),
             ]
         )
         if conflict == nil { startStrip() }
@@ -1418,23 +1394,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         showSettings()
         UpdateCenter.shared.check()
     }
-    func environmentSummary(now: Date = Date()) -> EnvironmentSummary {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
-        let build = info?["CFBundleVersion"] as? String ?? "0"
-        #if arch(arm64)
-        let arch = "arm64"
-        #elseif arch(x86_64)
-        let arch = "x86_64"
-        #else
-        let arch = "unknown"
-        #endif
+    func menuBarDiagnosticsSnapshot(now: Date = Date()) -> MenuBarDiagnosticsSnapshot {
         var externalIndex = 0
         let displaySummaries = displays.map { display -> DisplaySummary in
             if !display.builtIn { externalIndex += 1 }
             let layout = drawerLayout(for: display)
             return DisplaySummary(
-                label: DiagnosticRedaction.displayLabel(builtIn: display.builtIn, externalIndex: externalIndex),
+                label: DiagnosticRedactor.displayLabel(builtIn: display.builtIn, externalIndex: externalIndex),
                 builtIn: display.builtIn,
                 width: Int(display.frame.width.rounded()),
                 height: Int(display.frame.height.rounded()),
@@ -1450,27 +1416,19 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 drawerCompact: layout.compact
             )
         }
-        let failedActions = shortcuts.failed.map { action -> String in
-            switch action {
-            case .toggle: "toggle"
-            case .find: "find"
-            case .item: "item"
-            }
-        }.sorted()
-        return EnvironmentSummary(
-            generatedAt: DiagnosticLog.isoString(now),
-            appVersion: version,
-            appBuild: build,
-            architecture: arch,
-            inApplications: DiagnosticRedaction.isInApplications(),
-            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            appLanguagePreference: AppLocale.shared.preference.rawValue,
-            resolvedLanguage: AppLocale.shared.language.rawValue,
+        let failedActions = shortcuts.failed.map(\.diagnosticKind).sorted()
+        let liveReadingCount = drawerCache.entries.filter { $0.stat != nil || $0.metric != nil }.count
+        return MenuBarDiagnosticsSnapshot(
+            generatedAt: DiagnosticCenter.isoString(now),
             menuAccess: accessDiagnosticName(access),
             screenCaptureAccess: organizer.canCapture,
             loginItemStatus: loginStatusName(loginItem.status),
             conflictManager: conflict,
             hasNotchApp: notchApp != nil,
+            organizerConfigured: organizer.configured,
+            organizerBusy: organizer.busy,
+            organizerItemCount: organizer.items.count,
+            liveReadingCount: liveReadingCount,
             displays: displaySummaries,
             settings: SettingsSummary(
                 foldAtLaunch: foldAtLaunch,
@@ -1499,7 +1457,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         ]
         let history = diagnostics.recentScanHistory()
         return ScanDiagnosticsSnapshot(
-            generatedAt: DiagnosticLog.isoString(now),
+            generatedAt: DiagnosticCenter.isoString(now),
             folded: strip.folded,
             showingAll: strip.showingAll,
             presentation: presentationDiagnosticName(presentation),
@@ -1509,38 +1467,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             lastScan: history.last,
             recentScans: history
         )
-    }
-
-    func copyEnvironmentSummary() {
-        diagnosticsError = ""
-        let text = environmentSummary().markdownSummary(scan: scanDiagnostics())
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        diagnosticsNotice = tr("已复制环境摘要")
-        diagnostics.log(category: "diagnostics", event: "summary_copied")
-    }
-
-    func exportDiagnosticsReport() {
-        diagnosticsNotice = ""
-        diagnosticsError = ""
-        let summary = environmentSummary()
-        let scan = scanDiagnostics()
-        let logs = diagnostics.log.recentLogs()
-        switch DiagnosticsExporter.presentSavePanel(summary: summary, scan: scan, logText: logs, window: settings) {
-        case .success(let url):
-            if url != nil {
-                diagnosticsNotice = tr("已导出诊断报告")
-                diagnostics.log(category: "diagnostics", event: "report_exported")
-            }
-        case .failure(let error):
-            diagnosticsError = error.localizedDescription
-            diagnostics.log(
-                level: .error,
-                category: "diagnostics",
-                event: "report_export_failed",
-                fields: DiagnosticRedaction.errorFields(error)
-            )
-        }
     }
 
     private func accessDiagnosticName(_ value: MenuAccess) -> String {
