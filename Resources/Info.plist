@@ -9,7 +9,7 @@
     <key>CFBundleIconFile</key><string>modaBar.icns</string>
     <key>CFBundleVersion</key><string>10</string>
     <key>CFBundleShortVersionString</key><string>0.6.2</string>
-    <key>SUFeedURL</key><string>https://github.com/ModaInnovation/modabar/releases/latest/download/appcast.xml</string>
+    <key>SUFeedURL</key><string>https://modainnovation.com/modabar/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>APEFygsjfVhMnp/1xXDW3FzvcoDV7YT3yGrPEoJWbl4=</string>
     <key>SURequireSignedFeed</key><true/>
     <key>SURequireFeedBundleIdentifier</key><true/>
