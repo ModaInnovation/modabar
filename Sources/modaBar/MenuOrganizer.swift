@@ -17,7 +17,7 @@ final class MenuOrganizer: ObservableObject {
     private let defaults: UserDefaults
 
     var items: [MenuEntry] { repository.entries }
-    var images: [UUID: MenuArtwork] { repository.images }
+    var images: [UUID: MenuArtwork] { usesOriginals ? repository.images : [:] }
     var iconStyle: MenuIconStyle {
         get { preferences.iconStyle }
         set { preferences.iconStyle = newValue }
@@ -52,7 +52,8 @@ final class MenuOrganizer: ObservableObject {
     private var lastCollapsedSignature: String?
     private var stripRestoreTarget: (folded: Bool, showingAll: Bool)?
     private var repositoryCancellable: AnyCancellable?
-    private var preferencesCancellable: AnyCancellable?
+    private var artworkTask: Task<Void, Never>?
+    private var lastArtworkRequest: (region: CGRect, time: TimeInterval)?
 
     init(
         preferences: PreferencesStore? = nil,
@@ -81,7 +82,7 @@ final class MenuOrganizer: ObservableObject {
         repositoryCancellable = resolvedRepository.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        preferencesCancellable = resolvedPreferences.$iconStyle.dropFirst().sink { [weak self] _ in
+        resolvedPreferences.onIconStyleChanged = { [weak self] _ in
             self?.handleIconStyleChanged()
         }
     }
@@ -116,6 +117,7 @@ final class MenuOrganizer: ObservableObject {
         batchSyncTask?.cancel()
         batchSyncTask = nil
         work?.cancel()
+        artworkTask?.cancel()
         overflow.restore()
         generation += 1
         work = nil
@@ -232,10 +234,12 @@ final class MenuOrganizer: ObservableObject {
         }
         if repository.entries.isEmpty && !busy {
             refresh()
+        } else {
+            refreshVisibleArtwork()
         }
     }
 
-    func refresh(adopt: Bool = false) {
+    func refresh(adopt: Bool = false, revealOverflow: Bool = false) {
         guard !busy else { return }
         batchSyncTask?.cancel()
         batchSyncTask = nil
@@ -265,27 +269,30 @@ final class MenuOrganizer: ObservableObject {
             self.save(before: adopt ? before : nil)
             if adopt || self.checkpoint == nil { self.confirm(entries) }
             self.syncState = .idle
-            await self.show(entries)
+            await self.show(entries, revealOverflow: revealOverflow)
         }
     }
 
-    private func show(_ entries: [MenuEntry]) async {
+    private func show(_ entries: [MenuEntry], revealOverflow: Bool = false) async {
         guard !Task.isCancelled else { return }
         let resolved = layout.resolved(entries)
         var captured: [UUID: MenuArtwork] = [:]
         canCapture = ScreenCaptureAccess.preflight()
-        if usesOriginals, let geometry = geometry() {
-            let icons = await MenuArtwork.capture(entries, in: geometry.region)
-            guard !Task.isCancelled, usesOriginals else { return }
-            captured = icons
+        if usesOriginals, let region = artworkRegion() {
+            if revealOverflow && entries.contains(where: \.obscured) {
+                captured = await MenuArtwork.recapture(entries, in: region, revealOverflow: true)
+            } else {
+                captured = await MenuArtwork.capture(entries, in: region)
+            }
         }
-        repository.update(entries: resolved, images: captured, includesHidden: true, replaceImages: captured.isEmpty && !usesOriginals)
+        guard !Task.isCancelled else { return }
+        repository.update(entries: resolved, images: usesOriginals ? captured : [:], replaceImages: !canCapture)
         if batchQueue.isDirty {
             batchQueue.rebaseBaseline(resolved)
         } else {
             batchQueue.syncBaseline(resolved)
         }
-        didRestore?(resolved, repository.images)
+        didRestore?(resolved, images)
     }
 
     private func confirm(_ entries: [MenuEntry]) {
@@ -298,12 +305,41 @@ final class MenuOrganizer: ObservableObject {
         defaults.set(data, forKey: Self.checkpointKey)
     }
 
-    private func handleIconStyleChanged() {
-        repository.clearImages()
-        didChangeArtwork?()
-        if usesOriginals, !repository.entries.isEmpty, !busy {
-            refresh()
+    private func artworkRegion() -> CGRect? {
+        let screens = Display.current()
+        guard let primary = screens.first else { return nil }
+        let source = strip.anchorFrame.flatMap { frame in screens.first { $0.menuRegion.intersects(frame) } } ?? primary
+        return source.quartzBar(primaryTop: primary.frame.maxY)
+    }
+
+    // 打开面板时只读取当前可见的状态项。短时间重复悬停共用快照，不展开原生栏或轮询屏幕。
+    func refreshVisibleArtwork(in region: CGRect? = nil) {
+        guard usesOriginals, !busy, !items.isEmpty, MenuAccess.current() == .full,
+              let region = region ?? artworkRegion() else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastArtworkRequest, lastArtworkRequest.region == region, now - lastArtworkRequest.time < 5 { return }
+        lastArtworkRequest = (region, now)
+        artworkTask?.cancel()
+        let entries = items
+        let version = repository.snapshotVersion
+        artworkTask = Task { [weak self] in
+            let fresh = await MenuArtwork.recapture(entries, in: region)
+            guard let self, !Task.isCancelled, self.usesOriginals, !self.busy,
+                  self.repository.snapshotVersion == version, MenuAccess.current() == .full,
+                  ScreenCaptureAccess.preflight(), !fresh.isEmpty else { return }
+            self.repository.mergeArtwork(fresh)
+            self.didChangeArtwork?()
         }
+    }
+
+    private func handleIconStyleChanged() {
+        if !usesOriginals {
+            artworkTask?.cancel()
+            lastArtworkRequest = nil
+        }
+        if !canCapture { repository.clearImages() }
+        didChangeArtwork?()
+        if usesOriginals && repository.images.isEmpty { refreshVisibleArtwork() }
     }
 
     func refreshCaptureAccess() {
@@ -809,16 +845,16 @@ final class MenuOrganizer: ObservableObject {
     @discardableResult
     private func cacheDrawer(_ entries: [MenuEntry], editing: Bool) async -> [UUID: MenuArtwork] {
         var captured: [UUID: MenuArtwork] = [:]
-        if !editing, usesOriginals, let geometry = geometry() {
-            captured = await MenuArtwork.capture(entries.filter { !$0.alwaysHidden }, in: geometry.region)
+        if !editing, usesOriginals, let region = artworkRegion() {
+            captured = await MenuArtwork.capture(entries, in: region)
         }
         guard !Task.isCancelled, MenuAccess.current() == .full else { return [:] }
         let resolved = layout.resolved(entries)
-        repository.update(entries: resolved, images: captured, includesHidden: true)
+        repository.update(entries: resolved, images: usesOriginals ? captured : [:], replaceImages: !canCapture)
         if !batchQueue.isDirty {
             batchQueue.syncBaseline(resolved)
         }
-        didRestore?(resolved, repository.images)
-        return repository.images
+        didRestore?(resolved, images)
+        return images
     }
 }

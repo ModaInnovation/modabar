@@ -145,9 +145,26 @@ struct DrawerTests {
 
     @Test func onlyCaptureWhenOriginalsAreSelectedAndAuthorized() {
         #expect(MenuIconStyle.menuBar.usesOriginals(canCapture: true))
+        #expect(MenuIconStyle.monochrome.usesOriginals(canCapture: true))
         #expect(!MenuIconStyle.menuBar.usesOriginals(canCapture: false))
         #expect(!MenuIconStyle.application.usesOriginals(canCapture: true))
         #expect(!MenuIconStyle.application.usesOriginals(canCapture: false))
+    }
+
+    @Test func compositeMenuBarArtworkRemovesDesktopBackground() throws {
+        let context = try #require(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8,
+                                            bytesPerRow: 160, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0.18, green: 0.42, blue: 0.62, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        context.setFillColor(CGColor.white)
+        context.fill(CGRect(x: 14, y: 6, width: 12, height: 18))
+        let source = try #require(context.makeImage())
+        let artwork = try #require(MenuArtwork(pixels: source, size: CGSize(width: 20, height: 15), composite: true))
+        let image = try #require(artwork.image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let rep = NSBitmapImageRep(cgImage: image)
+        #expect(rep.colorAt(x: 0, y: 0)?.alphaComponent == 0)
+        #expect(rep.colorAt(x: image.width / 2, y: image.height / 2)?.alphaComponent ?? 0 > 0.8)
     }
 
     @Test func artworkUsesVisiblePixelsAndRejectsEmptyCrops() throws {

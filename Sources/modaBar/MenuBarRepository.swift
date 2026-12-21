@@ -35,24 +35,17 @@ final class MenuBarRepository: ObservableObject {
     /// while preserving existing artwork matched by identity.
     func applyOptimisticEntries(_ ordered: [MenuEntry]) {
         guard !ordered.isEmpty else { return }
-        var preserved = snapshot.images
-        let liveIDs = Set(ordered.map(\.id))
-        if preserved.keys.contains(where: { !liveIDs.contains($0) }) {
-            var next: [UUID: MenuArtwork] = [:]
-            for item in ordered {
-                if let existing = preserved[item.id] {
-                    next[item.id] = existing
-                } else if let match = snapshot.entries.first(where: { prior in
-                    prior.pid == item.pid && prior.key == item.key && prior.reading == item.reading
-                }) {
-                    next[item.id] = preserved[match.id]
-                }
-            }
-            preserved = next
-        }
+        let preserved = snapshot.artwork(for: ordered)
         snapshot.replace(entries: ordered, images: preserved, hasCurrentPositions: snapshot.hasCurrentPositions)
         snapshotVersion += 1
         lastUpdatedAt = Date()
+    }
+
+    func mergeArtwork(_ images: [UUID: MenuArtwork]) {
+        guard !images.isEmpty else { return }
+        let merged = snapshot.images.merging(images) { _, fresh in fresh }
+        snapshot.replace(entries: entries, images: merged, hasCurrentPositions: hasCurrentPositions)
+        snapshotVersion += 1
     }
 
     func clearImages() {

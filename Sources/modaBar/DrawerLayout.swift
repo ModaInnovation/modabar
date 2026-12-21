@@ -9,20 +9,32 @@ struct DrawerSnapshot {
     mutating func update(_ items: [MenuEntry], images captured: [UUID: MenuArtwork] = [:], includesHidden: Bool = true) {
         guard !items.isEmpty else { return }
         hasCurrentPositions = !items.contains { $0.isOverflow || $0.obscured }
-        var next = captured
-        for item in items where next[item.id] == nil {
-            if let old = entries.first(where: { prior in
-                guard prior.pid == item.pid, prior.key == item.key, prior.stat == item.stat else { return false }
-                return (prior.canLink && item.canLink) || CFEqual(prior.element, item.element)
-            }) {
-                next[item.id] = images[old.id]
-            }
-        }
         // 行内读取看不到始终隐藏区。保留该区，避免一次普通点击让搜索结果丢失。
         let seen = Set(items.map(\.key))
         let hidden = includesHidden ? [] : entries.filter { $0.alwaysHidden && !seen.contains($0.key) }
-        entries = items + hidden
-        images = next
+        let updated = items + hidden
+        images = artwork(for: updated).merging(captured) { _, fresh in fresh }
+        entries = updated
+    }
+
+    func artwork(for items: [MenuEntry]) -> [UUID: MenuArtwork] {
+        var result: [UUID: MenuArtwork] = [:]
+        for item in items {
+            if let exact = images[item.id] {
+                result[item.id] = exact
+                continue
+            }
+            let candidates = entries.filter {
+                $0.pid == item.pid && $0.key == item.key && $0.reading == item.reading && $0.isSystem == item.isSystem
+            }
+            if let old = candidates.first(where: { CFEqual($0.element, item.element) }) {
+                result[item.id] = images[old.id]
+            } else if item.canLink, candidates.count == 1, let old = candidates.first, old.canLink,
+                      !item.key.hasSuffix("/") || old.name == item.name {
+                result[item.id] = images[old.id]
+            }
+        }
+        return result
     }
 
     mutating func clearImages() { images.removeAll() }

@@ -251,14 +251,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.monitorPanel()
             }
         }
+        floatingBar.model.iconStyle = preferences.iconStyle
         organizer.didChangeArtwork = { [weak self] in
             guard let self else { return }
-            if !self.organizer.canCapture {
-                self.repository.clearImages()
-            }
-            if self.floatingBar.isVisible, self.usingDrawer, let display = self.panelDisplay {
-                self.showDrawer(on: display, hoverTarget: self.activeHover)
-            }
+            self.floatingBar.model.iconStyle = self.preferences.iconStyle
+            self.floatingBar.model.images = self.organizer.images
+            if self.floatingBar.isVisible { self.floatingBar.model.onSizeInvalidated?() }
         }
         organizer.didRestore = { [weak self] entries, _ in
             guard let self else { return }
@@ -845,11 +843,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard access == .full else { showPanel(on: display, guideOnly: true); return }
         if !folded || !strip.folded || organizer.busy { collapse() }
         organizer.refreshCaptureAccess()
-        let originals = organizer.usesOriginals
         transition(to: .drawer(display), hover: hoverTarget)
         let x = hoverTarget?.region.midX ?? anchorX(on: display)
+        if let primary = displays.first {
+            organizer.refreshVisibleArtwork(in: display.quartzBar(primaryTop: primary.frame.maxY))
+        }
         let entries = repository.entries
-        presentDrawer(entries, images: originals ? repository.images : [:], on: display, anchorX: x,
+        presentDrawer(entries, images: organizer.images, on: display, anchorX: x,
                       message: entries.isEmpty ? tr("暂时无法读取图标") : tr("收纳区为空"))
     }
 
@@ -1057,12 +1057,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private func refreshFloatingBarInPlace(on display: Display) {
         guard floatingBar.isVisible, usingDrawer, panelDisplay?.id == display.id,
               floatingBar.model.mode == .icons else { return }
-        let originals = organizer.usesOriginals
         let groups = quick.sections(repository.entries)
         let shown = groups.favorites + groups.recent + groups.other
         floatingBar.model.updateSnapshotInPlace(
             entries: shown,
-            images: originals ? repository.images : [:],
+            images: organizer.images,
             favorites: groups.favorites.count,
             recent: groups.recent.count,
             favoriteKeys: Set(quick.favorites),
@@ -1261,7 +1260,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard !Task.isCancelled, self.readGeneration == generation else { return }
             var images: [UUID: MenuArtwork] = [:]
             if refresh, scope == .full, self.organizer.usesOriginals, let result {
-                images = await MenuArtwork.capture(result.filter { !$0.alwaysHidden }, in: region)
+                images = await MenuArtwork.recapture(result, in: region, revealOverflow: true)
                 guard !Task.isCancelled, self.readGeneration == generation else { return }
             }
             if refresh { self.strip.setFolded(true) }
@@ -1269,7 +1268,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if let result, !result.isEmpty {
                 let items = self.organizer.layout.resolved(result)
                 if scope == .full && refresh {
-                    self.repository.update(entries: items, images: images, includesHidden: true)
+                    self.repository.update(entries: items, images: self.organizer.usesOriginals ? images : [:], includesHidden: true)
                     self.migrateLinks(items)
                 }
                 if self.usingDrawer {
