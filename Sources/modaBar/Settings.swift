@@ -247,11 +247,12 @@ struct IconStylePicker: View {
             ModaSettingRow(tr("图标样式"), "square.grid.2x2") {
                 Picker(tr("图标样式"), selection: $preferences.iconStyle) {
                     Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
+                    Text(tr("单色菜单栏图标")).tag(MenuIconStyle.monochrome)
                     Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     .help(tr("用于第二菜单栏和整理图标"))
             }
-            if preferences.iconStyle == .menuBar && !organizer.canCapture {
+            if preferences.iconStyle != .application && !organizer.canCapture {
                 HStack {
                     Text(tr("读取原图需要屏幕录制权限，当前使用 App 图标。"))
                         .foregroundStyle(ModaTheme.quiet).fixedSize(horizontal: false, vertical: true)

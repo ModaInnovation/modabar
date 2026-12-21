@@ -11,7 +11,6 @@ struct LayoutEditor: View {
     @ViewState private var frames = [UUID: CGRect]()
     @ViewState private var hover: UUID?
     @ViewState private var hoveringFavorite: String?
-    @Environment(\.colorScheme) private var colorScheme
     @GestureState private var dragging: DragGesture.Value?
     private let space = "menuLayout"
     private let columns = [GridItem(.adaptive(minimum: 84, maximum: 108), spacing: 6)]
@@ -33,6 +32,9 @@ struct LayoutEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            ModaSettingsCard {
+                IconStylePicker(preferences: preferences, organizer: organizer)
+            }
             toolbar
             if !quick.favorites.isEmpty { favoriteRow }
             if shouldShowInlineMessage {
@@ -55,9 +57,7 @@ struct LayoutEditor: View {
                 }
             }
             syncBar
-            ModaSettingsSection(tr("外观与默认位置")) {
-                IconStylePicker(preferences: preferences, organizer: organizer)
-                ModaSettingsDivider(hasIcon: true)
+            ModaSettingsCard {
                 ModaSettingRow(tr("新图标默认位置"), "plus.app") {
                     Picker(tr("新图标默认位置"), selection: $organizer.newItems) {
                         Text(tr("跟随系统")).tag(MenuSection?.none)
@@ -103,6 +103,16 @@ struct LayoutEditor: View {
             .help(tr("撤销上次排列"))
             .accessibilityLabel(tr("撤销上次排列"))
 
+            Button {
+                organizer.refresh(revealOverflow: true)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(ActionStyle())
+            .disabled(organizer.busy || organizer.batchQueue.isDirty)
+            .help(tr("重新扫描图标"))
+            .accessibilityLabel(tr("重新扫描图标"))
+
             Menu {
                 Button(tr("恢复上次确认的布局"), systemImage: "arrow.counterclockwise.circle") {
                     if let checkpoint = organizer.checkpoint { organizer.recover(checkpoint) }
@@ -113,13 +123,6 @@ struct LayoutEditor: View {
                     if let original = organizer.original { organizer.recover(original) }
                 }
                 .disabled(organizer.original == nil || organizer.items.isEmpty || organizer.busy)
-
-                Divider()
-
-                Button(tr("重新扫描图标"), systemImage: "arrow.clockwise") {
-                    organizer.refresh()
-                }
-                .disabled(organizer.busy)
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 14, weight: .medium))
@@ -264,15 +267,9 @@ struct LayoutEditor: View {
     @ViewBuilder
     private func miniGlyph(for entry: MenuEntry?) -> some View {
         if let entry {
-            if let symbol = entry.reading?.symbol ?? entry.systemSymbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ModaTheme.accent)
-            } else if let icon = entry.icon {
-                Image(nsImage: icon).renderingMode(.original).resizable().scaledToFit()
-            } else {
-                Image(systemName: "app.dashed").font(.system(size: 11)).foregroundStyle(ModaTheme.quiet)
-            }
+            MenuGlyph(entry: entry, artwork: organizer.images[entry.id], style: preferences.iconStyle,
+                      width: 14, height: 14, symbolSize: 11)
+                .foregroundStyle(ModaTheme.ink)
         } else {
             Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(ModaTheme.accent)
         }
@@ -339,23 +336,10 @@ struct LayoutEditor: View {
         let highlighted = hover == item.id && dragging == nil
         let saved = quick.favorites.contains(item.key)
         return VStack(spacing: 4) {
-            Group {
-                if item.systemSymbol == "clock" {
-                    Image(systemName: "clock").font(.system(size: 20, weight: .medium)).foregroundStyle(ModaTheme.ink)
-                } else if let reading = item.reading {
-                    Image(systemName: reading.symbol).font(.system(size: 20, weight: .medium)).foregroundStyle(ModaTheme.ink)
-                } else if let artwork = organizer.images[item.id] {
-                    Image(nsImage: artwork.image(isDark: colorScheme == .dark)).renderingMode(.original).resizable().scaledToFit()
-                } else if let systemSymbol = item.systemSymbol {
-                    Image(systemName: systemSymbol).font(.system(size: 21, weight: .medium))
-                        .foregroundStyle(item.detail.isEmpty ? ModaTheme.ink : ModaTheme.accent)
-                } else if let image = item.icon {
-                    Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
-                } else {
-                    Image(systemName: "app.dashed")
-                }
-            }
-            .frame(maxWidth: 56, minHeight: 30, maxHeight: 30)
+            MenuGlyph(entry: item, artwork: organizer.images[item.id], style: preferences.iconStyle,
+                      width: 56, height: 28, symbolSize: 20, magnification: 1.25)
+                .foregroundStyle(ModaTheme.ink)
+                .frame(maxWidth: 56, minHeight: 30, maxHeight: 30)
 
             Text(item.shortName)
                 .font(.system(size: 11.5, weight: .medium))

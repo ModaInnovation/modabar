@@ -3,10 +3,10 @@ import ModaPermissions
 import ScreenCaptureKit
 
 enum MenuIconStyle: String {
-    case menuBar, application
+    case menuBar, monochrome, application
 
     func usesOriginals(canCapture: Bool) -> Bool {
-        self == .menuBar && canCapture
+        self != .application && canCapture
     }
 }
 
@@ -61,91 +61,107 @@ struct MenuArtwork {
         }
     }
 
-    init?(pixels: CGImage, size: CGSize) {
-        // 用预乘透明度的缩略图估算笔画亮度。跳过溢出或切屏时的空白裁片。
-        let side = 12
-        guard let sample = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let bytes = sample.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        defer { withExtendedLifetime(sample) {} }
-        sample.interpolationQuality = .high
-        sample.draw(pixels, in: CGRect(x: 0, y: 0, width: side, height: side))
-        var alpha = 0
-        var brightness = 0
-        for index in stride(from: 0, to: side * side * 4, by: 4) {
-            alpha += Int(bytes[index + 3])
-            brightness += Int(bytes[index]) + 2 * Int(bytes[index + 1]) + Int(bytes[index + 2])
+    init?(pixels: CGImage, size: CGSize, composite: Bool = false, tightEdges: Bool = false) {
+        guard let bitmap = MenuIconBitmap(pixels, composite: composite, tightEdges: tightEdges) else { return nil }
+        // 行内过渡仍使用完整状态项。合成菜单栏需要去背景并按实际笔画范围等比显示。
+        image = NSImage(cgImage: bitmap.pixels, size: size)
+        let glyph = composite ? bitmap.pixels.cropping(to: bitmap.bounds) ?? bitmap.pixels : bitmap.pixels
+        let glyphSize = composite ? CGSize(width: size.width * CGFloat(glyph.width) / CGFloat(pixels.width),
+                                            height: size.height * CGFloat(glyph.height) / CGFloat(pixels.height)) : size
+        let original = NSImage(cgImage: glyph, size: glyphSize)
+        lightGlyph = bitmap.lightGlyph
+        onLightSurface = lightGlyph ? Self.darken(glyph, original: original) : original
+        onDarkSurface = lightGlyph ? original : Self.lighten(glyph, original: original)
+    }
+
+    // 只在用户主动刷新时临时打开系统溢出区。重新枚举后按状态项身份回填，保留原有点击目标和顺序。
+    @MainActor static func recapture(_ entries: [MenuEntry], in region: CGRect,
+                                     revealOverflow: Bool = false) async -> [UUID: MenuArtwork] {
+        guard !entries.isEmpty, !Task.isCancelled, ScreenCaptureAccess.preflight(), MenuAccess.current() == .full else { return [:] }
+        let overflow = SystemOverflow()
+        defer { overflow.restore() }
+        if revealOverflow && entries.contains(where: \.obscured) {
+            _ = await overflow.reveal(in: region)
         }
-        guard alpha > 0 else { return nil }
-        // 菜单栏图标两端有留白。动画中若笔画压到裁片边缘，坐标与画面可能还没同步。
-        for x in [0, side - 1] {
-            let occupied = (0..<side).filter { bytes[($0 * side + x) * 4 + 3] > 128 }
-            if occupied.count >= 2 { return nil }
-        }
-        lightGlyph = brightness > 2 * alpha
-        image = NSImage(cgImage: pixels, size: size)
-        onLightSurface = lightGlyph ? Self.darken(pixels, original: image) : image
-        onDarkSurface = lightGlyph ? image : Self.lighten(pixels, original: image)
+        guard !Task.isCancelled, let live = await Task.detached(priority: .userInitiated, operation: {
+            try? MenuReader.entries(in: region, dividerX: nil, access: .full)
+        }).value, !Task.isCancelled else { return [:] }
+        let images = await capture(live, in: region)
+        var snapshot = DrawerSnapshot()
+        snapshot.update(live, images: images)
+        return snapshot.artwork(for: entries)
     }
 
     private static func positions(_ items: [MenuEntry], region: CGRect) async -> [UUID: CGRect] {
         await Task.detached(priority: .userInitiated) {
             var positions: [UUID: CGRect] = [:]
+            let overflow = MenuReader.overflow(in: region)
             for item in items {
-                guard let rect = item.currentFrame, !rect.isEmpty, region.contains(rect) else { continue }
+                guard let rect = item.currentFrame, rect == item.frame, region.contains(rect),
+                      rect.width > 4, rect.height > 4 else { continue }
+                if let overflow, rect.intersects(overflow.frame) || (!overflow.overflowExpanded && rect.minX < overflow.frame.maxX) {
+                    continue
+                }
                 positions[item.id] = rect
             }
             return positions
         }.value
     }
 
-    @MainActor static func capture(_ entries: [MenuEntry], in region: CGRect, retry: Bool = true) async -> [UUID: MenuArtwork] {
-        // 动态项的图像仅用于行内过渡，第二栏仍按模块读取实时数据。
-        let visible = entries.filter { !$0.obscured && !$0.isOverflow }
-        guard ScreenCaptureAccess.preflight(), !Task.isCancelled,
+    static func pixelRect(_ rect: CGRect, in area: CGRect, scale: CGFloat) -> CGRect {
+        let x = ((rect.minX - area.minX) * scale).rounded()
+        let y = ((rect.minY - area.minY) * scale).rounded()
+        return CGRect(x: x, y: y, width: ((rect.maxX - area.minX) * scale).rounded() - x,
+                      height: ((rect.maxY - area.minY) * scale).rounded() - y)
+    }
+
+    @MainActor static func capture(_ entries: [MenuEntry], in region: CGRect) async -> [UUID: MenuArtwork] {
+        let visible = entries.filter { !$0.obscured && !$0.isOverflow && !$0.recovered && $0.systemSymbol != "clock" }
+        guard !visible.isEmpty, ScreenCaptureAccess.preflight(), !Task.isCancelled,
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
-              let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: region.midX, y: region.midY)) }),
-              !visible.isEmpty else { return [:] }
-        let before = await positions(visible, region: region)
-        let area = before.values.reduce(CGRect.null) { $0.union($1) }.intersection(region)
-        guard area.width > 1, area.height > 1, area.height <= 72 else { return [:] }
-        // 新版系统合成整条菜单栏，旧版还会将状态项列为独立窗口。
-        let statusItems = content.windows.filter {
-            $0.windowLayer == NSWindow.Level.statusBar.rawValue && $0.frame.intersects(area)
-                && $0.owningApplication?.processID != getpid()
+              let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: region.midX, y: region.midY)) })
+        else { return [:] }
+        // 自动隐藏的外屏可能没有 visibleFrame 顶部保留区，按实际菜单栏窗口确定高度。
+        let menu = content.windows.first {
+            $0.windowLayer == NSWindow.Level.mainMenu.rawValue && $0.frame.minY == region.minY &&
+                $0.frame.minX == display.frame.minX && $0.frame.width == display.frame.width && $0.frame.height <= 72
         }
-        let filter = SCContentFilter(display: display, including: statusItems)
-        filter.includeMenuBar = true
+        let bar = menu?.frame ?? region
+        let before = await positions(visible, region: bar)
+        let area = before.values.reduce(CGRect.null) { $0.union($1) }.integral.intersection(bar)
+        guard area.width > 1, area.height > 1, area.height <= 72, !Task.isCancelled else { return [:] }
+        // 独立状态项窗口保留原生透明度。MenuBarAgent 将整栏合成到主菜单层时只取该层。
+        let owners = Set(visible.map(\.pid))
+        let statusItems = content.windows.filter {
+            $0.windowLayer == NSWindow.Level.statusBar.rawValue && $0.frame.intersects(area) &&
+                $0.owningApplication.map { owners.contains($0.processID) } == true
+        }
+        let composite = visible.contains { $0.artworkGroup != nil } || statusItems.isEmpty
+        let windows = composite ? [menu].compactMap { $0 } : statusItems
+        let filter = SCContentFilter(display: display, including: windows)
+        filter.includeMenuBar = windows.isEmpty
         let scale = CGFloat(filter.pointPixelScale)
         let config = SCStreamConfiguration()
         let background = CGColor.clear
         defer { withExtendedLifetime(background) {} }
         config.backgroundColor = background
         config.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-        config.width = Int(area.width * scale)
-        config.height = Int(area.height * scale)
+        config.width = Int((area.width * scale).rounded())
+        config.height = Int((area.height * scale).rounded())
         config.showsCursor = false
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
               !Task.isCancelled else { return [:] }
-        let after = await positions(visible, region: region)
+        let after = await positions(visible, region: bar)
         guard !Task.isCancelled else { return [:] }
-        var result: [UUID: MenuArtwork] = [:]
-        for item in visible {
-            // 系统动画与动态读数都可能改变坐标。移动或重叠时使用该项目自身的图标。
-            guard let rect = before[item.id], rect == after[item.id], rect.width > 4, rect.height > 4,
-                  !before.contains(where: { $0.key != item.id && $0.value.intersects(rect) }) else { continue }
-            let crop = CGRect(x: (rect.minX - area.minX) * scale, y: (rect.minY - area.minY) * scale,
-                              width: rect.width * scale, height: rect.height * scale)
-            if let pixels = image.cropping(to: crop) {
-                result[item.id] = MenuArtwork(pixels: pixels, size: rect.size)
+        return await Task.detached(priority: .userInitiated) {
+            var result: [UUID: MenuArtwork] = [:]
+            for item in visible {
+                guard let rect = before[item.id], rect == after[item.id],
+                      !before.contains(where: { $0.key != item.id && $0.value.intersects(rect) }),
+                      let pixels = image.cropping(to: pixelRect(rect, in: area, scale: scale)) else { continue }
+                result[item.id] = MenuArtwork(pixels: pixels, size: rect.size, composite: composite, tightEdges: item.isSystem)
             }
-        }
-        if retry, result.count < before.count, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return [:] }
-            let next = await capture(visible, in: region, retry: false)
-            if next.count >= result.count { return next }
-        }
-        return result
+            return result
+        }.value
     }
 }

@@ -154,6 +154,7 @@ final class FloatingBarModel: ObservableObject {
     @Published var mode: FloatingBarMode = .icons
     @Published var entries: [MenuEntry] = []
     @Published var images: [UUID: MenuArtwork] = [:]
+    @Published var iconStyle: MenuIconStyle = .menuBar
     @Published var readings: [UUID: LiveReading] = [:]
     @Published var favoritesCount: Int = 0
     @Published var recentCount: Int = 0
@@ -685,7 +686,6 @@ private struct FloatingBarView: View {
     @ObservedObject var search: MenuSearch
     let onLayoutChange: () -> Void
     @FocusState private var searchFocused: Bool
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
     var body: some View {
@@ -891,7 +891,7 @@ private struct FloatingBarView: View {
             gridMode: grid != nil,
             compact: compact,
             isFavorite: isFavorite,
-            isDark: colorScheme == .dark,
+            iconStyle: model.iconStyle,
             selected: selected,
             disabled: model.isRefreshing,
             size: CGSize(width: width, height: height),
@@ -1104,7 +1104,7 @@ private struct FloatingBarIconCell: View {
     let gridMode: Bool
     let compact: Bool
     let isFavorite: Bool
-    let isDark: Bool
+    let iconStyle: MenuIconStyle
     let selected: Bool
     let disabled: Bool
     let size: CGSize
@@ -1194,29 +1194,11 @@ private struct FloatingBarIconCell: View {
         }
     }
 
-    @ViewBuilder
     private var glyphView: some View {
-        if entry.reading == nil, entry.metric == nil, let artwork {
-            Image(nsImage: artwork.image(isDark: isDark))
-                .renderingMode(.original)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: gridMode ? 36 : 80, maxHeight: gridMode ? 24 : 22)
-        } else if let symbol = entry.systemSymbol {
-            Image(systemName: symbol)
-                .font(.system(size: compact ? 16 : 14, weight: .medium))
-                .foregroundStyle(ModaTheme.textPrimary)
-        } else if let icon = entry.icon {
-            Image(nsImage: icon)
-                .renderingMode(.original)
-                .resizable()
-                .scaledToFit()
-                .frame(width: gridMode ? 26 : 22, height: gridMode ? 26 : 22)
-        } else {
-            Image(systemName: "app")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(ModaTheme.textSecondary)
-        }
+        let live = entry.reading != nil || entry.metric != nil
+        return MenuGlyph(entry: entry, artwork: live ? nil : artwork, style: iconStyle,
+                         width: gridMode ? 36 : 80, height: gridMode ? 26 : 22, symbolSize: compact ? 16 : 14)
+            .foregroundStyle(ModaTheme.textPrimary)
     }
 }
 
