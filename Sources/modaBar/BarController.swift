@@ -489,6 +489,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         monitorHover()
         launching = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
+            // 设置窗口随启动打开时，整理页已在读取图标。先等它完成，否则下面的收起会取消读取，图标一直为空。
+            while !Task.isCancelled, self?.organizer.busy == true { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled, let self else { return }
             self.strip.syncOrder()
             self.organizer.restore(owners: nil) { [weak self] in
@@ -853,7 +855,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         let entries = panelEntries
         presentDrawer(entries, images: organizer.images, on: display, anchorX: x,
-                      message: entries.isEmpty ? tr("暂时无法读取图标") : tr("收纳区为空"))
+                      message: entries.isEmpty ? tr("正在读取菜单栏…") : tr("收纳区为空"))
+        // 启动时的读取可能因菜单栏尚未就绪而失败，不能让面板一直为空。
+        if repository.entries.isEmpty { refreshItems() }
     }
 
     private func clickTargets(on display: Display, retry: Bool = false, all: Bool = false) async -> (entries: [MenuEntry], region: CGRect)? {
@@ -1031,7 +1035,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     }
                     guard !target.obscured else { continue }
                     let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
-                    guard display.statusRegion(primaryTop: primary.frame.maxY).contains(point) else { continue }
+                    // 系统展开溢出区后，图标会排到刘海左侧。点击前仍会核对命中的目标。
+                    let expanded = result.entries.contains { $0.isOverflow && $0.overflowExpanded }
+                    guard (expanded ? region : display.statusRegion(primaryTop: primary.frame.maxY)).contains(point) else { continue }
                     guard !result.entries.contains(where: { $0.id != target.id && !$0.obscured && $0.frame.contains(point) }) else { continue }
                     sent = await MenuClick.perform(target, intent: intent, region: result.region)
                     if sent || !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) { break }
@@ -1298,6 +1304,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             } else if self.usingDrawer {
                 self.floatingBar.model.isRefreshing = false
                 self.floatingBar.model.showNotice(tr("暂时无法读取图标"), tone: .warning, duration: 2.0)
+                if self.repository.entries.isEmpty { self.floatingBar.model.message = tr("暂时无法读取图标") }
                 return
             } else if result != nil {
                 self.floatingBar.model.search.update([])

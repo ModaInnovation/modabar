@@ -165,6 +165,18 @@ struct IconLayout: Codable, Equatable {
         }
     }
 
+    // 去掉系统溢出按钮，并把略掉的图标按保存的次序插回收纳区。已有项目的次序不变，避免覆盖尚未同步的拖动。
+    func completed(_ entries: [MenuEntry], running: [String: pid_t]) -> [MenuEntry] {
+        var result = entries.filter { !$0.isOverflow }
+        let saved = keys(in: .drawer)
+        for item in omitted(from: entries, running: running).reversed() {
+            let following = saved.drop { $0 != item.key }.dropFirst()
+            let next = following.lazy.compactMap { key in result.firstIndex { $0.key == key && $0.section == .drawer } }.first
+            result.insert(item, at: next ?? result.lastIndex { $0.section == .drawer }.map { $0 + 1 } ?? 0)
+        }
+        return result
+    }
+
     // 保留暂时退出的项目及其相对位置。只有系统回读成功后才保存拖动结果。
     mutating func remember(_ move: LayoutMove) {
         for section in MenuSection.allCases { order[section]?.removeAll { $0 == move.key } }
