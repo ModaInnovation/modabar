@@ -4,30 +4,18 @@ struct MenuGeometry {
     let region: CGRect
     let safeRegion: CGRect
     let divider: CGRect
-    let hidden: CGRect
+    // 溢出时，最左边的「始终隐藏」分隔线会先被系统略掉。收纳区与常驻区之间换区用不到它。
+    let hidden: CGRect?
     let anchor: CGRect
 
-    @MainActor init?(display: Display, primaryTop: CGFloat, strip: StatusStrip) {
-        func convert(_ frame: CGRect?) -> CGRect? {
-            guard let frame, frame.intersects(display.menuRegion), !frame.isEmpty else { return nil }
-            return CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
-        }
-        guard let divider = convert(strip.markerFrame), let anchor = convert(strip.anchorFrame),
-              let hidden = convert(strip.hiddenFrame), hidden.midX < divider.midX else { return nil }
-        self.region = display.quartzBar(primaryTop: primaryTop)
-        self.safeRegion = display.statusRegion(primaryTop: primaryTop)
-        self.divider = divider
-        self.hidden = hidden
-        self.anchor = anchor
-    }
-
     func read() throws -> [MenuEntry] {
-        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden.midX, access: .full)
+        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden?.midX, access: .full)
     }
 
     func destination(for move: LayoutMove, items: [MenuEntry]) -> CGPoint? {
         let group = items.filter { $0.key != move.key && $0.section == move.section && !$0.isOverflow }
-        if let next = move.before {
+        // 溢出时收纳区的次序只保存、不排列系统栏，放到分隔线左侧即可。
+        if let next = move.before, !(move.section == .drawer && items.contains(where: \.isOverflow)) {
             guard let target = group.first(where: { $0.key == next }) else { return nil }
             guard let source = items.first(where: { $0.key == move.key }) else { return nil }
             // 向左跨过相邻图标时需越过系统的吸附范围。
@@ -36,7 +24,9 @@ struct MenuGeometry {
         }
         let x: CGFloat
         switch move.section {
-        case .hidden: x = hidden.minX + 2
+        case .hidden:
+            guard let hidden else { return nil }
+            x = hidden.minX + 2
         case .drawer: x = divider.minX + 2
         case .visible:
             if let last = group.last(where: \.canMove) { x = last.frame.maxX - 2 }
@@ -46,8 +36,31 @@ struct MenuGeometry {
     }
 }
 
+extension MenuGeometry {
+    // 分隔线被系统略掉后，外接屏会返回菜单栏最右端的假坐标，按读不到处理。
+    static func hiddenDivider(_ frame: CGRect?, leftOf divider: CGRect) -> CGRect? {
+        frame.flatMap { $0.midX < divider.midX ? $0 : nil }
+    }
+
+    @MainActor init?(display: Display, primaryTop: CGFloat, strip: StatusStrip) {
+        func convert(_ frame: CGRect?) -> CGRect? {
+            guard let frame, frame.intersects(display.menuRegion), !frame.isEmpty else { return nil }
+            return CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
+        }
+        guard let divider = convert(strip.markerFrame), let anchor = convert(strip.anchorFrame) else { return nil }
+        self.region = display.quartzBar(primaryTop: primaryTop)
+        self.safeRegion = display.statusRegion(primaryTop: primaryTop)
+        self.divider = divider
+        self.hidden = Self.hiddenDivider(convert(strip.hiddenFrame), leftOf: divider)
+        self.anchor = anchor
+    }
+}
+
 extension LayoutMove {
     func matches(_ entries: [MenuEntry]) -> Bool {
+        if section == .drawer, entries.contains(where: \.isOverflow) {
+            return entries.contains { $0.key == key && $0.canMove && $0.section == .drawer }
+        }
         let sectionKeys = entries.filter { $0.section == section && $0.canMove }.map(\.key)
         guard let index = sectionKeys.firstIndex(of: key) else { return false }
         return sectionKeys.dropFirst(index + 1).first == before
@@ -64,8 +77,15 @@ extension LayoutMove {
               !CGEventSource.keyState(.hidSystemState, key: 55),
               !CGEventSource.keyState(.hidSystemState, key: 54) else { return false }
         let start = CGPoint(x: item.frame.midX, y: item.frame.midY)
-        guard geometry.safeRegion.contains(start), geometry.safeRegion.contains(end),
-              !item.obscured, item.containsTarget(at: start),
+        // 系统展开溢出区后，图标会排到刘海左侧，那里也可以拖动。
+        let region = entries.contains(where: \.overflowExpanded) ? geometry.region : geometry.safeRegion
+        guard region.contains(start), region.contains(end),
+              !item.obscured,
+              // 溢出区刚展开时，图标还在移动，按坐标暂时查不到它。
+              await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(700), pollInterval: .milliseconds(60),
+                                                      condition: { item.containsTarget(at: start) }),
+              // 等待期间用户可能已开始操作鼠标。
+              !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
               let source = CGEventSource(stateID: .combinedSessionState) else { return false }
         var owner: pid_t = 0
         guard AXUIElementGetPid(item.element, &owner) == .success, owner == item.pid,
