@@ -11,22 +11,27 @@ permissions:
   contents: read
   actions: read
 
+# MODA_MAC_RUNNER 为自托管虚拟机标签，用于 main、标签和本仓库分支的 PR；删除该变量即切回 GitHub 托管机。fork 的 PR 始终用托管机。
 jobs:
   ci:
     if: github.ref_type != 'tag'
-    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@524d14a83522c0cae7b693488cf2a0ef5a396a63
+    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@1caf09ef6aa71dd1cf77951d8cf56c8636389740
     with:
+      runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
+      developer_dir: /Applications/Xcode_27.3.0.app/Contents/Developer
       build_mode: swiftpm
       extra_resources: 'modaBarMark.png Coast.jpg'
-      infra_ref: 524d14a83522c0cae7b693488cf2a0ef5a396a63
+      infra_ref: 1caf09ef6aa71dd1cf77951d8cf56c8636389740
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository_id == '1501365930'
     permissions:
       contents: write
       actions: read
-    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@524d14a83522c0cae7b693488cf2a0ef5a396a63
+    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@1caf09ef6aa71dd1cf77951d8cf56c8636389740
     with:
+      runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
+      developer_dir: /Applications/Xcode_27.3.0.app/Contents/Developer
       build_mode: swiftpm
       extra_resources: 'modaBarMark.png Coast.jpg'
       keychain_base64_secret: MODABAR_KEYCHAIN_BASE64
@@ -35,14 +40,15 @@ jobs:
       signing_cert_sha256: '4F:88:71:72:7F:2C:B7:4F:2C:01:13:BE:49:1C:66:57:FE:A1:6A:04:0B:52:14:86:B6:31:18:68:37:01:5F:FC'
       require_signing_cert_sha256: true
       require_r2_upload: true
-      infra_ref: 524d14a83522c0cae7b693488cf2a0ef5a396a63
+      infra_ref: 1caf09ef6aa71dd1cf77951d8cf56c8636389740
     secrets: inherit
 
   verify-downloads:
     needs: release
     permissions:
       contents: read
-    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@524d14a83522c0cae7b693488cf2a0ef5a396a63
+    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@1caf09ef6aa71dd1cf77951d8cf56c8636389740
     with:
+      runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
       extra_download_urls: 'https://modainnovation.com/modabar/download'
-      infra_ref: 524d14a83522c0cae7b693488cf2a0ef5a396a63
+      infra_ref: 1caf09ef6aa71dd1cf77951d8cf56c8636389740
