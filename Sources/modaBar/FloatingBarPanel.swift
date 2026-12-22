@@ -344,7 +344,8 @@ final class FloatingBarModel: ObservableObject {
     /// 2) When in icon bar (or guide) mode, dismisses the floating panel.
     @discardableResult
     func handleEscape() -> FloatingBarEscapeAction {
-        if mode == .search {
+        // 图标栏需要完整授权，仅授权部分 App 时没有可返回的图标栏。
+        if mode == .search, search.access == .full {
             search.query = ""
             search.selected = 0
             search.showingGuide = false
@@ -407,6 +408,9 @@ final class FloatingBarModel: ObservableObject {
         notice = nil
         selectedIndex = nil
         isRefreshing = false
+        hovering = false
+        pinned = false
+        passive = false
         mode = .icons
         search.choices = []
         search.query = ""
@@ -559,6 +563,7 @@ final class FloatingBarPanel: ModaFloatingPanel {
         currentDisplay = display
         currentAnchorX = anchorX
         currentBesideNotch = besideNotch
+        model.availableBounds = display.panelFrame(size: display.frame.size, anchorX: anchorX, besideNotch: besideNotch).size
         title = guideOnly ? tr("允许访问菜单栏图标") : tr("modaBar 搜索菜单栏图标")
         if guideOnly {
             model.presentGuide(access: access)
@@ -929,8 +934,10 @@ private struct FloatingBarView: View {
                         searchFocused = true
                     }
                     .disabled(search.busy)
-                    IconAction(title: tr("返回图标栏"), symbol: "arrow.uturn.backward") {
-                        _ = model.handleEscape()
+                    let canReturn = search.access == .full
+                    IconAction(title: canReturn ? tr("返回图标栏") : tr("关闭并收起"),
+                               symbol: canReturn ? "arrow.uturn.backward" : "xmark") {
+                        if model.handleEscape() == .dismissed { model.onDismiss?() }
                     }
                 }
             }

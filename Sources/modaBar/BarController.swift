@@ -241,6 +241,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.monitorPanel()
             case .icons:
                 self.coordinator.setPresentation(.drawer(display))
+                // 直接从快捷键进入搜索时，图标栏还没有载入过内容。
+                self.refreshFloatingBarInPlace(on: display)
+                if self.pendingScan == nil { self.refreshReadings(self.floatingBar.model.entries) }
                 self.strip.panelCloseTitle = tr("收起第二菜单栏")
                 self.monitorPanel()
                 self.scheduleFold()
@@ -1508,6 +1511,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 }
             }
         }
+        buildMainMenu()
         onboardingController?.show(bar: self)
     }
 
@@ -1567,7 +1571,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let window = NSMenu(title: tr("窗口"))
         main.addItem(withTitle: window.title, action: nil, keyEquivalent: "").submenu = window
         window.addItem(withTitle: tr("最小化"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: tr("关闭"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: tr("关闭窗口"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.mainMenu = main
     }
 

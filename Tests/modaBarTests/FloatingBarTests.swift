@@ -74,6 +74,19 @@ struct FloatingBarTests {
         #expect(model.handleEscape() == .dismissed)
     }
 
+    @Test func escapeFromSearchClosesWhenThereIsNoIconBarToReturnTo() {
+        let model = FloatingBarModel()
+        model.hovering = true
+        model.pinned = true
+        model.reset()
+        #expect(!model.hovering && !model.pinned)
+
+        model.beginSearch(access: .limited)
+        #expect(model.handleEscape() == .dismissed)
+        model.beginSearch(access: .full)
+        #expect(model.handleEscape() == .returnedToIcons)
+    }
+
     @Test func controlAnchorsStayConsistentAndNeverDropButtonsOnNarrowBounds() {
         #expect(FloatingBarMetrics.controls(hovering: false) == [.organize, .refresh, .search])
         #expect(FloatingBarMetrics.controls(hovering: true) == [.pin, .organize, .refresh, .search])
