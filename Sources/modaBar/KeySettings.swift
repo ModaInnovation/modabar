@@ -54,8 +54,10 @@ struct ShortcutIconPickerModel {
 }
 
 struct KeySettings: View {
+    @ObservedObject var bar: BarController
     @ObservedObject var keys: Shortcuts
     @ObservedObject var quick: QuickAccess
+    @ViewState private var showingPicker = false
 
     private var iconActions: [Action] {
         var result = quick.favorites.map(Action.item)
@@ -69,18 +71,41 @@ struct KeySettings: View {
     var body: some View {
         let icons = iconActions
         VStack(alignment: .leading, spacing: 16) {
-            ModaSettingsSection(tr("全局操作")) { rows(Action.builtins) }
-            ModaSettingsSection(tr("图标快捷键")) {
-                if icons.isEmpty {
-                    Text(tr("点「选择图标」为菜单栏图标设置快捷键。"))
-                        .font(.system(size: 13))
-                        .foregroundStyle(ModaTheme.quiet)
-                        .padding(.vertical, 16)
-                } else {
-                    rows(icons)
+            ModaSettingsSection(tr("全局操作")) {
+                rows(Action.builtins)
+                ModaSettingsDivider()
+                ModaSettingRow(tr("恢复默认快捷键"), "arrow.counterclockwise") {
+                    Button(tr("恢复默认"), action: keys.resetBuiltins).buttonStyle(ActionStyle())
                 }
             }
+            ModaSettingsSection(tr("图标快捷键")) {
+                rows(icons)
+                if !icons.isEmpty { ModaSettingsDivider() }
+                ModaSettingRow(tr("为菜单栏图标设置快捷键"), "plus.app") { picker }
+            }
         }
+    }
+
+    private var picker: some View {
+        Button(tr("选择图标…")) { showingPicker.toggle() }
+            .buttonStyle(ActionStyle())
+            .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
+                ShortcutIconPickerPopover(
+                    repository: bar.repository,
+                    organizer: bar.organizer,
+                    keys: keys,
+                    access: bar.access,
+                    onEnsureLoaded: { bar.organizer.prepareCanvas() },
+                    onRequestAccess: {
+                        showingPicker = false
+                        bar.showAccessGuide()
+                    },
+                    onSelect: { key in
+                        showingPicker = false
+                        DispatchQueue.main.async { keys.begin(.item(key)) }
+                    }
+                )
+            }
     }
 
     private func rows(_ actions: [Action]) -> some View {
@@ -88,55 +113,6 @@ struct KeySettings: View {
             if action != actions.first { ModaSettingsDivider() }
             ModaHotKeyRow(action: action, symbol: action.symbol, center: keys)
         }
-    }
-}
-
-struct ShortcutActions: View {
-    @ObservedObject var keys: Shortcuts
-    @ObservedObject var repository: MenuBarRepository
-    @ObservedObject var organizer: MenuOrganizer
-    let access: MenuAccess
-    let onRequestAccess: () -> Void
-    @ViewState private var showingPicker = false
-
-    var body: some View {
-        Divider()
-        HStack(spacing: 12) {
-            Button(tr("选择图标…"), systemImage: "plus") {
-                showingPicker.toggle()
-            }
-            .buttonStyle(ActionStyle())
-            .popover(isPresented: $showingPicker, arrowEdge: .top) {
-                ShortcutIconPickerPopover(
-                    repository: repository,
-                    organizer: organizer,
-                    keys: keys,
-                    access: access,
-                    onEnsureLoaded: {
-                        organizer.prepareCanvas()
-                    },
-                    onRequestAccess: {
-                        showingPicker = false
-                        onRequestAccess()
-                    },
-                    onSelect: { key in
-                        showingPicker = false
-                        DispatchQueue.main.async {
-                            keys.begin(.item(key))
-                        }
-                    }
-                )
-            }
-            if !keys.message.isEmpty {
-                Label(keys.message, systemImage: "exclamationmark.circle.fill")
-                    .foregroundStyle(ModaTheme.warning)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Button(tr("恢复默认"), action: keys.resetBuiltins).buttonStyle(ActionStyle())
-        }
-        .padding(.vertical, 14)
     }
 }
 

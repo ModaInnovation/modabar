@@ -40,7 +40,8 @@ enum Action: Hashable, Codable, Sendable, HotKeyAction {
         case .item(let key):
             if StatModule.alternateKey(key) != nil, let token = key.split(separator: "/").last,
                let module = StatModule(rawValue: String(token)) { return module.symbol }
-            return "app"
+            let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
+            return MenuReader.systemSymbol(bundle: parts.first ?? "", identifier: parts.count == 2 ? parts[1] : "") ?? "app"
         }
     }
 

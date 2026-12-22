@@ -6,7 +6,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 typealias Theme = ModaTheme
 
 extension ModaTheme {
-    static let appIcon: NSImage = NSImage(named: "modaBarMark") ?? NSApplication.shared.applicationIconImage
+    static let appIcon: NSImage = NSImage(named: "modaBar") ?? NSApplication.shared.applicationIconImage
     static let coast = NSImage(named: "Coast")
 }
 

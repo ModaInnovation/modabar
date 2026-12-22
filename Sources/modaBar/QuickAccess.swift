@@ -20,8 +20,9 @@ enum ItemLink {
         if StatModule.channels.contains(bundle), let module = StatModule(rawValue: identifier) {
             return "iStat Menus · " + module.label
         }
-        let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.localizedName
-            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)?.deletingPathExtension().lastPathComponent
+        if let title = MenuReader.systemSymbol(bundle: bundle, identifier: identifier).flatMap(MenuReader.systemTitle) { return title }
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first.flatMap(AppOwner.name(of:))
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle).map(AppOwner.name(of:))
             ?? bundle
         return identifier.isEmpty ? app : app + " · " + identifier
     }

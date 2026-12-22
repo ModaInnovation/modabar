@@ -15,10 +15,9 @@ struct LayoutEditor: View {
     private let space = "menuLayout"
     private let columns = [GridItem(.adaptive(minimum: 84, maximum: 108), spacing: 6)]
 
-    private var shouldShowInlineMessage: Bool {
-        guard !organizer.message.isEmpty else { return false }
-        if case .failed = organizer.syncState { return false }
-        return true
+    private var syncFailed: Bool {
+        if case .failed = organizer.syncState { return true }
+        return false
     }
 
     private var targetSection: MenuSection? {
@@ -37,7 +36,10 @@ struct LayoutEditor: View {
             }
             toolbar
             if !quick.favorites.isEmpty { favoriteRow }
-            if shouldShowInlineMessage {
+            // 失败提示放在顶部，底部的同步条常在可视区域之外。
+            if syncFailed {
+                syncBar
+            } else if !organizer.message.isEmpty {
                 Label(tr(organizer.message), systemImage: "exclamationmark.circle")
                     .font(.callout)
                     .foregroundStyle(ModaTheme.warning)
@@ -56,7 +58,7 @@ struct LayoutEditor: View {
                     sectionView(section)
                 }
             }
-            syncBar
+            if !syncFailed { syncBar }
             ModaSettingsCard {
                 ModaSettingRow(tr("新图标默认位置"), "plus.app") {
                     Picker(tr("新图标默认位置"), selection: $organizer.newItems) {
@@ -91,7 +93,7 @@ struct LayoutEditor: View {
                 .foregroundStyle(ModaTheme.quiet)
                 .lineLimit(2)
             Spacer(minLength: 8)
-            if organizer.busy && organizer.syncState == .idle {
+            if organizer.busy {
                 ProgressView().controlSize(.small)
             }
             Button(tr("撤销"), systemImage: "arrow.uturn.backward") {
@@ -124,14 +126,17 @@ struct LayoutEditor: View {
                 }
                 .disabled(organizer.original == nil || organizer.items.isEmpty || organizer.busy)
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 28, height: 26)
-                    .contentShape(Rectangle())
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 24, height: 24)
             }
+            .tint(ModaTheme.textPrimary)
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .fixedSize()
+            .frame(width: 28, height: 28)
+            .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: ModaRadius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: ModaRadius.control, style: .continuous)
+                .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
             .help(tr("更多布局操作"))
             .accessibilityLabel(tr("更多布局操作"))
         }
