@@ -416,8 +416,11 @@ enum MenuReader {
         return result
     }
 
-    private static func applicationEntries(_ owners: [pid_t], region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?,
+    private static func applicationEntries(_ candidates: [pid_t], region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?,
                                            collector: MenuScanCollector? = nil) -> [MenuEntry] {
+        // 系统代理只能由 agentEntries 读取。按普通 App 枚举只会得到溢出按钮和临时胶囊，它们不能拖动。
+        let agents = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").map(\.processIdentifier))
+        let owners = candidates.filter { !agents.contains($0) }
         var result: [MenuEntry] = []
         // 每组串行查询，限制并发，避免一个无响应的进程挡住后面的菜单项。
         let lock = NSLock()
