@@ -926,14 +926,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         refreshReadings(shown)
     }
 
-    // 第二菜单栏本身就是溢出区，不再显示系统的「更多图标」，并补上系统略掉的图标。
-    private var panelEntries: [MenuEntry] {
-        let entries = repository.entries
-        let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
-            app.bundleIdentifier.map { ($0, app.processIdentifier) }
-        }, uniquingKeysWith: { first, _ in first })
-        return organizer.layout.omitted(from: entries, running: running) + entries.filter { !$0.isOverflow }
-    }
+    private var panelEntries: [MenuEntry] { organizer.displayItems }
 
     private func refreshReadings(_ shown: [MenuEntry]) {
         guard shown.contains(where: { $0.reading != nil || $0.metric != nil }) else { return }

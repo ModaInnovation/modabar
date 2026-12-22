@@ -1,7 +1,8 @@
 import AppKit
+import CryptoKit
 
 struct MenuEntry: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let pid: pid_t
     let name: String
     let systemSymbol: String?
@@ -22,6 +23,10 @@ struct MenuEntry: Identifiable {
     // 系统空间不足时略掉的图标。只有保存的身份，没有可点击的菜单栏对象。
     var omitted = false
     var ambiguous = false
+    // 补回的图标每次重新生成，用固定标识避免界面把它当成新图标而丢失悬停状态。
+    static func stableID(_ key: String) -> UUID {
+        Insecure.MD5.hash(data: Data(key.utf8)).withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+    }
     var canLink: Bool {
         !key.isEmpty && !ambiguous && !isOverflow && (canMove || (isSystem && !key.hasSuffix("/")))
     }

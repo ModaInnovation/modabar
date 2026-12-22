@@ -212,21 +212,38 @@ struct IconStylePicker: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ModaSettingRow(tr("图标样式"), "square.grid.2x2") {
-                Picker(tr("图标样式"), selection: $preferences.iconStyle) {
-                    Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
-                    Text(tr("单色菜单栏图标")).tag(MenuIconStyle.monochrome)
-                    Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                    .help(tr("用于第二菜单栏和整理图标"))
-            }
+            ModaSettingRow(tr("图标样式"), "square.grid.2x2") { IconStyleSegments(preferences: preferences) }
+            CaptureAccessHint(preferences: preferences, organizer: organizer).padding(.leading, 35).padding(.bottom, 12)
+        }
+    }
+}
+
+struct IconStyleSegments: View {
+    @ObservedObject var preferences: PreferencesStore
+
+    var body: some View {
+        Picker(tr("图标样式"), selection: $preferences.iconStyle) {
+            Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
+            Text(tr("单色菜单栏图标")).tag(MenuIconStyle.monochrome)
+            Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
+        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            .help(tr("用于第二菜单栏和整理图标"))
+    }
+}
+
+struct CaptureAccessHint: View {
+    @ObservedObject var preferences: PreferencesStore
+    @ObservedObject var organizer: MenuOrganizer
+
+    var body: some View {
+        Group {
             if preferences.iconStyle != .application && !organizer.canCapture {
                 HStack {
                     Text(tr("读取原图需要屏幕录制权限，当前使用 App 图标。"))
                         .foregroundStyle(ModaTheme.quiet).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button(tr("授权…"), action: organizer.requestArtwork).buttonStyle(.link)
-                }.font(.system(size: 12)).padding(.leading, 35).padding(.bottom, 12)
+                }.font(.system(size: 12))
             }
         }.onAppear { organizer.refreshCaptureAccess() }
     }
