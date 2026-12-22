@@ -158,7 +158,7 @@ struct IconLayout: Codable, Equatable {
                   !["com.apple.MenuBarAgent", "com.apple.controlcenter"].contains(parts[0]) else { return nil }
             let reading = LiveReadingRegistry.shared.provider(forBundleIdentifier: parts[0])?
                 .identify(bundleIdentifier: parts[0], identifier: parts[1], title: "")
-            return MenuEntry(pid: pid, name: NSRunningApplication(processIdentifier: pid).flatMap(AppOwner.name(of:)) ?? parts[0],
+            return MenuEntry(id: MenuEntry.stableID(key), pid: pid, name: NSRunningApplication(processIdentifier: pid).flatMap(AppOwner.name(of:)) ?? parts[0],
                              systemSymbol: MenuReader.systemSymbol(bundle: parts[0], identifier: parts[1]) ?? reading?.symbol,
                              frame: .zero, element: AXUIElementCreateApplication(pid), isOverflow: false, inDrawer: true,
                              key: key, canMove: true, reading: reading, omitted: true)

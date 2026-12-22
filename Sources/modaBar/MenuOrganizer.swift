@@ -17,6 +17,13 @@ final class MenuOrganizer: ObservableObject {
     private let defaults: UserDefaults
 
     var items: [MenuEntry] { repository.entries }
+    // 第二菜单栏、搜索和整理页共用。去掉系统的「更多图标」，并补上系统略掉的图标。
+    var displayItems: [MenuEntry] {
+        let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
+            app.bundleIdentifier.map { ($0, app.processIdentifier) }
+        }, uniquingKeysWith: { first, _ in first })
+        return layout.omitted(from: items, running: running) + items.filter { !$0.isOverflow }
+    }
     var images: [UUID: MenuArtwork] { usesOriginals ? repository.images : [:] }
     var iconStyle: MenuIconStyle {
         get { preferences.iconStyle }

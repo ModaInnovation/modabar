@@ -130,6 +130,9 @@ struct IconLayoutTests {
         #expect(filled.map(\.key) == ["app.a/", "com.bjango.istatmenus-setapp.status/cpu"])
         #expect(filled.allSatisfy { $0.omitted && $0.showsInDrawer })
         #expect(filled.last?.stat == .cpu)
+        // 每次重新生成时标识不变，否则整理页会丢失悬停状态。
+        #expect(layout.omitted(from: [entry("", overflow: true)], running: running).first?.id == filled.first?.id)
+        #expect(Set(filled.map(\.id)).count == filled.count)
         // 没有溢出时，缺少的图标是应用自己关闭的。
         #expect(layout.omitted(from: [entry("app.b/")], running: running).isEmpty)
     }

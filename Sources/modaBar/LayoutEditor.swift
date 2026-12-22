@@ -13,7 +13,7 @@ struct LayoutEditor: View {
     @ViewState private var hoveringFavorite: String?
     @GestureState private var dragging: DragGesture.Value?
     private let space = "menuLayout"
-    private let columns = [GridItem(.adaptive(minimum: 84, maximum: 108), spacing: 6)]
+    private let columns = [GridItem(.adaptive(minimum: 62, maximum: 80), spacing: 2)]
 
     private var syncFailed: Bool {
         if case .failed = organizer.syncState { return true }
@@ -30,11 +30,10 @@ struct LayoutEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ModaSettingsCard {
-                IconStylePicker(preferences: preferences, organizer: organizer)
-            }
+        let items = organizer.displayItems
+        VStack(alignment: .leading, spacing: 12) {
             toolbar
+            CaptureAccessHint(preferences: preferences, organizer: organizer)
             if !quick.favorites.isEmpty { favoriteRow }
             // 失败提示放在顶部，底部的同步条常在可视区域之外。
             if syncFailed {
@@ -54,9 +53,18 @@ struct LayoutEditor: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 160)
             } else {
-                ForEach(MenuSection.allCases, id: \.self) { section in
-                    sectionView(section)
+                VStack(spacing: 0) {
+                    ForEach(MenuSection.allCases, id: \.self) { section in
+                        if section != MenuSection.allCases.first {
+                            Rectangle().fill(ModaTheme.separator).frame(height: 0.75).padding(.horizontal, 14)
+                        }
+                        sectionView(section, items: items.filter { $0.section == section })
+                    }
                 }
+                .background(ModaTheme.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous)
+                    .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
             }
             if !syncFailed { syncBar }
             ModaSettingsCard {
@@ -72,7 +80,7 @@ struct LayoutEditor: View {
         .overlay(alignment: .topLeading) {
             if let drag = dragging, let source = at(drag.startLocation) {
                 tile(source)
-                    .frame(width: 92, height: 64)
+                    .frame(width: 72, height: 50)
                     .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ModaTheme.separator, lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
@@ -80,24 +88,23 @@ struct LayoutEditor: View {
                     .allowsHitTesting(false)
             }
         }
-        .onChange(of: organizer.items.map(\.id)) { _, ids in
+        .onChange(of: items.map(\.id)) { _, ids in
             let live = Set(ids)
             frames = frames.filter { live.contains($0.key) }
         }
     }
 
     private var toolbar: some View {
-        HStack(spacing: 10) {
-            Text(tr("拖动图标调整分区或顺序，停手后自动同步。"))
-                .font(.system(size: 12.5))
-                .foregroundStyle(ModaTheme.quiet)
-                .lineLimit(2)
+        HStack(spacing: 6) {
+            IconStyleSegments(preferences: preferences)
             Spacer(minLength: 8)
             if organizer.busy {
                 ProgressView().controlSize(.small)
             }
-            Button(tr("撤销"), systemImage: "arrow.uturn.backward") {
+            Button {
                 organizer.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
             }
             .buttonStyle(ActionStyle())
             .keyboardShortcut("z", modifiers: .command)
@@ -280,80 +287,69 @@ struct LayoutEditor: View {
         }
     }
 
-    private func sectionView(_ section: MenuSection) -> some View {
-        let items = organizer.items.filter { $0.section == section }
+    private func sectionView(_ section: MenuSection, items: [MenuEntry]) -> some View {
         let isTargeted = targetSection == section
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: section.symbol)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(isTargeted ? ModaTheme.accent : ModaTheme.quiet)
+                    .frame(width: 14)
                 Text(section.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                 Text(String(items.count))
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(ModaTheme.quiet)
-                Spacer()
+                Spacer(minLength: 8)
+                if items.isEmpty || section == .visible {
+                    Text(items.isEmpty ? tr("拖动图标到此区域") : tr("拖动排序或换区，停手后自动同步"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(ModaTheme.quiet)
+                        .lineLimit(1)
+                }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 6)
+            .frame(height: 20)
 
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(items) { item in
-                    if item.canMove {
+            if !items.isEmpty {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
+                    ForEach(items) { item in
                         tile(item)
                             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { frames[item.id] = $0 }
                             .opacity(dragging.map { at($0.startLocation)?.id == item.id } == true ? 0.35 : 1)
-                            .gesture(drag(item))
+                            .gesture(drag(item), isEnabled: item.canMove && !item.omitted)
                             .contextMenu { moveOptions(item) }
-                    } else {
-                        tile(item).contextMenu { moveOptions(item) }
                     }
                 }
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, minHeight: items.isEmpty ? 54 : 74)
-            .background(
-                isTargeted ? ModaTheme.accent.opacity(0.08) : ModaTheme.surfaceElevated,
-                in: RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous)
-                    .strokeBorder(
-                        isTargeted ? ModaTheme.accent.opacity(0.55) : ModaTheme.separator,
-                        style: items.isEmpty ? StrokeStyle(lineWidth: 1, dash: [5, 4]) : StrokeStyle(lineWidth: 0.75)
-                    )
-                    .allowsHitTesting(false)
-            )
-            .overlay {
-                if items.isEmpty {
-                    Text(tr("拖动图标到此区域"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(ModaTheme.quiet)
-                        .allowsHitTesting(false)
-                }
-            }
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { sections[section] = $0 }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(isTargeted ? ModaTheme.accent.opacity(0.10) : .clear)
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { sections[section] = $0 }
     }
 
     private func tile(_ item: MenuEntry) -> some View {
         let highlighted = hover == item.id && dragging == nil
         let saved = quick.favorites.contains(item.key)
-        return VStack(spacing: 4) {
+        let locked = !item.canMove || item.omitted
+        return VStack(spacing: 2) {
             MenuGlyph(entry: item, artwork: organizer.images[item.id], style: preferences.iconStyle,
-                      width: 56, height: 28, symbolSize: 20, magnification: 1.25)
+                      width: 58, height: 22, symbolSize: 16)
                 .foregroundStyle(ModaTheme.ink)
-                .frame(maxWidth: 56, minHeight: 30, maxHeight: 30)
+                .frame(maxWidth: 58, minHeight: 24, maxHeight: 24)
 
             Text(item.shortName)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 10.5))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(ModaTheme.textPrimary)
-                .padding(.horizontal, 4)
+                .foregroundStyle(ModaTheme.textSecondary)
+                .padding(.horizontal, 2)
         }
-        .frame(maxWidth: .infinity, minHeight: 62)
+        .frame(maxWidth: .infinity, minHeight: 48)
         .background(
             dragging.map { at($0.location)?.id == item.id } == true
                 ? ModaTheme.accent.opacity(0.14)
@@ -364,15 +360,15 @@ struct LayoutEditor: View {
             if item.canLink && !item.alwaysHidden && (saved || highlighted) {
                 Button { quick.toggle(item.key) } label: {
                     Image(systemName: saved ? "star.fill" : "star")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(saved ? ModaTheme.accent : ModaTheme.quiet)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(saved ? tr("取消收藏") : tr("加入常用"))
                 .accessibilityLabel(saved ? tr("取消收藏") : tr("加入常用"))
-            } else if !item.canMove && highlighted {
+            } else if locked && highlighted {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 9))
                     .foregroundStyle(ModaTheme.quiet)
@@ -383,7 +379,8 @@ struct LayoutEditor: View {
         .onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
         }
-        .help([item.displayName, item.detail, item.canMove ? tr("拖动排序，或右键移动") : tr("位置固定或暂时无法区分")]
+        .help([item.displayName, item.detail, item.omitted ? tr("屏幕空间不足，macOS 没有放出这个图标，暂时不能移动") :
+            item.canMove ? tr("拖动排序，或右键移动") : tr("位置固定或暂时无法区分")]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.displayName)
@@ -402,7 +399,7 @@ struct LayoutEditor: View {
             }
             Button(tr("设置快捷键…"), systemImage: "keyboard") { bind(item.key) }
         }
-        if item.canMove {
+        if item.canMove && !item.omitted {
             Divider()
             ForEach(MenuSection.allCases, id: \.self) { section in
                 Button(tr("移到%@", section.title), systemImage: section.symbol) {
@@ -420,6 +417,11 @@ struct LayoutEditor: View {
                 let destination = at(value.location)
                 guard destination?.id != source.id else { return }
                 var before = destination?.key
+                // 系统略掉的图标都在最左侧，落在它们上面时插到首个可移动图标之前。
+                if destination == nil,
+                   organizer.displayItems.contains(where: { $0.omitted && frames[$0.id]?.contains(value.location) == true }) {
+                    before = organizer.items.first { $0.section == section && $0.canMove }?.key
+                }
                 if let destination, let rect = frames[destination.id], value.location.x > rect.midX {
                     before = organizer.items.drop(while: { $0.id != destination.id }).dropFirst()
                         .first(where: { $0.section == section && $0.canMove })?.key
