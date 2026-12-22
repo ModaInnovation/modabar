@@ -305,7 +305,9 @@
 "直接编排真实菜单栏图标" = "Organize your real menu bar icons";
 "授权「菜单栏访问权限」后，可在这里拖动图标调整常驻区、收纳区和始终隐藏。" = "Grant Menu Bar Access to drag icons between Always Visible, Hidden, and Always Hidden.";
 "拖动排序或换区，停手后自动同步" = "Drag to rearrange. Changes sync automatically.";
-"屏幕空间不足，macOS 没有放出这个图标，暂时不能移动" = "macOS has no room to show this icon on this display, so it can’t be moved right now.";
+"屏幕空间不足，macOS 没有放出这个图标，只能在收纳区内排序" = "macOS has no room to show this icon, so it can only be reordered within its section.";
+"菜单栏空间不足，macOS 暂时不允许换区。可先退出几个菜单栏 App 再试。" = "The menu bar is too crowded for macOS to move icons between sections. Quit a few menu bar apps and try again.";
+"屏幕空间不足，macOS 没有放出这个图标，暂时不能换区。" = "macOS has no room to show this icon, so it can’t change sections right now.";
 "正在读取菜单栏图标…" = "Reading menu bar icons…";
 "撤销" = "Undo";
 "撤销修改" = "Revert Changes";

@@ -22,7 +22,7 @@ final class MenuOrganizer: ObservableObject {
         let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
             app.bundleIdentifier.map { ($0, app.processIdentifier) }
         }, uniquingKeysWith: { first, _ in first })
-        return layout.omitted(from: items, running: running) + items.filter { !$0.isOverflow }
+        return layout.completed(items, running: running)
     }
     var images: [UUID: MenuArtwork] { usesOriginals ? repository.images : [:] }
     var iconStyle: MenuIconStyle {
@@ -95,7 +95,9 @@ final class MenuOrganizer: ObservableObject {
     }
 
     var configured: Bool { !layout.order.isEmpty }
-    var canUndo: Bool { batchQueue.canUndoLocally || previous != nil }
+    var canUndo: Bool { canUndoOrder || batchQueue.canUndoLocally || previous != nil }
+    private var orderUndo: [(before: IconLayout, after: IconLayout)] = []
+    var canUndoOrder: Bool { orderUndo.last.map { $0.after.order == layout.order } ?? false }
     var isSyncing: Bool {
         if case .syncing = syncState { return true }
         return false
@@ -367,6 +369,11 @@ final class MenuOrganizer: ObservableObject {
     /// Schedules a debounced batch sync after the user stops dragging.
     func enqueueMove(_ move: LayoutMove) {
         guard move.key != move.before else { return }
+        if reorderWithinDrawer(move) { return }
+        if displayItems.contains(where: { $0.key == move.key && $0.omitted }) {
+            message = "屏幕空间不足，macOS 没有放出这个图标，暂时不能换区。"
+            return
+        }
         if batchQueue.baselineEntries.isEmpty && !repository.entries.isEmpty {
             batchQueue.syncBaseline(repository.entries)
         }
@@ -385,6 +392,30 @@ final class MenuOrganizer: ObservableObject {
             batchSyncTask = nil
             syncState = .idle
         }
+    }
+
+    // 空间不足时，第二菜单栏按保存的次序显示，系统栏也放不下这些图标。只保存次序，等空间足够时再由 restore 排列系统栏。
+    private func reorderWithinDrawer(_ move: LayoutMove) -> Bool {
+        guard move.section == .drawer, !busy, !batchQueue.isDirty,
+              items.contains(where: { $0.isOverflow || $0.obscured }),
+              displayItems.contains(where: { $0.key == move.key && $0.canMove && $0.section == .drawer }),
+              layout.section(of: move.key) == .drawer,
+              move.before.map({ layout.section(of: $0) == .drawer }) ?? true else { return false }
+        let before = layout
+        layout.remember(move)
+        layout.arranged.insert(move.key)
+        guard layout.order != before.order else { return true }
+        orderUndo.append((before, layout))
+        saveOrder()
+        return true
+    }
+
+    private func saveOrder() {
+        save()
+        message = ""
+        syncState = .idle
+        repository.applyOptimisticEntries(layout.resolved(items))
+        batchQueue.syncBaseline(items)
     }
 
     /// Alias kept for callers that invoke `move(_:)`.
@@ -412,6 +443,11 @@ final class MenuOrganizer: ObservableObject {
     /// Reverts the last optimistic drag edit in 0ms, or restores the previous confirmed layout when idle.
     func undo() {
         guard !isSyncing else { return }
+        if canUndoOrder, !busy, !batchQueue.isDirty, let last = orderUndo.popLast() {
+            layout = last.before
+            saveOrder()
+            return
+        }
         if batchQueue.canUndoLocally {
             batchSyncTask?.cancel()
             batchSyncTask = nil
@@ -454,6 +490,8 @@ final class MenuOrganizer: ObservableObject {
         repository.applyOptimisticEntries(batchQueue.optimisticEntries)
         applyPendingMoves()
     }
+
+    private static let crowdedMessage = "菜单栏空间不足，macOS 暂时不允许换区。可先退出几个菜单栏 App 再试。"
 
     private func flushPendingMoves() {
         guard !busy else {
@@ -508,7 +546,7 @@ final class MenuOrganizer: ObservableObject {
                         let resolvedLive = self.layout.resolved(entries)
                         self.repository.update(entries: resolvedLive, includesHidden: true)
                         let remaining = max(1, self.batchQueue.pendingDiffMoves().count)
-                        let msg = "无法确认位置，请重试或撤销。"
+                        let msg = entries.contains(where: \.isOverflow) ? Self.crowdedMessage : "无法确认位置，请重试或撤销。"
                         self.message = msg
                         self.syncState = .failed(message: msg, remaining: remaining)
                     }
@@ -529,7 +567,7 @@ final class MenuOrganizer: ObservableObject {
                     self.repository.update(entries: resolvedLive, includesHidden: true)
                     let remaining = self.batchQueue.pendingDiffMoves().count
                     if remaining > 0 {
-                        let msg = "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
+                        let msg = entries.contains(where: \.isOverflow) ? Self.crowdedMessage : "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
                         self.message = msg
                         self.syncState = .failed(message: msg, remaining: remaining)
                     } else {

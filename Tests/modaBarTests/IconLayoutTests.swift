@@ -143,4 +143,44 @@ struct IconLayoutTests {
         #expect(layout.fitting(rowWidth: 1600, in: 1400).columns == 12)
         #expect(DrawerLayout(stored: 5).fitting(rowWidth: 1600, in: 1400).columns == 5)
     }
+
+    @Test @MainActor func reorderingInOverflowOnlySavesOrderAndCanBeUndone() throws {
+        let suite = "modabar.order." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func entry(_ key: String, overflow: Bool = false) -> MenuEntry {
+            MenuEntry(pid: getpid(), name: key, systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(getpid()),
+                      isOverflow: overflow, inDrawer: true, key: key, canMove: !overflow)
+        }
+        var layout = IconLayout()
+        layout.order = [.drawer: ["t/a", "t/b", "t/c"]]
+        defaults.set(try JSONEncoder().encode(layout), forKey: "iconLayout.v1")
+        let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
+                                      defaults: defaults, batchSyncDelay: .seconds(10))
+        organizer.repository.update(entries: [entry("", overflow: true), entry("t/a"), entry("t/b"), entry("t/c")])
+
+        organizer.enqueueMove(LayoutMove(key: "t/c", section: .drawer, before: "t/a"))
+        #expect(organizer.syncState == .idle)
+        #expect(!organizer.batchQueue.isDirty)
+        #expect(organizer.displayItems.map(\.key) == ["t/c", "t/a", "t/b"])
+        let saved = try JSONDecoder().decode(IconLayout.self, from: try #require(defaults.data(forKey: "iconLayout.v1")))
+        #expect(saved.keys(in: .drawer) == ["t/c", "t/a", "t/b"])
+
+        organizer.undo()
+        #expect(organizer.displayItems.map(\.key) == ["t/a", "t/b", "t/c"])
+        // 换区仍需真正移动系统图标。
+        organizer.enqueueMove(LayoutMove(key: "t/a", section: .visible, before: nil))
+        #expect(organizer.syncState == .pending(count: 1))
+    }
+
+    @Test func omittedIconsReturnToTheirSavedPositions() {
+        func entry(_ key: String, overflow: Bool = false) -> MenuEntry {
+            MenuEntry(pid: getpid(), name: key, systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(getpid()),
+                      isOverflow: overflow, inDrawer: true, key: key, canMove: true)
+        }
+        var layout = IconLayout()
+        layout.order = [.drawer: ["a/", "b/", "c/", "d/"]]
+        let running: [String: pid_t] = ["a": getpid(), "b": getpid(), "c": getpid(), "d": getpid()]
+        #expect(layout.completed([entry("", overflow: true), entry("b/"), entry("c/")], running: running).map(\.key) == ["a/", "b/", "c/", "d/"])
+    }
 }

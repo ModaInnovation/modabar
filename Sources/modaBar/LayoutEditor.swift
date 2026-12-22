@@ -25,12 +25,14 @@ struct LayoutEditor: View {
         return sections.first { $0.value.contains(point) }?.key
     }
 
-    private func at(_ point: CGPoint) -> MenuEntry? {
-        organizer.items.first { $0.canMove && frames[$0.id]?.contains(point) == true }
+    private func at(_ point: CGPoint, _ items: [MenuEntry]) -> MenuEntry? {
+        items.first { $0.canMove && frames[$0.id]?.contains(point) == true }
     }
 
     var body: some View {
         let items = organizer.displayItems
+        let source = dragging.flatMap { at($0.startLocation, items) }
+        let target = dragging.flatMap { at($0.location, items) }?.id
         VStack(alignment: .leading, spacing: 12) {
             toolbar
             CaptureAccessHint(preferences: preferences, organizer: organizer)
@@ -58,7 +60,7 @@ struct LayoutEditor: View {
                         if section != MenuSection.allCases.first {
                             Rectangle().fill(ModaTheme.separator).frame(height: 0.75).padding(.horizontal, 14)
                         }
-                        sectionView(section, items: items.filter { $0.section == section })
+                        sectionView(section, items: items.filter { $0.section == section }, source: source?.id, target: target)
                     }
                 }
                 .background(ModaTheme.surfaceElevated)
@@ -78,7 +80,7 @@ struct LayoutEditor: View {
         }
         .coordinateSpace(name: space)
         .overlay(alignment: .topLeading) {
-            if let drag = dragging, let source = at(drag.startLocation) {
+            if let drag = dragging, let source {
                 tile(source)
                     .frame(width: 72, height: 50)
                     .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -287,7 +289,7 @@ struct LayoutEditor: View {
         }
     }
 
-    private func sectionView(_ section: MenuSection, items: [MenuEntry]) -> some View {
+    private func sectionView(_ section: MenuSection, items: [MenuEntry], source: UUID?, target: UUID?) -> some View {
         let isTargeted = targetSection == section
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -315,10 +317,10 @@ struct LayoutEditor: View {
             if !items.isEmpty {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
                     ForEach(items) { item in
-                        tile(item)
+                        tile(item, targeted: target == item.id)
                             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { frames[item.id] = $0 }
-                            .opacity(dragging.map { at($0.startLocation)?.id == item.id } == true ? 0.35 : 1)
-                            .gesture(drag(item), isEnabled: item.canMove && !item.omitted)
+                            .opacity(source == item.id ? 0.35 : 1)
+                            .gesture(drag(item), isEnabled: item.canMove)
                             .contextMenu { moveOptions(item) }
                     }
                 }
@@ -332,10 +334,9 @@ struct LayoutEditor: View {
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { sections[section] = $0 }
     }
 
-    private func tile(_ item: MenuEntry) -> some View {
+    private func tile(_ item: MenuEntry, targeted: Bool = false) -> some View {
         let highlighted = hover == item.id && dragging == nil
         let saved = quick.favorites.contains(item.key)
-        let locked = !item.canMove || item.omitted
         return VStack(spacing: 2) {
             MenuGlyph(entry: item, artwork: organizer.images[item.id], style: preferences.iconStyle,
                       width: 58, height: 22, symbolSize: 16)
@@ -351,7 +352,7 @@ struct LayoutEditor: View {
         }
         .frame(maxWidth: .infinity, minHeight: 48)
         .background(
-            dragging.map { at($0.location)?.id == item.id } == true
+            targeted
                 ? ModaTheme.accent.opacity(0.14)
                 : highlighted ? ModaTheme.surfaceWell : .clear,
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -368,7 +369,7 @@ struct LayoutEditor: View {
                 .buttonStyle(.plain)
                 .help(saved ? tr("取消收藏") : tr("加入常用"))
                 .accessibilityLabel(saved ? tr("取消收藏") : tr("加入常用"))
-            } else if locked && highlighted {
+            } else if !item.canMove && highlighted {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 9))
                     .foregroundStyle(ModaTheme.quiet)
@@ -379,7 +380,7 @@ struct LayoutEditor: View {
         .onHover { inside in
             if inside { hover = item.id } else if hover == item.id { hover = nil }
         }
-        .help([item.displayName, item.detail, item.omitted ? tr("屏幕空间不足，macOS 没有放出这个图标，暂时不能移动") :
+        .help([item.displayName, item.detail, item.omitted ? tr("屏幕空间不足，macOS 没有放出这个图标，只能在收纳区内排序") :
             item.canMove ? tr("拖动排序，或右键移动") : tr("位置固定或暂时无法区分")]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
@@ -414,16 +415,12 @@ struct LayoutEditor: View {
             .updating($dragging) { value, state, _ in state = value }
             .onEnded { value in
                 guard let section = sections.first(where: { $0.value.contains(value.location) })?.key else { return }
-                let destination = at(value.location)
+                let items = organizer.displayItems
+                let destination = at(value.location, items)
                 guard destination?.id != source.id else { return }
                 var before = destination?.key
-                // 系统略掉的图标都在最左侧，落在它们上面时插到首个可移动图标之前。
-                if destination == nil,
-                   organizer.displayItems.contains(where: { $0.omitted && frames[$0.id]?.contains(value.location) == true }) {
-                    before = organizer.items.first { $0.section == section && $0.canMove }?.key
-                }
                 if let destination, let rect = frames[destination.id], value.location.x > rect.midX {
-                    before = organizer.items.drop(while: { $0.id != destination.id }).dropFirst()
+                    before = items.drop(while: { $0.id != destination.id }).dropFirst()
                         .first(where: { $0.section == section && $0.canMove })?.key
                 }
                 if before != source.key {
