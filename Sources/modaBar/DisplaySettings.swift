@@ -8,6 +8,7 @@ struct DisplaySettings: View {
     @ObservedObject var quick: QuickAccess
     @ViewState private var selectedID: String?
     @ViewState private var showAdvanced = false
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
     private var selectedDisplay: Display? {
         bar.displays.first { $0.id == selectedID } ?? bar.settingsDisplay
@@ -73,6 +74,7 @@ struct DisplaySettings: View {
                     HoverTriggerSection(
                         preferences: preferences,
                         display: display,
+                        multipleDisplays: bar.displays.count > 1,
                         notchApp: bar.notchApp
                     )
 
@@ -89,34 +91,20 @@ struct DisplaySettings: View {
     }
 
     private func displaySwitcher(current display: Display) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "display.2")
-                .foregroundStyle(ModaTheme.quiet)
-                .accessibilityHidden(true)
-            Text(tr("当前配置显示器"))
-                .font(.system(size: 13, weight: .medium))
-            Spacer()
-            if bar.displays.count == 2 {
-                Picker(tr("显示器"), selection: Binding(get: { display.id }, set: { selectedID = $0 })) {
+        ModaSettingsCard {
+            ModaSettingRow(tr("当前配置显示器"), "display.2") {
+                let picker = Picker(tr("显示器"), selection: Binding(get: { display.id }, set: { selectedID = $0 })) {
                     ForEach(bar.displays) { screen in
                         Text(screen.name).tag(screen.id)
                     }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-            } else {
-                Picker(tr("显示器"), selection: Binding(get: { display.id }, set: { selectedID = $0 })) {
-                    ForEach(bar.displays) { screen in
-                        Text(screen.name).tag(screen.id)
-                    }
-                }.labelsHidden().pickerStyle(.menu).help(display.name)
+                }.labelsHidden()
+                if bar.displays.count == 2 {
+                    picker.pickerStyle(.segmented)
+                } else {
+                    picker.pickerStyle(.menu).help(display.name)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ModaTheme.separator, lineWidth: 0.75)
-        )
     }
 
     private func advancedSection(display: Display) -> some View {
@@ -127,7 +115,22 @@ struct DisplaySettings: View {
         let settings = options.wrappedValue
 
         return ModaSettingsCard {
-            DisclosureGroup(isExpanded: $showAdvanced) {
+            // DisclosureGroup 只响应三角图标的点击，且会让这一行比其他行多缩进一级。
+            Button {
+                withAnimation(reducedMotion ? nil : ModaMotion.quick) { showAdvanced.toggle() }
+            } label: {
+                ModaSettingRow(tr("高级选项"), "gearshape.2") {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ModaTheme.quiet)
+                        .rotationEffect(.degrees(showAdvanced ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showAdvanced ? tr("已展开") : tr("已收起"))
+            if showAdvanced {
                 VStack(spacing: 0) {
                     ModaSettingsDivider()
                     ModaSettingRow(tr("展开延迟"), "cursorarrow.click.2") {
@@ -168,22 +171,7 @@ struct DisplaySettings: View {
                     ModaSettingsDivider()
                     QuickSettings(quick: quick)
                 }
-                .padding(.top, 4)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "gearshape.2")
-                        .font(.system(size: 13))
-                        .foregroundStyle(ModaTheme.quiet)
-                    Text(tr("高级选项"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ModaTheme.textPrimary)
-                    Spacer()
-                }
-                .frame(height: 36)
-                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 2)
         }
     }
 }
@@ -191,6 +179,7 @@ struct DisplaySettings: View {
 private struct HoverTriggerSection: View {
     @ObservedObject var preferences: PreferencesStore
     let display: Display
+    let multipleDisplays: Bool
     let notchApp: String?
 
     var body: some View {
@@ -200,13 +189,19 @@ private struct HoverTriggerSection: View {
         )
         let settings = options.wrappedValue
         ModaSettingsSection(tr("悬停触发")) {
-            ModaSettingRow(tr("悬停展开"), "cursorarrow.rays") {
+            ModaSettingRow(tr("悬停展开"), "cursorarrow.rays",
+                           detail: multipleDisplays ? tr("对所有显示器生效，入口可逐屏设置。") : nil) {
                 Toggle(tr("悬停展开"), isOn: $preferences.hover).labelsHidden()
             }
             ModaSettingsDivider()
             ModaSettingRow(tr("悬停入口"), "hand.point.up.left") {
                 Picker(tr("悬停入口"), selection: options.source) {
-                    Text(tr("关闭")).tag(HoverSource.off)
+                    // 总开关已能关闭悬停。只有多屏时才需要单独停用某一屏。
+                    if multipleDisplays {
+                        Text(tr("本屏关闭")).tag(HoverSource.off)
+                    } else if settings.source == .off {
+                        Text(tr("关闭")).tag(HoverSource.off)
+                    }
                     Text(tr("箭头")).tag(HoverSource.arrow)
                     Text(display.hasCutout ? tr("刘海") : tr("顶部中央")).tag(HoverSource.top)
                     Text(tr("两者")).tag(HoverSource.both)

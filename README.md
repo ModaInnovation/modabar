@@ -46,7 +46,7 @@ If an icon goes missing, right-click the arrow and choose **Temporarily Show All
 
 - modaBar remembers your initial layout. Undo the last arrangement or restore the original layout in the editor. New icons go to Hidden by default. You can change this in the editor. A lock marks a fixed item or one that modaBar can’t uniquely identify.
 - Arrange iStat Menus modules individually. When you switch between the Setapp and standalone editions, modaBar matches recognized modules to their saved positions. If you run both editions, it manages their icons separately.
-- Choose **Menu bar icons** or **Full-color app icons** in **Settings → Menu Bar → Icon style** or **Organize Icons**. Both controls set the style for the editor and Second Menu Bar. For original menu bar icons, choose **Grant Access…** to allow Screen Recording. Images stay in memory on your Mac. Full-color app icons work without this permission. The second bar keeps distinct symbols and live readings for iStat Menus modules.
+- Choose **Original**, **Monochrome** or **App icons** in **Settings → Menu Bar → Icon style** or **Organize Icons**. Both controls set the style for the editor and Second Menu Bar. For original menu bar icons, choose **Grant Access…** to allow Screen Recording. Images stay in memory on your Mac. App icons work without this permission. The second bar keeps distinct symbols and live readings for iStat Menus modules.
 
 ### Favorites and quick access
 

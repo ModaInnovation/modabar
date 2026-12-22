@@ -88,7 +88,7 @@ struct DesktopPreview: View {
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
                         .rotationEffect(.degrees(folded ? 180 : panel ? -90 : 0))
                         .frame(width: 25, height: 23)
-                        .foregroundStyle(.white).background(Theme.tint, in: Capsule())
+                        .foregroundStyle(.white).background(ModaTheme.accentFill, in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help(toggleLabel).accessibilityLabel(toggleLabel)

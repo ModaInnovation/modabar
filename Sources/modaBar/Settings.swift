@@ -36,7 +36,6 @@ enum SettingsPage: String, CaseIterable, Hashable {
 struct SettingsView: View {
     @ObservedObject var bar: BarController
     @ObservedObject private var updates = UpdateCenter.shared
-    @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
     private var navItems: [ModaSettingsNavItem<SettingsPage>] {
         SettingsPage.allCases.map { page in
@@ -51,51 +50,19 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ModaSettingsSidebar(
-                productSuffix: "Bar",
-                appIcon: ModaTheme.appIcon,
-                items: navItems,
-                selection: $bar.page
-            )
-            Rectangle().fill(ModaTheme.line).frame(width: 0.5)
-            VStack(spacing: 0) {
-                Text(bar.page.title)
-                    .font(.system(size: 20, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: ModaSettingsLayout.headingHeight)
-                    .padding(.top, ModaSettingsLayout.titleBarHeight)
-                if let conflict = bar.conflict {
-                    ConflictBanner(conflict: conflict, retry: bar.checkConflict)
-                }
-                ScrollView {
-                    SettingsPageContent(bar: bar)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(.bottom, 16)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.automatic)
-                .transition(reducedMotion ? .identity : .opacity)
-                if bar.page == .keys {
-                    ShortcutActions(
-                        keys: bar.shortcuts,
-                        repository: bar.repository,
-                        organizer: bar.organizer,
-                        access: bar.access,
-                        onRequestAccess: bar.showAccessGuide
-                    )
-                    .disabled(bar.conflict != nil)
-                }
+        ModaSettingsContainer(
+            productSuffix: "Bar",
+            appIcon: ModaTheme.appIcon,
+            items: navItems,
+            selection: $bar.page,
+            pageTitle: bar.page.title
+        ) {
+            if let conflict = bar.conflict {
+                ConflictBanner(conflict: conflict, retry: bar.checkConflict)
             }
-            .padding(.horizontal, ModaSettingsLayout.contentInset)
+            SettingsPageContent(bar: bar)
         }
-        .background(ModaTheme.canvas)
-        .foregroundStyle(ModaTheme.ink)
-        .tint(ModaTheme.accent)
         .modaAppearance()
-        .ignoresSafeArea()
-        .animation(reducedMotion ? nil : .easeOut(duration: 0.15), value: bar.page)
         .onChange(of: bar.page) { previous, next in
             if next != .keys { bar.shortcuts.cancel() }
             if previous == .menuBar && next != .menuBar {
@@ -121,7 +88,6 @@ private struct ConflictBanner: View {
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(ModaTheme.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ModaTheme.warning.opacity(0.18), lineWidth: 0.7))
-        .padding(.bottom, 12)
     }
 }
 
@@ -145,7 +111,7 @@ private struct SettingsPageContent: View {
         case .expansion:
             DisplaySettings(bar: bar, preferences: bar.preferences, quick: bar.quick)
         case .keys:
-            KeySettings(keys: bar.shortcuts, quick: bar.quick).disabled(bar.conflict != nil)
+            KeySettings(bar: bar, keys: bar.shortcuts, quick: bar.quick).disabled(bar.conflict != nil)
         case .general:
             GeneralSettings(bar: bar, preferences: bar.preferences, loginItem: bar.loginItem)
         case .updates:
@@ -165,15 +131,17 @@ private struct MenuBarLockedView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             DesktopPreview(bar: bar)
-            ModaSettingsCard {
-                ModaSettingRow(
-                    tr("直接编排真实菜单栏图标"),
-                    "lock.shield",
-                    detail: tr("授权「菜单栏访问权限」后，可在这里拖动图标调整常驻区、收纳区和始终隐藏。")
-                ) {
-                    Button(tr("授权指引…"), action: bar.showAccessGuide)
-                        .buttonStyle(ActionStyle(prominent: true))
-                        .disabled(bar.conflict != nil)
+            if bar.access != .full {
+                ModaSettingsCard {
+                    ModaSettingRow(
+                        tr("直接编排真实菜单栏图标"),
+                        "lock.shield",
+                        detail: tr("授权「菜单栏访问权限」后，可在这里拖动图标调整常驻区、收纳区和始终隐藏。")
+                    ) {
+                        Button(tr("授权指引…"), action: bar.showAccessGuide)
+                            .buttonStyle(ActionStyle(prominent: true))
+                            .disabled(bar.conflict != nil)
+                    }
                 }
             }
             ModaSettingsSection(tr("外观")) {
@@ -267,8 +235,7 @@ struct IconStylePicker: View {
 private struct GeneralSettings: View {
     @ObservedObject var bar: BarController
     @ObservedObject var preferences: PreferencesStore
-    @ObservedObject var loginItem: LoginItemController
-    @Bindable private var appLocale = ModaLocale.shared
+    let loginItem: LoginItemController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -277,30 +244,7 @@ private struct GeneralSettings: View {
                     Toggle(tr("启动时收起图标"), isOn: $preferences.foldAtLaunch).labelsHidden()
                 }
                 ModaSettingsDivider()
-                ModaSettingRow(tr("登录时启动"), "power") {
-                    HStack(spacing: 10) {
-                        if loginItem.requiresApproval {
-                            Button(tr("前往批准"), action: loginItem.openSystemSettings).buttonStyle(.link)
-                        }
-                        Toggle(
-                            tr("登录时启动"),
-                            isOn: Binding(
-                                get: { loginItem.isEnabled },
-                                set: { enabled in
-                                    loginItem.setEnabled(enabled)
-                                    if loginItem.requiresApproval {
-                                        loginItem.openSystemSettings()
-                                    }
-                                }
-                            )
-                        ).labelsHidden()
-                    }
-                }
-                if let error = loginItem.lastError, !error.isEmpty {
-                    Text(tr("请将 modaBar 放入「应用程序」后重试。%@", error))
-                        .font(.callout).foregroundStyle(ModaTheme.danger).fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 35).padding(.bottom, 12)
-                }
+                ModaLoginItemRow(controller: loginItem, symbol: "power")
             }
 
             ModaSettingsSection(tr("权限")) {
@@ -320,19 +264,13 @@ private struct GeneralSettings: View {
             ModaSettingsSection(tr("界面")) {
                 ModaAppearanceRow(symbol: "circle.lefthalf.filled")
                 ModaSettingsDivider()
-                ModaSettingRow(tr("语言"), "globe") {
-                    Picker(tr("语言"), selection: $appLocale.preference) {
-                        Text(tr("跟随系统")).tag(ModaLanguage.system)
-                        Text(verbatim: "简体中文").tag(ModaLanguage.chinese)
-                        Text(verbatim: "English").tag(ModaLanguage.english)
-                    }.labelsHidden().fixedSize()
-                }
+                ModaLanguageRow(symbol: "globe")
             }
 
             ModaDiagnosticsSection(
                 config: DiagnosticsCenter.feedbackConfig,
                 center: bar.diagnostics.center,
-                locale: appLocale,
+                locale: .shared,
                 extraSectionsProvider: { bar.diagnostics.diagnosticSections() },
                 extraAttachmentsProvider: { bar.diagnostics.diagnosticAttachments() }
             )

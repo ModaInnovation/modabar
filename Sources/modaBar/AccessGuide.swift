@@ -20,7 +20,7 @@ struct AccessGuide: View {
                      : tr("允许 modaBar 读取其他 App 的菜单栏图标，打开你选中的菜单。"))
                     .foregroundStyle(ModaTheme.quiet)
                 Divider()
-                Label(tr("隐私与安全 → %@", tr(pane.rawValue)), systemImage: "gearshape")
+                Label(pane.shortPath(), systemImage: "gearshape")
                     .font(.system(size: 13, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 10) {
