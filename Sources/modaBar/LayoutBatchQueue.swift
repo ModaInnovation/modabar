@@ -40,9 +40,12 @@ struct LayoutBatchQueue {
             }
         }
 
-        // Append any newly discovered live entries not yet present in the optimistic list.
-        for item in confirmed where !usedIDs.contains(item.id) {
-            merged.append(item)
+        // Insert newly discovered live entries at their live position. An icon can drop out of one snapshot while the
+        // bar animates; appending it at the end would queue a drag the user never asked for.
+        for (index, item) in confirmed.enumerated().reversed() where !usedIDs.contains(item.id) {
+            let following = Set(confirmed[(index + 1)...].filter { $0.section == item.section }.map(\.id))
+            let target = merged.firstIndex { following.contains($0.id) && $0.section == item.section }
+            merged.insert(item, at: target ?? merged.endIndex)
             usedIDs.insert(item.id)
         }
 

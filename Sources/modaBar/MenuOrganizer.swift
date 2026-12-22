@@ -22,7 +22,14 @@ final class MenuOrganizer: ObservableObject {
         let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
             app.bundleIdentifier.map { ($0, app.processIdentifier) }
         }, uniquingKeysWith: { first, _ in first })
-        return layout.completed(items, running: running)
+        var shown = layout.completed(items, running: running)
+        for (key, before) in omittedTargets {
+            guard let from = shown.firstIndex(where: { $0.key == key && $0.section == .drawer }),
+                  shown.contains(where: { $0.key == before && $0.section == .drawer }) else { continue }
+            let item = shown.remove(at: from)
+            shown.insert(item, at: shown.firstIndex { $0.key == before } ?? from)
+        }
+        return shown
     }
     var images: [UUID: MenuArtwork] { usesOriginals ? repository.images : [:] }
     var iconStyle: MenuIconStyle {
@@ -96,6 +103,8 @@ final class MenuOrganizer: ObservableObject {
 
     var configured: Bool { !layout.order.isEmpty }
     var canUndo: Bool { canUndoOrder || batchQueue.canUndoLocally || previous != nil }
+    // 拖到被系统略掉的图标前面时，同步队列里没有那个图标，先记下位置，拖动成功后再存进布局。
+    private var omittedTargets: [String: String] = [:]
     private var orderUndo: [(before: IconLayout, after: IconLayout)] = []
     var canUndoOrder: Bool { orderUndo.last.map { $0.after.order == layout.order } ?? false }
     var isSyncing: Bool {
@@ -374,6 +383,13 @@ final class MenuOrganizer: ObservableObject {
             message = "屏幕空间不足，macOS 没有放出这个图标，暂时不能换区。"
             return
         }
+        var move = move
+        omittedTargets[move.key] = nil
+        if let before = move.before, let index = displayItems.firstIndex(where: { $0.key == before && $0.omitted }) {
+            omittedTargets[move.key] = before
+            let next = displayItems[index...].first { !$0.omitted && $0.canMove && $0.section == move.section }
+            move = LayoutMove(key: move.key, section: move.section, before: next?.key)
+        }
         if batchQueue.baselineEntries.isEmpty && !repository.entries.isEmpty {
             batchQueue.syncBaseline(repository.entries)
         }
@@ -491,7 +507,20 @@ final class MenuOrganizer: ObservableObject {
         applyPendingMoves()
     }
 
-    private static let crowdedMessage = "菜单栏空间不足，macOS 暂时不允许换区。可先退出几个菜单栏 App 再试。"
+    // 溢出时只有「始终隐藏」分隔线会被挤出菜单栏，其他分区仍可换区。
+    private static func failureMessage(_ move: LayoutMove, in entries: [MenuEntry], default text: String) -> String {
+        move.section == .hidden && entries.contains(where: \.isOverflow)
+            ? "菜单栏放不下「始终隐藏」区的分隔线，暂时不能移到那里。可先退出几个菜单栏 App 再试。" : text
+    }
+
+    // 溢出时系统栏不反映收纳区的次序，按整理页当前显示的位置保存，包括系统略掉的图标。
+    private func savedMove(for move: LayoutMove, in entries: [MenuEntry]) -> LayoutMove {
+        guard move.section == .drawer, entries.contains(where: \.isOverflow) else { return move }
+        let next = displayItems.drop { $0.key != move.key }.dropFirst().first {
+            $0.section == .drawer && layout.section(of: $0.key) == .drawer
+        }
+        return LayoutMove(key: move.key, section: .drawer, before: next?.key)
+    }
 
     private func flushPendingMoves() {
         guard !busy else {
@@ -546,7 +575,7 @@ final class MenuOrganizer: ObservableObject {
                         let resolvedLive = self.layout.resolved(entries)
                         self.repository.update(entries: resolvedLive, includesHidden: true)
                         let remaining = max(1, self.batchQueue.pendingDiffMoves().count)
-                        let msg = entries.contains(where: \.isOverflow) ? Self.crowdedMessage : "无法确认位置，请重试或撤销。"
+                        let msg = Self.failureMessage(move, in: entries, default: "无法确认位置，请重试或撤销。")
                         self.message = msg
                         self.syncState = .failed(message: msg, remaining: remaining)
                     }
@@ -554,8 +583,9 @@ final class MenuOrganizer: ObservableObject {
                 }
                 entries = updated
                 if move.matches(entries) {
-                    self.layout.remember(move)
+                    self.layout.remember(self.savedMove(for: move, in: entries))
                     self.layout.arranged.insert(move.key)
+                    self.omittedTargets[move.key] = nil
                     self.save(before: completed == 0 ? before : nil)
                     self.batchQueue.rebaseBaseline(entries)
                     completed += 1
@@ -567,7 +597,7 @@ final class MenuOrganizer: ObservableObject {
                     self.repository.update(entries: resolvedLive, includesHidden: true)
                     let remaining = self.batchQueue.pendingDiffMoves().count
                     if remaining > 0 {
-                        let msg = entries.contains(where: \.isOverflow) ? Self.crowdedMessage : "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"
+                        let msg = Self.failureMessage(move, in: entries, default: "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。")
                         self.message = msg
                         self.syncState = .failed(message: msg, remaining: remaining)
                     } else {
@@ -643,7 +673,7 @@ final class MenuOrganizer: ObservableObject {
                 finished(true, nil)
             } else {
                 await self.cacheDrawer(updated, editing: false)
-                finished(false, tr("系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。"))
+                finished(false, tr(Self.failureMessage(move, in: updated, default: "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。")))
             }
         }
     }
@@ -670,7 +700,8 @@ final class MenuOrganizer: ObservableObject {
                 pollInterval: .milliseconds(60),
                 initialDelay: .milliseconds(80)
             ) {
-                guard let current = try? geometry.read() else { return false }
+                // 图标跨过分隔线后，分隔线自己也会移动，必须用最新位置判断分区。
+                guard let current = try? self.geometry()?.read() else { return false }
                 latest = current
                 return move.matches(current)
             }

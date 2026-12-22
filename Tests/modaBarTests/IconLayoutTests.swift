@@ -54,6 +54,65 @@ struct IconLayoutTests {
         #expect(StatModule.identify(identifier: "", title: "") == nil)
     }
 
+    private var overflowControl: MenuEntry {
+        MenuEntry(pid: getpid(), name: "", systemSymbol: nil, frame: CGRect(x: 60, y: 0, width: 18, height: 24),
+                  element: AXUIElementCreateApplication(getpid()), isOverflow: true, inDrawer: true)
+    }
+
+    @Test func drawerMovesDoNotNeedTheHiddenDividerInOverflow() {
+        let bar = CGRect(x: 0, y: 0, width: 400, height: 24)
+        let geometry = MenuGeometry(region: bar, safeRegion: bar, divider: CGRect(x: 100, y: 0, width: 5, height: 24),
+                                    hidden: nil, anchor: CGRect(x: 120, y: 0, width: 16, height: 24))
+        let items = [overflowControl, item("a", x: 10, section: .drawer), item("b", x: 200, section: .visible)]
+        // 次序只保存在布局里，系统栏一律放到分隔线左侧。
+        #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: items)?.x == 102)
+        #expect(geometry.destination(for: LayoutMove(key: "a", section: .visible, before: nil), items: items)?.x == 226)
+        #expect(geometry.destination(for: LayoutMove(key: "b", section: .hidden, before: nil), items: items) == nil)
+        // 没有溢出时仍按相邻图标定位。
+        #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: Array(items.dropFirst()))?.x == 1)
+    }
+
+    @Test func drawerOrderIsNotComparedWithTheSystemBarInOverflow() {
+        let items = [item("a", x: 10, section: .drawer), item("b", x: 40, section: .drawer), item("c", x: 200, section: .visible)]
+        let move = LayoutMove(key: "b", section: .drawer, before: "a")
+        #expect(!move.matches(items))
+        #expect(move.matches([overflowControl] + items))
+        #expect(!LayoutMove(key: "c", section: .drawer, before: nil).matches([overflowControl] + items))
+        #expect(!LayoutMove(key: "a", section: .visible, before: "c").matches([overflowControl] + items))
+    }
+
+    @Test func iconMissingFromOneSnapshotDoesNotQueueAnExtraDrag() {
+        let a = item("a", x: 100, section: .visible), b = item("b", x: 140, section: .visible), c = item("c", x: 180, section: .visible)
+        var queue = LayoutBatchQueue()
+        queue.syncBaseline([a, b, c])
+        queue.rebaseBaseline([b, c])
+        queue.rebaseBaseline([a, b, c])
+        #expect(queue.optimisticEntries.map(\.key) == ["a", "b", "c"])
+        #expect(queue.pendingDiffMoves().isEmpty)
+    }
+
+    @Test @MainActor func movingBeforeAnOmittedIconKeepsTheRequestedPosition() throws {
+        let suite = "modabar.omitted." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let bundles = Array(Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            .subtracting(["com.apple.MenuBarAgent", "com.apple.controlcenter"])).sorted().prefix(2).map { $0 + "/" }
+        try #require(bundles.count == 2)
+        var layout = IconLayout()
+        layout.order = [.drawer: bundles + ["t/live"], .visible: ["t/new"]]
+        defaults.set(try JSONEncoder().encode(layout), forKey: "iconLayout.v1")
+        let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
+                                      defaults: defaults, batchSyncDelay: .seconds(10))
+        organizer.repository.update(entries: [overflowControl, item("t/live", x: 80, section: .drawer), item("t/new", x: 200, section: .visible)])
+        #expect(organizer.displayItems.map(\.key) == bundles + ["t/live", "t/new"])
+
+        organizer.enqueueMove(LayoutMove(key: "t/new", section: .drawer, before: bundles[1]))
+        #expect(organizer.syncState == .pending(count: 1))
+        #expect(organizer.displayItems.map(\.key) == [bundles[0], "t/new", bundles[1], "t/live"])
+        organizer.undo()
+        #expect(organizer.displayItems.map(\.key) == bundles + ["t/live", "t/new"])
+    }
+
     @Test func stripBoundariesAreOrdered() {
         #expect(MenuSection.location(x: 10, divider: 70, hidden: 30) == .hidden)
         #expect(MenuSection.location(x: 40, divider: 70, hidden: 30) == .drawer)
