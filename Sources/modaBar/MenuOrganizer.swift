@@ -76,8 +76,12 @@ final class MenuOrganizer: ObservableObject {
         self.batchSyncDelay = batchSyncDelay
 
         func load(_ key: String) -> IconLayout? {
-            guard let data = defaults.data(forKey: key) else { return nil }
-            return try? JSONDecoder().decode(IconLayout.self, from: data)
+            guard let data = defaults.data(forKey: key),
+                  let saved = try? JSONDecoder().decode(IconLayout.self, from: data) else { return nil }
+            var layout = saved
+            layout.removeTransientItems()
+            if layout != saved, let cleaned = try? JSONEncoder().encode(layout) { defaults.set(cleaned, forKey: key) }
+            return layout
         }
         let last = load(Self.previousKey)
         let first = load(Self.originalKey)

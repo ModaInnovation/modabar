@@ -173,6 +173,28 @@ struct IconLayoutTests {
         #expect(organizer.syncState == .pending(count: 1))
     }
 
+    @Test @MainActor func savedSystemPillsAreRemovedOnLoad() throws {
+        let suite = "modabar.transient." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let agent = "com.apple.MenuBarAgent/"
+        let junk = [agent + "menu-bar-overflow-indicator", agent + "live-activity-pill-x", agent + "av-module-pill-1"]
+        let wifi = agent + "com.apple.menuextra.wifi"
+        var layout = IconLayout()
+        layout.order = [.drawer: ["t/a", junk[0], wifi, junk[1], "t/b", junk[2]], .visible: ["t/c"]]
+        layout.arranged = Set(junk + ["t/a", wifi])
+        let keys = ["iconLayout.v1", "previousLayout.v1", "originalLayout.v1", "confirmedLayout.v1"]
+        for key in keys { defaults.set(try JSONEncoder().encode(layout), forKey: key) }
+
+        _ = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }), defaults: defaults)
+        for key in keys {
+            let saved = try JSONDecoder().decode(IconLayout.self, from: try #require(defaults.data(forKey: key)))
+            #expect(saved.keys(in: .drawer) == ["t/a", wifi, "t/b"])
+            #expect(saved.keys(in: .visible) == ["t/c"])
+            #expect(saved.arranged == ["t/a", wifi])
+        }
+    }
+
     @Test func omittedIconsReturnToTheirSavedPositions() {
         func entry(_ key: String, overflow: Bool = false) -> MenuEntry {
             MenuEntry(pid: getpid(), name: key, systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(getpid()),
