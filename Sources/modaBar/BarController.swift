@@ -1425,20 +1425,15 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         indicators.removeAll()
     }
 
-    private func canUseTop(_ region: CGRect, on display: Display) -> Bool {
-        if display.hasCutout && region == display.notchRegion { return true }
-        if let end = menuEnds[display.id], end + 4 > region.minX { return false }
-        if let x = display.anchorX(strip.anchorFrame, displays: displays), x < region.maxX + 14 { return false }
-        return true
-    }
-
     private func updateIndicators() {
         guard hover, conflict == nil, folded || usingDrawer else { clearIndicators(); return }
         var previous = indicators
         for display in displays where !fullScreenDisplays.contains(display.id) {
             let options = hoverSettings(for: display)
-            guard let region = options.topRegion(on: display, otherApp: notchApp != nil),
-                  canUseTop(region, on: display) else { continue }
+            guard let base = options.topRegion(on: display, otherApp: notchApp != nil),
+                  let region = display.freeTopRegion(base, menuEnd: menuEnds[display.id],
+                                                     arrowX: display.anchorX(strip.anchorFrame, displays: displays))
+            else { continue }
             let style: TopStyle = options.policy == .split ? .handle : options.style
             guard style != .invisible, !display.hasCutout || options.policy == .split else { continue }
             let indicator = previous.removeValue(forKey: display.id) ?? TopIndicator()
@@ -1484,10 +1479,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let point = NSEvent.mouseLocation
         guard hover, let display = displays.first(where: { $0.frame.containsPointer(point) }),
               !fullScreenDisplays.contains(display.id), point.y >= display.menuRegion.minY - 5 else { return nil }
-        let target = display.hoverTarget(at: point, anchor: strip.anchorFrame, displays: displays,
-                                         settings: hoverSettings(for: display), otherApp: notchApp != nil)
-        if let target, target.zone == .top, !canUseTop(target.region, on: display) { return nil }
-        return target
+        return display.hoverTarget(at: point, anchor: strip.anchorFrame, displays: displays,
+                                   settings: hoverSettings(for: display), otherApp: notchApp != nil,
+                                   menuEnd: menuEnds[display.id])
     }
 
     private func checkHover() {
