@@ -68,6 +68,9 @@ struct IconLayoutTests {
         #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: items)?.x == 102)
         #expect(geometry.destination(for: LayoutMove(key: "a", section: .visible, before: nil), items: items)?.x == 226)
         #expect(geometry.destination(for: LayoutMove(key: "b", section: .hidden, before: nil), items: items) == nil)
+        // 外接屏上被略掉的分隔线会报告最右端的坐标。
+        #expect(MenuGeometry.hiddenDivider(CGRect(x: 380, y: 0, width: 20, height: 24), leftOf: geometry.divider) == nil)
+        #expect(MenuGeometry.hiddenDivider(CGRect(x: 40, y: 0, width: 9, height: 24), leftOf: geometry.divider)?.minX == 40)
         // 没有溢出时仍按相邻图标定位。
         #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: Array(items.dropFirst()))?.x == 1)
     }

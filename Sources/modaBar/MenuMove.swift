@@ -37,18 +37,21 @@ struct MenuGeometry {
 }
 
 extension MenuGeometry {
+    // 分隔线被系统略掉后，外接屏会返回菜单栏最右端的假坐标，按读不到处理。
+    static func hiddenDivider(_ frame: CGRect?, leftOf divider: CGRect) -> CGRect? {
+        frame.flatMap { $0.midX < divider.midX ? $0 : nil }
+    }
+
     @MainActor init?(display: Display, primaryTop: CGFloat, strip: StatusStrip) {
         func convert(_ frame: CGRect?) -> CGRect? {
             guard let frame, frame.intersects(display.menuRegion), !frame.isEmpty else { return nil }
             return CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
         }
         guard let divider = convert(strip.markerFrame), let anchor = convert(strip.anchorFrame) else { return nil }
-        let hidden = convert(strip.hiddenFrame)
-        if let hidden, hidden.midX >= divider.midX { return nil }
         self.region = display.quartzBar(primaryTop: primaryTop)
         self.safeRegion = display.statusRegion(primaryTop: primaryTop)
         self.divider = divider
-        self.hidden = hidden
+        self.hidden = Self.hiddenDivider(convert(strip.hiddenFrame), leftOf: divider)
         self.anchor = anchor
     }
 }
