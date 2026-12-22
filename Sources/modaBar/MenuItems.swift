@@ -30,17 +30,8 @@ struct MenuEntry: Identifiable {
     var displayName: String {
         if let reading { return LiveReadingRegistry.shared.displayName(for: reading) }
         if isOverflow { return tr("更多图标") }
-        guard isSystem else { return name }
-        switch systemSymbol {
-        case "battery.75percent": return tr("电池")
-        case "switch.2": return tr("控制中心")
-        case "speaker.wave.2": return tr("声音")
-        case "moon": return tr("专注模式")
-        case "point.3.connected.trianglepath.dotted": return tr("蓝牙")
-        case "display": return tr("显示器")
-        case "clock": return tr("时钟")
-        default: return name.isEmpty ? tr("系统菜单") : name
-        }
+        if let systemSymbol, let title = MenuReader.systemTitle(systemSymbol) { return title }
+        return isSystem && name.isEmpty ? tr("系统菜单") : name
     }
 
     var shortName: String {
@@ -50,7 +41,8 @@ struct MenuEntry: Identifiable {
     }
 
     var icon: NSImage? {
-        return NSRunningApplication(processIdentifier: pid)?.icon
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        return AppOwner.url(of: app).map { NSWorkspace.shared.icon(forFile: $0.path) } ?? app.icon
     }
 
     // MenuBarAgent 的外层分组对应实际绘制区域，内层按钮的命中区域可能越过边界。
@@ -140,6 +132,32 @@ struct MenuEntry: Identifiable {
     func activate(timeout: CFTimeInterval = 1.5) -> Bool {
         // 有些应用会等菜单跟踪结束才响应，超时后重复点击会立即合上菜单。
         performAXPress(timeout: timeout, checkValid: true) != .failed
+    }
+}
+
+/// 后台辅助进程（例如 Lark Helper）归到包含它的 App，向用户显示主 App 的名称和图标。
+enum AppOwner {
+    static func enclosingApp(of url: URL) -> URL? {
+        let parts = url.pathComponents
+        guard let index = parts.firstIndex(where: { $0.lowercased().hasSuffix(".app") }), index < parts.count - 1 else { return nil }
+        return URL(fileURLWithPath: NSString.path(withComponents: Array(parts[...index])), isDirectory: true)
+    }
+
+    // 内嵌但独立运行的普通 App 保留自己的身份。
+    static func url(of app: NSRunningApplication) -> URL? {
+        app.activationPolicy == .regular ? nil : app.bundleURL.flatMap(enclosingApp)
+    }
+
+    static func name(of app: NSRunningApplication) -> String? {
+        url(of: app).map(name) ?? app.localizedName
+    }
+
+    static func name(of url: URL) -> String {
+        let url = enclosingApp(of: url) ?? url
+        if let id = Bundle(url: url)?.bundleIdentifier,
+           let name = NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName { return name }
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 }
 
@@ -456,18 +474,18 @@ enum MenuReader {
             identifier: identifier,
             title: title.isEmpty ? label ?? "" : title
         )
-        let appName = app.localizedName ?? app.bundleIdentifier ?? tr("菜单栏项目")
+        let appName = AppOwner.name(of: app) ?? app.bundleIdentifier ?? tr("菜单栏项目")
         let name: String
         if let readingIdentity {
             name = readingIdentity.providerName
         } else if system {
             name = label?.prefix { !"，,\n".contains($0) }.description ?? ""
-        } else if let label, !label.isEmpty, label.count < 32, label != appName, !label.contains("\n") {
+        } else if let label, !label.isEmpty, label.count < 32, label != appName, label != app.localizedName, !label.contains("\n") {
             name = appName + " · " + label
         } else {
             name = appName
         }
-        let symbol = system ? systemSymbol(identifier) : readingIdentity?.symbol
+        let symbol = system ? systemSymbol(identifier) : systemSymbol(bundle: bundle, identifier: identifier) ?? readingIdentity?.symbol
         let fixed = ["clock", "controlcenter", "siri", "notificationcenter"]
         let movable = !bundle.isEmpty && (!system || (!identifier.isEmpty && !fixed.contains(String(identifier.split(separator: ".").last ?? ""))))
         let key = bundle + "/" + (readingIdentity?.token ?? identifier)
@@ -476,6 +494,30 @@ enum MenuReader {
                          key: key, isSystem: system, canMove: movable && (readingProvider == nil || readingIdentity != nil),
                          detail: readingIdentity != nil ? title : "", reading: readingIdentity,
                          metric: readingIdentity != nil || system ? nil : LiveReading.metric(title))
+    }
+
+    /// 系统代理进程没有可读的名称和图标，统一按标识映射。普通 App 返回 nil。
+    static func systemSymbol(bundle: String, identifier: String) -> String? {
+        switch bundle {
+        case "com.apple.TextInputMenuAgent": "keyboard"
+        case "com.apple.controlcenter", "com.apple.MenuBarAgent": systemSymbol(identifier)
+        default: nil
+        }
+    }
+
+    static func systemTitle(_ symbol: String) -> String? {
+        switch symbol {
+        case "battery.75percent": tr("电池")
+        case "wifi": "Wi-Fi"
+        case "switch.2": tr("控制中心")
+        case "speaker.wave.2": tr("声音")
+        case "moon": tr("专注模式")
+        case "point.3.connected.trianglepath.dotted": tr("蓝牙")
+        case "display": tr("显示器")
+        case "clock": tr("时钟")
+        case "keyboard": tr("输入法")
+        default: nil
+        }
     }
 
     private static func systemSymbol(_ identifier: String) -> String {

@@ -42,6 +42,22 @@ struct QuickAccessTests {
         #expect(quick.recent.isEmpty)
     }
 
+    @Test func helpersAndSystemAgentsUseReadableNames() {
+        let helper = URL(fileURLWithPath: "/Applications/Lark.app/Contents/Frameworks/Lark Framework.framework/Helpers/Lark Helper.app")
+        #expect(AppOwner.enclosingApp(of: helper)?.path == "/Applications/Lark.app")
+        #expect(AppOwner.enclosingApp(of: URL(fileURLWithPath: "/Applications/Lark.app")) == nil)
+        #expect(AppOwner.enclosingApp(of: URL(fileURLWithPath: "/usr/libexec/tool")) == nil)
+
+        let input = "com.apple.TextInputMenuAgent/"
+        #expect(ItemLink.title(input) == modaBar.tr("输入法"))
+        #expect(Action.item(input).symbol == "keyboard")
+        #expect(ItemLink.title("com.apple.controlcenter/com.apple.menuextra.battery") == modaBar.tr("电池"))
+        #expect(MenuReader.systemSymbol(bundle: "com.example.app", identifier: "battery") == nil)
+        let entry = MenuEntry(pid: getpid(), name: "TextInputMenuAgent", systemSymbol: "keyboard", frame: .zero,
+                              element: AXUIElementCreateApplication(getpid()), isOverflow: false, inDrawer: true)
+        #expect(entry.displayName == modaBar.tr("输入法"))
+    }
+
     @Test func bindOnlyUnambiguousModulesAndMigrateChannels() {
         let cpu = item(.cpu)
         let network = item(.network)

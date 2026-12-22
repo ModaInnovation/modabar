@@ -100,7 +100,7 @@ final class MenuSearch: ObservableObject {
             let name = entry.displayName
             counts[name, default: 0] += 1
             let ordinal = (totals[name]?.count ?? 0) > 1 ? counts[name] : nil
-            let icon = entry.systemSymbol == nil ? NSRunningApplication(processIdentifier: entry.pid)?.icon : nil
+            let icon = entry.systemSymbol == nil ? entry.icon : nil
             let source = entry.reading?.labelKey ?? name
             let phonetic = phonetics[source] ?? PhoneticIndex(source)
             phonetics[source] = phonetic
