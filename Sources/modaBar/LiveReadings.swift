@@ -66,7 +66,7 @@ struct LiveReading: Equatable {
 
     static func sample(_ entries: [MenuEntry]) -> [UUID: LiveReading] {
         var values: [UUID: LiveReading] = [:]
-        for entry in entries where entry.reading != nil || entry.metric != nil {
+        for entry in entries where !entry.omitted && (entry.reading != nil || entry.metric != nil) {
             guard !Task.isCancelled else { break }
             let title = entry.liveTitle() ?? ""
             values[entry.id] = LiveReading(entry: entry, title: title)

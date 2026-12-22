@@ -170,7 +170,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
         }
         floatingBar.model.searchEntriesProvider = { [weak self] in
-            self?.repository.entries ?? []
+            self?.panelEntries ?? []
         }
         floatingBar.model.search.dismiss = { [weak self] in self?.dismissPanel() }
         floatingBar.model.search.inline = { [weak self] in self?.revealInline() }
@@ -851,7 +851,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if let primary = displays.first {
             organizer.refreshVisibleArtwork(in: display.quartzBar(primaryTop: primary.frame.maxY))
         }
-        let entries = repository.entries
+        let entries = panelEntries
         presentDrawer(entries, images: organizer.images, on: display, anchorX: x,
                       message: entries.isEmpty ? tr("暂时无法读取图标") : tr("收纳区为空"))
     }
@@ -924,6 +924,15 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                   favorites: groups.favorites.count, recent: groups.recent.count)
         scheduleFold()
         refreshReadings(shown)
+    }
+
+    // 第二菜单栏本身就是溢出区，不再显示系统的「更多图标」，并补上系统略掉的图标。
+    private var panelEntries: [MenuEntry] {
+        let entries = repository.entries
+        let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
+            app.bundleIdentifier.map { ($0, app.processIdentifier) }
+        }, uniquingKeysWith: { first, _ in first })
+        return organizer.layout.omitted(from: entries, running: running) + entries.filter { !$0.isOverflow }
     }
 
     private func refreshReadings(_ shown: [MenuEntry]) {
@@ -1006,6 +1015,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         if let resolved, resolved.key != shortcutKey, self.shortcuts.bindings[.item(shortcutKey)] != nil,
                            self.shortcuts.bindings[.item(resolved.key)] != nil { break }
                         match = resolved
+                    } else if let entry, entry.omitted {
+                        let matches = result.entries.filter { $0.key == entry.key }
+                        match = matches.count == 1 ? matches[0] : nil
                     } else {
                         match = entry.flatMap { $0.drawerTarget(in: result.entries, section: $0.section) }
                     }
@@ -1014,6 +1026,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         _ = await self.overflow.reveal(in: region)
                         continue
                     }
+                    // 展开后仍没有，说明这块屏幕放不下，再试也不会出现。
+                    if match == nil, entry?.omitted == true { break }
                     guard let target = match else { continue }
                     selected = target
                     if target.recovered, !intent.right, intent.flags.isEmpty {
@@ -1036,11 +1050,20 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 if let selected { self.quick.record(selected) }
                 return
             }
+            // 系统没有放出图标时改为打开应用。读数模块属于后台进程，没有可打开的窗口。
+            if let entry, entry.omitted, selected == nil, entry.reading == nil,
+               let app = NSRunningApplication(processIdentifier: entry.pid), let url = AppOwner.url(of: app) ?? app.bundleURL {
+                self.collapse()
+                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                return
+            }
             let message: String
             if !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
                 message = tr("修饰键已松开，本次点击已取消")
             } else if let shortcutKey {
                 message = tr("未能确认「%@」的位置，请确认应用已运行。", ItemLink.title(shortcutKey))
+            } else if entry?.omitted == true, selected == nil {
+                message = tr("屏幕空间不足，macOS 暂时没有显示这个图标。")
             } else {
                 message = tr("这个图标已移动或暂时无法打开，已为你刷新。")
             }
@@ -1060,7 +1083,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private func refreshFloatingBarInPlace(on display: Display) {
         guard floatingBar.isVisible, usingDrawer, panelDisplay?.id == display.id,
               floatingBar.model.mode == .icons else { return }
-        let groups = quick.sections(repository.entries)
+        let groups = quick.sections(panelEntries)
         let shown = groups.favorites + groups.recent + groups.other
         floatingBar.model.updateSnapshotInPlace(
             entries: shown,
@@ -1102,7 +1125,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guideOnly: guideOnly,
             query: query,
             message: message,
-            cached: access == .full ? repository.entries : [],
+            cached: access == .full ? panelEntries : [],
             besideNotch: beside
         )
         diagnostics.log(
@@ -1278,7 +1301,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     self.showDrawer(on: display, hoverTarget: self.activeHover)
                     return
                 }
-                self.floatingBar.model.search.update(refresh && scope == .full ? items : items.filter { !$0.alwaysHidden })
+                self.floatingBar.model.search.update(refresh && scope == .full ? self.panelEntries : items.filter { !$0.alwaysHidden })
             } else if self.usingDrawer {
                 self.floatingBar.model.isRefreshing = false
                 self.floatingBar.model.showNotice(tr("暂时无法读取图标"), tone: .warning, duration: 2.0)

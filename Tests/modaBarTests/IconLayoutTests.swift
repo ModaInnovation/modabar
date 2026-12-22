@@ -115,4 +115,29 @@ struct IconLayoutTests {
         #expect(layout.keys(in:.hidden) == ["memory"])
         #expect(layout.keys(in:.visible) == ["disk", "cpu"])
     }
+
+    @Test func fillsIconsDroppedBySystemOverflowFromTheSavedLayout() {
+        func entry(_ key: String, overflow: Bool = false) -> MenuEntry {
+            MenuEntry(pid: getpid(), name: key, systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(getpid()),
+                      isOverflow: overflow, inDrawer: true, key: key, canMove: true)
+        }
+        var layout = IconLayout()
+        layout.order = [.drawer: ["app.a/", "app.quit/", "com.bjango.istatmenus-setapp.status/cpu", "com.apple.MenuBarAgent/pill", "app.b/"],
+                        .visible: ["app.c/"]]
+        let running: [String: pid_t] = ["app.a": getpid(), "app.b": getpid(), "app.c": getpid(),
+                                        "com.apple.MenuBarAgent": getpid(), "com.bjango.istatmenus-setapp.status": getpid()]
+        let filled = layout.omitted(from: [entry("app.b/"), entry("", overflow: true)], running: running)
+        #expect(filled.map(\.key) == ["app.a/", "com.bjango.istatmenus-setapp.status/cpu"])
+        #expect(filled.allSatisfy { $0.omitted && $0.showsInDrawer })
+        #expect(filled.last?.stat == .cpu)
+        // 没有溢出时，缺少的图标是应用自己关闭的。
+        #expect(layout.omitted(from: [entry("app.b/")], running: running).isEmpty)
+    }
+
+    @Test func singleRowWrapsOnlyWhenItCannotFit() {
+        let layout = DrawerLayout(stored: nil)
+        #expect(layout.fitting(rowWidth: 800, in: 1400).columns == nil)
+        #expect(layout.fitting(rowWidth: 1600, in: 1400).columns == 12)
+        #expect(DrawerLayout(stored: 5).fitting(rowWidth: 1600, in: 1400).columns == 5)
+    }
 }

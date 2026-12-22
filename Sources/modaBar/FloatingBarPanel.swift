@@ -100,6 +100,8 @@ enum FloatingBarMetrics {
         hasNotice: Bool
     ) -> CGSize {
         let noticeExtra = hasNotice ? noticeHeight : 0
+        let total = rowWidth(entries: entries, images: images, favorites: favorites, recent: recent, message: message, hovering: hovering)
+        let layout = layout.fitting(rowWidth: total, in: bounds.width)
         if let columns = layout.columns, !entries.isEmpty {
             let minGridWidth = minimumWidth(hovering: hovering)
             let grid = DrawerGrid(
@@ -114,6 +116,20 @@ enum FloatingBarMetrics {
                 height: grid.size.height + noticeExtra
             )
         }
+        return CGSize(
+            width: max(minimumWidth(hovering: hovering), total),
+            height: singleRowPanelHeight + noticeExtra
+        )
+    }
+
+    static func rowWidth(
+        entries: [MenuEntry],
+        images: [UUID: MenuArtwork],
+        favorites: Int,
+        recent: Int,
+        message: String,
+        hovering: Bool
+    ) -> CGFloat {
         let controls = controlClusterWidth(hovering: hovering)
         var fixedWidth: CGFloat = 0
         var rowWidth: CGFloat = 0
@@ -133,11 +149,7 @@ enum FloatingBarMetrics {
             rowWidth = ceil(textWidth) + 24
         }
         let gap: CGFloat = fixedWidth > 0 && rowWidth > 0 ? 11 : 0
-        let total = fixedWidth + gap + rowWidth + controls + horizontalPadding * 2 + 12
-        return CGSize(
-            width: max(minimumWidth(hovering: hovering), total),
-            height: singleRowPanelHeight + noticeExtra
-        )
+        return fixedWidth + gap + rowWidth + controls + horizontalPadding * 2 + 12
     }
 }
 
@@ -187,6 +199,9 @@ final class FloatingBarModel: ObservableObject {
     var availableBounds: CGSize = CGSize(width: 1200, height: 800)
 
     var grid: DrawerGrid? {
+        let width = FloatingBarMetrics.rowWidth(entries: entries, images: images, favorites: favoritesCount,
+                                                recent: recentCount, message: message, hovering: hovering)
+        let layout = layout.fitting(rowWidth: width, in: availableBounds.width)
         guard let columns = layout.columns, !entries.isEmpty else { return nil }
         return DrawerGrid(
             count: entries.count,
@@ -466,10 +481,15 @@ final class FloatingBarPanel: ModaFloatingPanel {
         isMovable = false
         let host = NSHostingView(rootView: FloatingBarBackdropHost(model: self.model, search: self.model.search) { [weak self] in
             self?.syncFrame(animated: true)
-        }.modaAppearance().appLocale())
+        }.appLocale())
         host.safeAreaRegions = []
         host.sizingOptions = []
         contentView = host
+        followSystemAppearance()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(followSystemAppearance),
+            name: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil
+        )
         self.model.onSizeInvalidated = { [weak self] in
             self?.syncFrame(animated: true)
         }
@@ -479,6 +499,12 @@ final class FloatingBarPanel: ModaFloatingPanel {
         self.model.search.isComposingText = { [weak self] in
             (self?.firstResponder as? NSTextView)?.hasMarkedText() == true
         }
+    }
+
+    // 第二菜单栏是系统菜单栏的延伸，深浅色跟随系统，不受设置窗口的外观选项影响。
+    @objc private func followSystemAppearance() {
+        let dark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     }
 
     private func placement(for size: CGSize) -> CGRect {
@@ -674,6 +700,8 @@ private struct FloatingBarBackdropHost: View {
                 state: .active,
                 cornerRadius: FloatingBarMetrics.cornerRadius
             )
+            // 深色毛玻璃叠在白色窗口上会发灰，垫一层底色保证文字对比度。
+            ModaTheme.surfaceElevated.opacity(0.8)
             FloatingBarView(model: model, search: search, onLayoutChange: onLayoutChange)
         }
         .clipShape(shape)
@@ -1298,7 +1326,7 @@ private final class IconClickView: NSView {
             favItem.image = NSImage(systemSymbolName: isFavorite ? "star.slash" : "star", accessibilityDescription: nil)
             favItem.target = self
         }
-        if entry.canMove {
+        if entry.canMove && !entry.omitted {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             for section in MenuSection.allCases {
                 let item = menu.addItem(withTitle: tr("移到%@", section.title), action: #selector(moveSection(_:)), keyEquivalent: "")

@@ -146,6 +146,25 @@ struct IconLayout: Codable, Equatable {
         return result
     }
 
+    // 27 在空间不足时只放出最靠右的一部分图标，其余图标连辅助功能对象都没有。按上次的布局补回仍在运行的应用。
+    // 没有溢出时，缺少的项目说明应用已关闭图标，不能补。
+    func omitted(from entries: [MenuEntry], running: [String: pid_t]) -> [MenuEntry] {
+        guard entries.contains(where: { $0.isOverflow || $0.obscured }) else { return [] }
+        let live = Set(entries.map(\.key))
+        return keys(in: .drawer).compactMap { key in
+            let parts = key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            // 系统代理始终在运行，无法据此判断它的临时项目是否存在。
+            guard !live.contains(key), parts.count == 2, let pid = running[parts[0]],
+                  !["com.apple.MenuBarAgent", "com.apple.controlcenter"].contains(parts[0]) else { return nil }
+            let reading = LiveReadingRegistry.shared.provider(forBundleIdentifier: parts[0])?
+                .identify(bundleIdentifier: parts[0], identifier: parts[1], title: "")
+            return MenuEntry(pid: pid, name: NSRunningApplication(processIdentifier: pid).flatMap(AppOwner.name(of:)) ?? parts[0],
+                             systemSymbol: MenuReader.systemSymbol(bundle: parts[0], identifier: parts[1]) ?? reading?.symbol,
+                             frame: .zero, element: AXUIElementCreateApplication(pid), isOverflow: false, inDrawer: true,
+                             key: key, canMove: true, reading: reading, omitted: true)
+        }
+    }
+
     // 保留暂时退出的项目及其相对位置。只有系统回读成功后才保存拖动结果。
     mutating func remember(_ move: LayoutMove) {
         for section in MenuSection.allCases { order[section]?.removeAll { $0 == move.key } }

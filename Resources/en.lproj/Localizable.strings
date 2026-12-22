@@ -266,6 +266,7 @@
 "⌥+右键可快速管理" = "Option+Right-click for quick actions";
 "打开原菜单" = "Open Original Menu";
 "正在移动「%@」…" = "Moving “%@”…";
+"屏幕空间不足，macOS 暂时没有显示这个图标。" = "macOS has no room to show this icon on this display.";
 "这个图标已移动或暂时无法打开，已为你刷新。" = "This icon moved or is unavailable. Refreshing now.";
 "欢迎使用 modaBar" = "Welcome to modaBar";
 "告别拥挤的菜单栏" = "A calmer menu bar";

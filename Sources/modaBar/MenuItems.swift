@@ -19,6 +19,8 @@ struct MenuEntry: Identifiable {
     var obscured = false
     var overflowExpanded = false
     var recovered = false
+    // 系统空间不足时略掉的图标。只有保存的身份，没有可点击的菜单栏对象。
+    var omitted = false
     var ambiguous = false
     var canLink: Bool {
         !key.isEmpty && !ambiguous && !isOverflow && (canMove || (isSystem && !key.hasSuffix("/")))

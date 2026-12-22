@@ -74,6 +74,15 @@ struct DrawerLayout: Equatable {
         let width = Int(clamping: value.magnitude)
         count = Self.range.contains(width) ? width : 5
     }
+
+    // 单行放不下时换行显示，不把图标藏进横向滚动。
+    func fitting(rowWidth: CGFloat, in available: CGFloat) -> DrawerLayout {
+        guard !multiline, rowWidth > available else { return self }
+        var next = self
+        next.multiline = true
+        next.count = 12
+        return next
+    }
 }
 
 struct DrawerGrid {
