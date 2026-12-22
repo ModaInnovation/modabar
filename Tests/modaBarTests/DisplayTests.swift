@@ -268,4 +268,12 @@ struct DisplayTests {
                                      settings: HoverSettings(), otherApp: false, menuEnd: 1811)
         #expect(hit?.zone == .top && hit?.region == moved)
     }
+
+    @Test @MainActor func stackedStatusItemsDoNotChangeTheEntryOrder() {
+        func item(_ x: CGFloat, _ width: CGFloat) -> CGRect { CGRect(x: x, y: 0, width: width, height: 30) }
+        #expect(StatusStrip.rightToLeft([item(2107, 32), item(2068, 18), item(2086, 21)]) == [0, 2, 1])
+        // 实测坐标：刘海屏溢出时三项互相重叠。
+        #expect(StatusStrip.rightToLeft([item(1020, 21), item(1009, 32), item(1023, 18)]) == nil)
+        #expect(StatusStrip.rightToLeft([item(10, 5)]) == [0])
+    }
 }

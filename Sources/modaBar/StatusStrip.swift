@@ -112,12 +112,19 @@ final class StatusStrip: NSObject {
         }
         guard placed.count == items.count, let first = placed.first,
               placed.allSatisfy({ abs($0.1.midY - first.1.midY) < 3 }) else { return }
-        let ordered = placed.sorted { $0.1.midX > $1.1.midX }
-        if anchor !== ordered.first?.0 || marker !== ordered.last?.0 {
-            anchor = ordered.first?.0
-            marker = ordered.last?.0
+        guard let order = Self.rightToLeft(placed.map(\.1)), let right = order.first, let left = order.last else { return }
+        if anchor !== placed[right].0 || marker !== placed[left].0 {
+            anchor = placed[right].0
+            marker = placed[left].0
             draw()
         }
+    }
+
+    // 空间不足时，27 会把状态项叠在溢出按钮下，坐标不再反映真实次序。此时沿用已有的入口，否则收起后入口会被加宽的分隔项挤掉。
+    static func rightToLeft(_ frames: [CGRect]) -> [Int]? {
+        let order = frames.indices.sorted { frames[$0].midX > frames[$1].midX }
+        guard zip(order, order.dropFirst()).allSatisfy({ frames[$0].minX >= frames[$1].maxX - 1 }) else { return nil }
+        return order
     }
 
     func setFolded(_ value: Bool, revealHidden: Bool = false) {
