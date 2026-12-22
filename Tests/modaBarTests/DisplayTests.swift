@@ -249,4 +249,23 @@ struct DisplayTests {
         let disabled = timer.isDue(now: 500, delay: 0, busy: false)
         #expect(!disabled)
     }
+
+    @Test func topEntryMovesIntoFreeSpaceOnNarrowDisplays() throws {
+        // 取自实际的 1128 点宽外接屏：应用菜单到 1811，箭头位于 2123，中央入口为 2000 到 2152。
+        let narrow = Display(id: "narrow", name: "", builtIn: false, frame: CGRect(x: 1512, y: 230, width: 1128, height: 752),
+                             visibleFrame: CGRect(x: 1512, y: 230, width: 1128, height: 722), topInset: 0, rightArea: nil, leftArea: nil)
+        let center = narrow.notchRegion
+        #expect(HoverSettings().style == .handle)
+        #expect(narrow.freeTopRegion(center, menuEnd: 1811, arrowX: 2300) == center)
+        let moved = try #require(narrow.freeTopRegion(center, menuEnd: 1811, arrowX: 2123))
+        #expect(moved.maxX == 2109 && moved.width == center.width && moved.height == center.height)
+        let squeezed = try #require(narrow.freeTopRegion(center, menuEnd: 2020, arrowX: 2123))
+        #expect(squeezed.minX == 2024 && squeezed.maxX == 2109)
+        #expect(narrow.freeTopRegion(center, menuEnd: 2060, arrowX: 2123) == nil)
+        #expect(narrow.freeTopRegion(narrow.splitRegion, menuEnd: nil, arrowX: 2123) == nil)
+        let anchor = CGRect(x: 2107, y: 952, width: 32, height: 30)
+        let hit = narrow.hoverTarget(at: CGPoint(x: 1970, y: 980), anchor: anchor, displays: [narrow],
+                                     settings: HoverSettings(), otherApp: false, menuEnd: 1811)
+        #expect(hit?.zone == .top && hit?.region == moved)
+    }
 }
