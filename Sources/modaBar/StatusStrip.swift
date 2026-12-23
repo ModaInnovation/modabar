@@ -14,6 +14,10 @@ struct StatusStripVisibility: Equatable {
 final class StatusStrip: NSObject {
     private var items: [NSStatusItem] = []
     private var hiddenItems: [NSStatusItem] = []
+    private var hiddenPrepared = false
+    var hiddenSectionEmpty = false {
+        didSet { if hiddenSectionEmpty != oldValue { draw() } }
+    }
     private(set) var showingAll = false
     private var plan: DividerPlan?
     private(set) var folded = false
@@ -63,14 +67,27 @@ final class StatusStrip: NSObject {
         }
         anchor = items.first
         marker = items.last
-        if !hiddenItems.isEmpty { prepareHidden() }
         folded = previousVisibility.folded
         showingAll = previousVisibility.showingAll
         draw()
     }
 
     func prepareHidden() {
-        guard let plan else { return }
+        hiddenPrepared = true
+        draw()
+    }
+
+    private func syncHidden(_ plan: DividerPlan) {
+        guard hiddenPrepared else { return }
+        guard plan.needsHiddenDivider(showingAll: showingAll, sectionEmpty: hiddenSectionEmpty) else {
+            for (index, item) in hiddenItems.enumerated() {
+                NSStatusBar.system.removeStatusItem(item)
+                // 区内没有图标，下次放回最左侧，不沿用旧位置。
+                UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position modaBar.hidden.\(index)")
+            }
+            hiddenItems.removeAll()
+            return
+        }
         while hiddenItems.count > plan.count {
             NSStatusBar.system.removeStatusItem(hiddenItems.removeLast())
         }
@@ -89,13 +106,13 @@ final class StatusStrip: NSObject {
             item.button?.action = #selector(click)
             hiddenItems.append(item)
         }
-        draw()
     }
 
     func remove() {
         for item in items + hiddenItems { NSStatusBar.system.removeStatusItem(item) }
         items.removeAll()
         hiddenItems.removeAll()
+        hiddenPrepared = false
         showingAll = false
         anchor = nil
         marker = nil
@@ -140,6 +157,7 @@ final class StatusStrip: NSObject {
 
     private func draw() {
         guard let plan else { return }
+        syncHidden(plan)
         for (index, item) in hiddenItems.enumerated() {
             item.button?.setAccessibilityLabel(tr("始终隐藏分隔线"))
             item.button?.toolTip = tr("始终隐藏区在双竖线左侧")

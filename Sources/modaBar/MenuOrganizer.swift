@@ -45,10 +45,13 @@ final class MenuOrganizer: ObservableObject {
     @Published private(set) var batchQueue = LayoutBatchQueue()
 
     var didChangeArtwork: (() -> Void)?
-    @Published private(set) var layout: IconLayout
+    @Published private(set) var layout: IconLayout {
+        didSet { updateHiddenDivider() }
+    }
     private static let storageKey = "iconLayout.v1"
     private static let previousKey = "previousLayout.v1"
     private static let originalKey = "originalLayout.v1"
+    private static let manualHiddenKey = "manualHidden.v1"
     private static let checkpointKey = "confirmedLayout.v1"
     @Published private(set) var previous: IconLayout?
     @Published private(set) var original: IconLayout?
@@ -103,6 +106,17 @@ final class MenuOrganizer: ObservableObject {
         resolvedPreferences.onIconStyleChanged = { [weak self] _ in
             self?.handleIconStyleChanged()
         }
+        updateHiddenDivider()
+    }
+
+    // 手动按住 ⌘ 拖进始终隐藏区的图标可能还没写进布局，单独记下，避免分隔项移除后把它露出来。
+    func noteManualHidden(_ present: Bool) {
+        defaults.set(present, forKey: Self.manualHiddenKey)
+        updateHiddenDivider()
+    }
+
+    private func updateHiddenDivider() {
+        strip.hiddenSectionEmpty = configured && layout.keys(in: .hidden).isEmpty && !defaults.bool(forKey: Self.manualHiddenKey)
     }
 
     var configured: Bool { !layout.order.isEmpty }

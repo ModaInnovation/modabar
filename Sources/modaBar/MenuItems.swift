@@ -223,6 +223,25 @@ enum MenuReader {
         return nil
     }
 
+    // 始终隐藏分隔线左侧有没有其他应用的图标。有溢出时坐标不可靠，返回 nil。
+    static func hasItem(leftOf x: CGFloat, in region: CGRect) -> Bool? {
+        guard overflow(in: region) == nil,
+              let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first?.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let window = AX.children(app, kAXWindowsAttribute).first(where: {
+            AX.frame($0).map { $0.intersects(region) && $0.height <= 72 } == true
+        }) else { return nil }
+        return AX.children(window).contains { group in
+            // 系统胶囊不在分组里，不算图标。
+            guard let rect = AX.frame(group), rect.midX < x,
+                  AX.read(group, kAXRoleAttribute) as? String == kAXGroupRole,
+                  let child = AX.children(group).first else { return false }
+            var owner: pid_t = 0
+            return AXUIElementGetPid(child, &owner) == .success && owner != getpid()
+        }
+    }
+
     private static func overflowEntry(pid: pid_t, element: AXUIElement, name: String, rect: CGRect) -> MenuEntry {
         MenuEntry(pid: pid, name: "更多图标", systemSymbol: "chevron.left.2", frame: rect,
                   element: element, isOverflow: true, inDrawer: true, overflowExpanded: name.hasSuffix("-expanded"))

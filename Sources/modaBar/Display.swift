@@ -110,6 +110,7 @@ struct Display: Identifiable, Equatable {
 }
 
 struct DividerPlan: Equatable {
+    let modern: Bool
     let count: Int
     let length: CGFloat
 
@@ -117,6 +118,7 @@ struct DividerPlan: Equatable {
         // 同一组状态项会复制到各屏。27 会忽略宽度（含间距）超过半屏的单项。
         let narrow = displays.map(\.frame.width).min() ?? 1440
         let span = displays.map(\.statusWidth).max() ?? 1440
+        self.modern = modern
         if modern {
             length = max(1, floor(narrow / 2) - 32)
             count = min(8, max(1, Int(ceil((span - 128) / length))))
@@ -124,6 +126,12 @@ struct DividerPlan: Equatable {
             length = max(10000, span + 100)
             count = 1
         }
+    }
+
+    // 27 会给放不下的超宽分隔项预留溢出按钮的位置，栏内展开时留下一段空白。
+    // 宽度设为 0 仍占 16，所以始终隐藏区为空时整项移除，显示全部图标时再放回来。
+    func needsHiddenDivider(showingAll: Bool, sectionEmpty: Bool) -> Bool {
+        !modern || showingAll || !sectionEmpty
     }
 }
 

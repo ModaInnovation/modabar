@@ -1143,7 +1143,17 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     // 所有入口共用撤销边界。上一次的读取、悬停、快捷键和延迟回调不能接管新界面。
+    // 离开「显示全部」时分隔项还在原位，趁此核对始终隐藏区。
+    private func checkManualHidden() {
+        guard case .all(let display) = presentation, MenuAccess.current() == .full, let top = displays.first?.frame.maxY,
+              let hidden = display.anchorX(strip.hiddenFrame, displays: displays),
+              let divider = display.anchorX(strip.markerFrame, displays: displays), hidden < divider,
+              let present = MenuReader.hasItem(leftOf: hidden, in: display.quartzBar(primaryTop: top)) else { return }
+        organizer.noteManualHidden(present)
+    }
+
     private func transition(to next: BarPresentation, hover: HoverTarget? = nil, keepPreview: Bool = false) {
+        checkManualHidden()
         let stoppedGuide = coordinator.transition(
             to: next,
             hover: hover,
