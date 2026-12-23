@@ -10,13 +10,14 @@
 
 <p align="center">
   <a href="https://modainnovation.com/modabar/download"><strong>Download for Mac</strong></a> ·
+  <a href="https://modainnovation.com/downloads/modabar">Download page</a> ·
   <a href="https://modainnovation.com/modabar">Try the interactive demo</a> ·
   <a href="https://modainnovation.com/modabar#film">Watch the film (32s)</a> ·
   <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">Build history</a> ·
   <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
 </p>
 
-[![Watch modaBar hide, reveal and organize Mac menu bar icons.](https://modainnovation.com/modabar/film-en-v4/poster.jpg)](https://modainnovation.com/modabar#film)
+[![Watch modaBar hide, reveal and organize Mac menu bar icons.](https://modainnovation.com/modabar/film-en-v5/poster.jpg)](https://modainnovation.com/modabar#film)
 
 Click the arrow to hide icons. Click the same arrow again to bring them back. In **Settings → Menu Bar → Organize Icons**, drag Focus to **Always Visible** and Displays to **Always Hidden**. Focus stays in view when you collapse the menu bar. Press **⌃⌥F** to find Displays in search.
 
