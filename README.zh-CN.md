@@ -10,13 +10,14 @@
 
 <p align="center">
   <a href="https://modainnovation.com/modabar/download"><strong>下载 Mac 版</strong></a> ·
+  <a href="https://modainnovation.com/downloads/modabar/zh">下载页</a> ·
   <a href="https://modainnovation.com/modabar/zh">在线体验</a> ·
   <a href="https://modainnovation.com/modabar/zh#film">观看宣传片（32 秒）</a> ·
   <a href="https://github.com/ModaInnovation/modabar/actions/workflows/macos.yml">构建记录</a> ·
   <a href="README.md" lang="en">English</a>
 </p>
 
-[![点击观看 modaBar 如何收起、展开和整理菜单栏图标。](https://modainnovation.com/modabar/film-zh-v4/poster.jpg)](https://modainnovation.com/modabar/zh#film)
+[![点击观看 modaBar 如何收起、展开和整理菜单栏图标。](https://modainnovation.com/modabar/film-zh-v5/poster.jpg)](https://modainnovation.com/modabar/zh#film)
 
 点箭头收起图标，再点同一个箭头展开。打开「设置 → 菜单栏 → 整理图标」，把「专注模式」拖到常驻区，把「显示器」拖到始终隐藏。再次收起时，「专注模式」仍然可见。按 **⌃⌥F** 搜索「显示器」，就能找到藏起来的图标。
 
