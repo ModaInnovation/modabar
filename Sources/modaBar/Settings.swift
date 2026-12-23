@@ -156,12 +156,10 @@ struct RevealPicker: View {
     let display: Display
 
     var body: some View {
-        Picker(tr("展开方式"), selection: Binding(
+        ModaSegmentedPicker(tr("展开方式"), selection: Binding(
             get: { preferences.mode(for: display) },
             set: { preferences.setMode($0, for: display) }
-        )) {
-            ForEach(RevealMode.allCases, id: \.self) { Text($0.title).tag($0) }
-        }.labelsHidden().pickerStyle(.segmented)
+        ), options: RevealMode.allCases) { $0.title }
     }
 }
 
@@ -175,16 +173,9 @@ struct DrawerPicker: View {
             set: { preferences.setDrawerLayout($0, for: display) }
         )
         HStack(spacing: 12) {
-            Picker(tr("第二菜单栏布局"), selection: layout.multiline) {
-                Text(tr("单行")).tag(false)
-                Text(tr("多行")).tag(true)
-            }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            ModaSegmentedPicker(tr("第二菜单栏布局"), selection: layout.multiline, options: [false, true]) { $0 ? tr("多行") : tr("单行") }
             if layout.wrappedValue.multiline {
-                Picker(tr("每行图标数"), selection: layout.count) {
-                    ForEach(DrawerLayout.range, id: \.self) { count in
-                        Text(tr("每行 %ld 个", count)).tag(count)
-                    }
-                }.labelsHidden().fixedSize()
+                ModaMenuPicker(tr("每行图标数"), selection: layout.count, options: Array(DrawerLayout.range)) { tr("每行 %ld 个", $0) }
             }
         }
     }
@@ -199,10 +190,7 @@ struct GridModePicker: View {
             get: { preferences.drawerLayout(for: display) },
             set: { preferences.setDrawerLayout($0, for: display) }
         )
-        Picker(tr("显示模式"), selection: layout.compact) {
-            Text(tr("简洁（仅图标）")).tag(true)
-            Text(tr("完整（含名称）")).tag(false)
-        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+        ModaSegmentedPicker(tr("显示模式"), selection: layout.compact, options: [true, false]) { $0 ? tr("简洁（仅图标）") : tr("完整（含名称）") }
     }
 }
 
@@ -222,11 +210,13 @@ struct IconStyleSegments: View {
     @ObservedObject var preferences: PreferencesStore
 
     var body: some View {
-        Picker(tr("图标样式"), selection: $preferences.iconStyle) {
-            Text(tr("菜单栏原图")).tag(MenuIconStyle.menuBar)
-            Text(tr("单色菜单栏图标")).tag(MenuIconStyle.monochrome)
-            Text(tr("全彩 App 图标")).tag(MenuIconStyle.application)
-        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+        ModaSegmentedPicker(tr("图标样式"), selection: $preferences.iconStyle, options: [.menuBar, .monochrome, .application]) { style in
+            switch style {
+            case .menuBar: tr("菜单栏原图")
+            case .monochrome: tr("单色菜单栏图标")
+            case .application: tr("全彩 App 图标")
+            }
+        }
             .help(tr("用于第二菜单栏和整理图标"))
     }
 }

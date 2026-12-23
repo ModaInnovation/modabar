@@ -63,11 +63,7 @@ struct DisplaySettings: View {
                         }
                         ModaSettingsDivider()
                         ModaSettingRow(tr("自动收起"), "timer") {
-                            Picker(tr("自动收起"), selection: $preferences.delay) {
-                                ForEach([5, 10, 15, 30, 60, 0], id: \.self) { seconds in
-                                    Text(seconds == 0 ? tr("从不") : tr("%ld 秒后", seconds)).tag(seconds)
-                                }
-                            }.labelsHidden().fixedSize().controlSize(.regular)
+                            ModaMenuPicker(tr("自动收起"), selection: $preferences.delay, options: [5, 10, 15, 30, 60, 0]) { $0 == 0 ? tr("从不") : tr("%ld 秒后", $0) }
                         }
                     }
 
@@ -93,15 +89,16 @@ struct DisplaySettings: View {
     private func displaySwitcher(current display: Display) -> some View {
         ModaSettingsCard {
             ModaSettingRow(tr("当前配置显示器"), "display.2") {
-                let picker = Picker(tr("显示器"), selection: Binding(get: { display.id }, set: { selectedID = $0 })) {
-                    ForEach(bar.displays) { screen in
-                        Text(screen.name).tag(screen.id)
-                    }
-                }.labelsHidden()
+                let selection = Binding(get: { display.id }, set: { selectedID = $0 })
                 if bar.displays.count == 2 {
-                    picker.pickerStyle(.segmented)
+                    ModaSegmentedPicker(tr("显示器"), selection: selection, options: bar.displays.map(\.id)) { id in
+                        bar.displays.first { $0.id == id }?.name ?? ""
+                    }
                 } else {
-                    picker.pickerStyle(.menu).help(display.name)
+                    ModaMenuPicker(tr("显示器"), selection: selection, options: bar.displays.map(\.id)) { id in
+                        bar.displays.first { $0.id == id }?.name ?? ""
+                    }
+                        .help(display.name)
                 }
             }
         }
@@ -134,37 +131,27 @@ struct DisplaySettings: View {
                 VStack(spacing: 0) {
                     ModaSettingsDivider()
                     ModaSettingRow(tr("展开延迟"), "cursorarrow.click.2") {
-                        Picker(tr("展开延迟"), selection: $preferences.hoverDelay) {
-                            ForEach([150, 250, 400, 500, 750], id: \.self) {
-                                Text(tr("%ld 毫秒", $0)).tag($0)
-                            }
-                        }.labelsHidden().fixedSize()
+                        ModaMenuPicker(tr("展开延迟"), selection: $preferences.hoverDelay, options: [150, 250, 400, 500, 750]) { tr("%ld 毫秒", $0) }
                     }
                     .disabled(!preferences.hover)
                     ModaSettingsDivider()
                     ModaSettingRow(tr("移开后收起第二菜单栏"), "cursorarrow.motionlines") {
-                        Picker(tr("移开后收起第二菜单栏"), selection: $preferences.leaveDelay) {
-                            ForEach([250, 400, 600, 1000, 0], id: \.self) {
-                                Text($0 == 0 ? tr("从不") : tr("%ld 毫秒", $0)).tag($0)
-                            }
-                        }.labelsHidden().fixedSize()
+                        ModaMenuPicker(tr("移开后收起第二菜单栏"), selection: $preferences.leaveDelay, options: [250, 400, 600, 1000, 0]) { $0 == 0 ? tr("从不") : tr("%ld 毫秒", $0) }
                     }
                     .disabled(!preferences.hover)
                     if settings.source.usesTop {
                         if !display.hasCutout {
                             ModaSettingsDivider()
                             ModaSettingRow(tr("入口外观"), "rectangle.topthird.inset.filled") {
-                                Picker(tr("入口外观"), selection: options.style) {
-                                    ForEach(TopStyle.allCases, id: \.self) { Text($0.title).tag($0) }
-                                }.labelsHidden().fixedSize().disabled(settings.policy == .split)
+                                ModaMenuPicker(tr("入口外观"), selection: options.style, options: TopStyle.allCases) { $0.title }
+                                    .disabled(settings.policy == .split)
                             }
                             .disabled(!preferences.hover)
                         }
                         ModaSettingsDivider()
                         ModaSettingRow(tr("兼容模式"), "rectangle.split.2x1") {
-                            Picker(tr("兼容模式"), selection: options.policy) {
-                                ForEach(NotchPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
-                            }.labelsHidden().fixedSize().help(tr("分区共存将入口和第二菜单栏移到刘海右侧"))
+                            ModaMenuPicker(tr("兼容模式"), selection: options.policy, options: NotchPolicy.allCases) { $0.title }
+                                .help(tr("分区共存将入口和第二菜单栏移到刘海右侧"))
                         }
                         .disabled(!preferences.hover)
                     }
@@ -195,17 +182,16 @@ private struct HoverTriggerSection: View {
             }
             ModaSettingsDivider()
             ModaSettingRow(tr("悬停入口"), "hand.point.up.left") {
-                Picker(tr("悬停入口"), selection: options.source) {
-                    // 总开关已能关闭悬停。只有多屏时才需要单独停用某一屏。
-                    if multipleDisplays {
-                        Text(tr("本屏关闭")).tag(HoverSource.off)
-                    } else if settings.source == .off {
-                        Text(tr("关闭")).tag(HoverSource.off)
+                // 总开关已能关闭悬停。只有多屏时才需要单独停用某一屏。
+                let sources: [HoverSource] = (multipleDisplays || settings.source == .off ? [.off] : []) + [.arrow, .top, .both]
+                ModaSegmentedPicker(tr("悬停入口"), selection: options.source, options: sources) { source in
+                    switch source {
+                    case .off: multipleDisplays ? tr("本屏关闭") : tr("关闭")
+                    case .arrow: tr("箭头")
+                    case .top: display.hasCutout ? tr("刘海") : tr("顶部中央")
+                    case .both: tr("两者")
                     }
-                    Text(tr("箭头")).tag(HoverSource.arrow)
-                    Text(display.hasCutout ? tr("刘海") : tr("顶部中央")).tag(HoverSource.top)
-                    Text(tr("两者")).tag(HoverSource.both)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
             }
             .disabled(!preferences.hover)
             ModaSettingsDivider()
