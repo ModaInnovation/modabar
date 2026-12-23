@@ -71,10 +71,7 @@ struct LayoutEditor: View {
             if !syncFailed { syncBar }
             ModaSettingsCard {
                 ModaSettingRow(tr("新图标默认位置"), "plus.app") {
-                    Picker(tr("新图标默认位置"), selection: $organizer.newItems) {
-                        Text(tr("跟随系统")).tag(MenuSection?.none)
-                        ForEach(MenuSection.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-                    }.labelsHidden().fixedSize()
+                    ModaMenuPicker(tr("新图标默认位置"), selection: $organizer.newItems, options: [nil] + MenuSection.allCases.map(Optional.some)) { $0?.title ?? tr("跟随系统") }
                 }
             }
         }
