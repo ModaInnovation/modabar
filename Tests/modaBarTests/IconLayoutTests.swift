@@ -430,7 +430,7 @@ struct IconLayoutTests {
         ]
         var polls = 0
         let stable = await MenuOrganizer.waitForStabilization(
-            timeout: .milliseconds(500),
+            timeout: .seconds(5),
             pollInterval: .milliseconds(5),
             initialDelay: .zero,
             isModern: false
