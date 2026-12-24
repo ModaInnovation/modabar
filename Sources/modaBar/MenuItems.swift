@@ -22,6 +22,7 @@ struct MenuEntry: Identifiable {
     var recovered = false
     // 系统空间不足时略掉的图标。只有保存的身份，没有可点击的菜单栏对象。
     var omitted = false
+    var ephemeral = false
     var ambiguous = false
     // 补回的图标每次重新生成，用固定标识避免界面把它当成新图标而丢失悬停状态。
     static func stableID(_ key: String) -> UUID {
@@ -78,8 +79,9 @@ struct MenuEntry: Identifiable {
     func resolveOmittedTarget(in entries: [MenuEntry]) -> MenuEntry? {
         let exact = entries.filter { !$0.isOverflow && $0.key == key }
         if exact.count == 1 { return exact[0] }
-        guard exact.isEmpty, key.hasSuffix("/") else { return nil }
-        let byPID = entries.filter { !$0.isOverflow && !$0.isSystem && $0.pid == pid }
+        guard exact.isEmpty, ephemeral, key.hasSuffix("/") else { return nil }
+        guard !entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) else { return nil }
+        let byPID = entries.filter { !$0.isOverflow && !$0.isSystem && $0.pid == pid && $0.key.hasPrefix(key) }
         return byPID.count == 1 ? byPID[0] : nil
     }
 
@@ -261,7 +263,9 @@ enum MenuReader {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         guard let menu = AX.read(app, kAXExtrasMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() else { return false }
-        return !AX.children(menu as! AXUIElement).isEmpty
+        let extrasBar = menu as! AXUIElement
+        AXUIElementSetMessagingTimeout(extrasBar, 0.1)
+        return !AX.children(extrasBar).isEmpty
     }
 
     static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess,
@@ -297,9 +301,10 @@ enum MenuReader {
                     recoveredOwners.formUnion(unrecorded)
                 }
                 if !recoveredOwners.isEmpty {
-                    let recovered = applicationEntries(Array(recoveredOwners), region: region,
+                    var recovered = applicationEntries(Array(recoveredOwners), region: region,
                                                        dividerX: dividerX, hiddenX: hiddenX,
                                                        collector: collector)
+                    applyOverflowState(&recovered, overflow: items.first(where: \.isOverflow), dividerX: dividerX)
                     let existing = Set(items.map { "\($0.pid)|\($0.key)|\($0.reading?.token ?? "")" })
                     items.append(contentsOf: recovered.filter {
                         !existing.contains("\($0.pid)|\($0.key)|\($0.reading?.token ?? "")")
@@ -322,8 +327,9 @@ enum MenuReader {
                 }
             }
             markAmbiguous(&items)
+            let safeHiddenX = MenuSection.validHidden(hiddenX, leftOf: dividerX)
             for index in items.indices {
-                if items[index].inDrawer, let hiddenX, items[index].frame.midX < hiddenX {
+                if items[index].inDrawer, let safeHiddenX, items[index].frame.midX < safeHiddenX {
                     items[index].alwaysHidden = true
                 }
             }
@@ -338,6 +344,17 @@ enum MenuReader {
         } catch {
             if let collector { onStats?(collector.finish(entries: [])) }
             throw error
+        }
+    }
+
+    static func applyOverflowState(_ entries: inout [MenuEntry], overflow: MenuEntry?, dividerX: CGFloat?) {
+        guard let overflow else { return }
+        for index in entries.indices {
+            entries[index].obscured = entries[index].frame.intersects(overflow.frame)
+                || (!overflow.overflowExpanded && entries[index].frame.minX < overflow.frame.maxX)
+            if entries[index].obscured || dividerX == nil {
+                entries[index].inDrawer = true
+            }
         }
     }
 
@@ -427,7 +444,7 @@ enum MenuReader {
         var candidates: [(element: AXUIElement, group: AXUIElement, rect: CGRect)] = []
         var overflow: MenuEntry?
         var boundary = dividerX
-        var hiddenBoundary = hiddenX
+        var hiddenBoundary = MenuSection.validHidden(hiddenX, leftOf: dividerX)
         for window in windows {
             guard let frame = AX.frame(window, collector: collector), frame.height <= 72, frame.intersects(region) else { continue }
             for group in AX.children(window, collector: collector) {
@@ -469,6 +486,7 @@ enum MenuReader {
             }
         }
         // 折叠时多个图标可能共用坐标。保留各自的辅助功能对象，展开核实后才能点击。
+        hiddenBoundary = MenuSection.validHidden(hiddenBoundary, leftOf: boundary)
         var result = candidates.compactMap { element, group, rect -> MenuEntry? in
             guard var item = entry(for: element, frame: rect, boundary: boundary, agent: pid, collector: collector) else { return nil }
             item.artworkGroup = group
@@ -512,8 +530,11 @@ enum MenuReader {
         AXUIElementSetMessagingTimeout(app, 0.07)
         guard let extras = AX.read(app, kAXExtrasMenuBarAttribute, collector: collector), CFGetTypeID(extras) == AXUIElementGetTypeID()
         else { return [] }
-        let children = AX.children(extras as! AXUIElement, collector: collector)
+        let extrasBar = extras as! AXUIElement
+        AXUIElementSetMessagingTimeout(extrasBar, 0.07)
+        let children = AX.children(extrasBar, collector: collector)
         collector?.addCandidateItems(children.count)
+        let safeHiddenX = MenuSection.validHidden(hiddenX, leftOf: dividerX)
         return children.compactMap { item in
             guard let frame = AX.frame(item, collector: collector) else { return nil }
             guard frame.intersects(region) else {
@@ -521,7 +542,7 @@ enum MenuReader {
                 return nil
             }
             guard var result = entry(for: item, frame: frame, boundary: dividerX, agent: nil, collector: collector) else { return nil }
-            result.alwaysHidden = hiddenX.map { frame.midX < $0 } ?? false
+            result.alwaysHidden = MenuSection.location(x: frame.midX, divider: dividerX, hidden: safeHiddenX) == .hidden
             return result
         }
     }

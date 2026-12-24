@@ -19,6 +19,11 @@ enum MenuSection: String, CaseIterable, Codable {
         }
     }
 
+    static func validHidden(_ hidden: CGFloat?, leftOf divider: CGFloat?) -> CGFloat? {
+        guard let divider, let hidden, hidden < divider else { return nil }
+        return hidden
+    }
+
     static func location(x: CGFloat, divider: CGFloat?, hidden: CGFloat?) -> MenuSection {
         guard let divider, x < divider else { return .visible }
         if let hidden, x < hidden { return .hidden }

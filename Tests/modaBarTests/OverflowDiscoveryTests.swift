@@ -88,10 +88,13 @@ struct OverflowDiscoveryTests {
     }
 
     private func entry(pid: pid_t = 100, key: String, section: MenuSection = .drawer, isOverflow: Bool = false,
-                       obscured: Bool = false, omitted: Bool = false, canMove: Bool = true) -> MenuEntry {
-        MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: CGRect(x: 100, y: 0, width: 24, height: 24),
+                       obscured: Bool = false, omitted: Bool = false, ephemeral: Bool = false,
+                       overflowExpanded: Bool = false, canMove: Bool = true,
+                       frame: CGRect = CGRect(x: 100, y: 0, width: 24, height: 24)) -> MenuEntry {
+        MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: frame,
                   element: AXUIElementCreateApplication(pid), isOverflow: isOverflow, inDrawer: section != .visible,
-                  key: key, alwaysHidden: section == .hidden, canMove: canMove, obscured: obscured, omitted: omitted)
+                  key: key, alwaysHidden: section == .hidden, canMove: canMove, obscured: obscured,
+                  overflowExpanded: overflowExpanded, omitted: omitted, ephemeral: ephemeral)
     }
 
     private var overflowControl: MenuEntry { entry(pid: 99, key: "", isOverflow: true, canMove: false) }
@@ -109,17 +112,25 @@ struct OverflowDiscoveryTests {
         try makeThinMachO64(sectionName: "__cstring", content: "SwiftUI.MenuBarExtra").write(to: cstrURL)
         #expect(scanner.referencesStatusBar(executableURL: cstrURL))
 
+        #if arch(arm64)
+        let hostCPU = CPU_TYPE_ARM64
+        let otherCPU = CPU_TYPE_X86_64
+        #else
+        let hostCPU = CPU_TYPE_X86_64
+        let otherCPU = CPU_TYPE_ARM64
+        #endif
+
         let fat32URL = dir.appendingPathComponent("fat32")
         try makeFatMachO(slices: [
-            (CPU_TYPE_X86_64, makeThinMachO64(cputype: CPU_TYPE_X86_64, sectionName: "__cstring", content: "noMatch")),
-            (CPU_TYPE_ARM64, makeThinMachO64(cputype: CPU_TYPE_ARM64, sectionName: "__objc_classname", content: "NSStatusBar")),
+            (otherCPU, makeThinMachO64(cputype: otherCPU, sectionName: "__cstring", content: "noMatch")),
+            (hostCPU, makeThinMachO64(cputype: hostCPU, sectionName: "__objc_classname", content: "NSStatusBar")),
         ], is64BitFat: false).write(to: fat32URL)
         #expect(scanner.referencesStatusBar(executableURL: fat32URL))
 
         let fat64URL = dir.appendingPathComponent("fat64")
         try makeFatMachO(slices: [
-            (CPU_TYPE_X86_64, makeThinMachO64(cputype: CPU_TYPE_X86_64, sectionName: "__cstring", content: "noMatch")),
-            (CPU_TYPE_ARM64, makeThinMachO64(cputype: CPU_TYPE_ARM64, sectionName: "__cstring", content: "MenuBarExtra")),
+            (otherCPU, makeThinMachO64(cputype: otherCPU, sectionName: "__cstring", content: "noMatch")),
+            (hostCPU, makeThinMachO64(cputype: hostCPU, sectionName: "__cstring", content: "MenuBarExtra")),
         ], is64BitFat: true).write(to: fat64URL)
         #expect(scanner.referencesStatusBar(executableURL: fat64URL))
 
@@ -191,7 +202,7 @@ struct OverflowDiscoveryTests {
         let found = OverflowAppDiscovery.unseenOmitted(entries: liveEntries, layout: layout, runningApps: apps,
                                                        applicationRoots: [appsDir.path + "/"], excludedRoots: [utilsDir.path + "/"])
         #expect(found.map(\.key) == ["com.modainnovation.modanitor/"])
-        #expect(found.first?.omitted == true && found.first?.inDrawer == true)
+        #expect(found.first?.omitted == true && found.first?.ephemeral == true && found.first?.inDrawer == true)
         #expect(found.first?.id == MenuEntry.stableID("com.modainnovation.modanitor/"))
 
         var hiddenLayout = layout
@@ -233,25 +244,36 @@ struct OverflowDiscoveryTests {
         #expect(hiddenLayout.completed(overflow, running: [:], unseenOmitted: [unseen]).map(\.key) == ["com.example.saved/"])
     }
 
-    @Test @MainActor func displayItemsSurfacesInjectedUnseenOnlyInOverflowAndNotHidden() throws {
+    @Test @MainActor func displayItemsSurfacesInjectedUnseenOnlyInOverflowAndNotHidden() async throws {
         let suite = "modabar.overflow.display." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let unseen = entry(pid: 901, key: "com.modainnovation.modanitor/", omitted: true)
+        let unseen = entry(pid: 901, key: "com.modainnovation.modanitor/", omitted: true, ephemeral: true)
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
             batchSyncDelay: .seconds(10),
-            unseenOmittedProvider: { _, _, _ in [unseen] }
+            unseenOmittedProvider: { _, _, apps in apps.contains(where: { $0.pid == 901 }) ? [unseen] : [] }
         )
+        let running = [RunningAppInfo(pid: 901, bundleIdentifier: "com.modainnovation.modanitor", bundleURL: nil, activationPolicy: .regular)]
         organizer.repository.update(entries: [overflowControl, entry(pid: 10, key: "com.example.a/")])
+        await organizer.refreshUnseenOmitted(runningApps: running)?.value
         #expect(organizer.displayItems.map(\.key) == ["com.example.a/", "com.modainnovation.modanitor/"])
+
+        // Process exit immediately prunes ephemeral item without waiting for a rescan.
+        #expect(organizer.handleRunningApplicationsChanged(livePIDs: [10], hasAdded: false))
+        #expect(organizer.displayItems.map(\.key) == ["com.example.a/"])
+
+        // Launching triggers async refresh via handleRunningApplicationsChanged.
+        await organizer.refreshUnseenOmitted(runningApps: running)?.value
+        #expect(organizer.cachedUnseenOmitted.map(\.key) == ["com.modainnovation.modanitor/"])
 
         organizer.newItems = .hidden
         #expect(organizer.displayItems.map(\.key) == ["com.example.a/"])
 
         organizer.newItems = .drawer
         organizer.repository.update(entries: [entry(pid: 10, key: "com.example.a/")])
+        await organizer.refreshUnseenOmitted(runningApps: running)?.value
         #expect(organizer.displayItems.map(\.key) == ["com.example.a/"])
     }
 
@@ -259,30 +281,149 @@ struct OverflowDiscoveryTests {
         let suite = "modabar.overflow.persist." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Unconfigured organizer must not persist fake layouts.
+        let unconfigured = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
+                                         defaults: defaults, batchSyncDelay: .seconds(10), unseenOmittedProvider: { _, _, _ in [] })
+        let scanned = [overflowControl, entry(pid: 10, key: "com.example.a/", section: .visible),
+                       entry(pid: 20, key: "com.example.b/"), entry(pid: 30, key: "com.example.new/", section: .visible)]
+        #expect(!unconfigured.persistDiscoveredInOverflow(scanned, applyDefault: true))
+        #expect(defaults.data(forKey: "iconLayout.v1") == nil)
+        #expect(defaults.data(forKey: "originalLayout.v1") == nil)
+
         var initial = IconLayout(); initial.newItems = .drawer
         initial.order = [.visible: ["com.example.a/"], .drawer: ["com.example.b/"]]
         defaults.set(try JSONEncoder().encode(initial), forKey: "iconLayout.v1")
         let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
                                       defaults: defaults, batchSyncDelay: .seconds(10), unseenOmittedProvider: { _, _, _ in [] })
-        let scanned = [overflowControl, entry(pid: 10, key: "com.example.a/", section: .visible),
-                       entry(pid: 20, key: "com.example.b/"), entry(pid: 30, key: "com.example.new/", section: .visible)]
+
+        // Non-overflow scans must not trigger overflow persistence.
+        let nonOverflow = [entry(pid: 10, key: "com.example.a/", section: .visible), entry(pid: 30, key: "com.example.new/", section: .visible)]
+        #expect(!organizer.persistDiscoveredInOverflow(nonOverflow, applyDefault: true))
+
         #expect(organizer.persistDiscoveredInOverflow(scanned, applyDefault: true))
         #expect(organizer.layout.section(of: "com.example.new/") == .drawer)
+        #expect(organizer.layout.arranged.contains("com.example.new/"))
         #expect(organizer.layout.section(of: "com.example.a/") == .visible)
         #expect(organizer.syncState == .idle && !organizer.batchQueue.isDirty)
         let saved = try JSONDecoder().decode(IconLayout.self, from: try #require(defaults.data(forKey: "iconLayout.v1")))
         #expect(saved.keys(in: .drawer).contains("com.example.new/"))
+        #expect(saved.arranged.contains("com.example.new/"))
         #expect(!organizer.persistDiscoveredInOverflow(scanned, applyDefault: true))
     }
 
     @Test func resolveOmittedTargetFallsBackToUniquePIDWhenAXIdentifierExists() {
-        let omitted = entry(pid: 700, key: "com.modainnovation.modanitor/", omitted: true)
+        let ephemeralOmitted = entry(pid: 700, key: "com.modainnovation.modanitor/", omitted: true, ephemeral: true)
+        let savedOmitted = entry(pid: 700, key: "com.modainnovation.modanitor/", omitted: true, ephemeral: false)
         let customIDLive = entry(pid: 700, key: "com.modainnovation.modanitor/Item-0", section: .visible)
-        #expect(omitted.resolveOmittedTarget(in: [overflowControl, customIDLive])?.key == "com.modainnovation.modanitor/Item-0")
+        let wrongBundleSamePID = entry(pid: 700, key: "com.example.reused/Item-0", section: .visible)
+        let expandedOverflow = entry(pid: 99, key: "", isOverflow: true, overflowExpanded: true, canMove: false)
+
+        // Saved (non-ephemeral) omitted entry never falls back to PID.
+        #expect(savedOmitted.resolveOmittedTarget(in: [customIDLive]) == nil)
+        // Collapsed overflow refuses non-exact PID fallback so overflow expands first.
+        #expect(ephemeralOmitted.resolveOmittedTarget(in: [overflowControl, customIDLive]) == nil)
+        // Expanded or absent overflow allows unique PID match with matching bundle prefix.
+        #expect(ephemeralOmitted.resolveOmittedTarget(in: [expandedOverflow, customIDLive])?.key == "com.modainnovation.modanitor/Item-0")
+        #expect(ephemeralOmitted.resolveOmittedTarget(in: [customIDLive])?.key == "com.modainnovation.modanitor/Item-0")
+        #expect(ephemeralOmitted.resolveOmittedTarget(in: [wrongBundleSamePID]) == nil)
+
         let secondSamePID = entry(pid: 700, key: "com.modainnovation.modanitor/Item-1", section: .visible)
-        #expect(omitted.resolveOmittedTarget(in: [customIDLive, secondSamePID]) == nil)
+        #expect(ephemeralOmitted.resolveOmittedTarget(in: [customIDLive, secondSamePID]) == nil)
         let exact = entry(pid: 700, key: "com.modainnovation.modanitor/")
-        #expect(omitted.resolveOmittedTarget(in: [exact, customIDLive])?.key == "com.modainnovation.modanitor/")
+        #expect(savedOmitted.resolveOmittedTarget(in: [exact, customIDLive])?.key == "com.modainnovation.modanitor/")
+    }
+
+    @Test func symlinksAndNegativeMetaCacheWorkSafely() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let appsDir = dir.appendingPathComponent("Applications", isDirectory: true)
+        let utilsDir = appsDir.appendingPathComponent("Utilities", isDirectory: true)
+        let storageDir = dir.appendingPathComponent("Store", isDirectory: true)
+        try FileManager.default.createDirectory(at: utilsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+
+        let realExec = storageDir.appendingPathComponent("RealExec")
+        try makeThinMachO64(sectionName: "__objc_methname", content: "statusItemWithLength:").write(to: realExec)
+        let realPlist = storageDir.appendingPathComponent("RealInfo.plist")
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "SymApp", "LSUIElement": true],
+            format: .xml, options: 0
+        ).write(to: realPlist)
+
+        let realApp = storageDir.appendingPathComponent("SymApp.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: realApp.appendingPathComponent("Contents/MacOS", isDirectory: true), withIntermediateDirectories: true)
+        let fm = FileManager.default
+        try fm.createSymbolicLink(at: realApp.appendingPathComponent("Contents/Info.plist"), withDestinationURL: realPlist)
+        try fm.createSymbolicLink(at: realApp.appendingPathComponent("Contents/MacOS/SymApp"), withDestinationURL: realExec)
+        let linkedApp = appsDir.appendingPathComponent("SymApp.app")
+        try fm.createSymbolicLink(at: linkedApp, withDestinationURL: realApp)
+
+        let realUtil = storageDir.appendingPathComponent("RealUtil.app", isDirectory: true)
+        _ = try makeAppBundle(at: realUtil, executableName: "RealUtil")
+        let linkedUtil = utilsDir.appendingPathComponent("RealUtil.app")
+        try fm.createSymbolicLink(at: linkedUtil, withDestinationURL: realUtil)
+
+        // Corrupt plist hits negative cache cleanly.
+        let badApp = storageDir.appendingPathComponent("Bad.app", isDirectory: true)
+        try fm.createDirectory(at: badApp.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+        try Data("not-a-plist".utf8).write(to: badApp.appendingPathComponent("Contents/Info.plist"))
+        #expect(OverflowAppDiscovery.readBundleMeta(bundleURL: badApp) == nil)
+        #expect(OverflowAppDiscovery.readBundleMeta(bundleURL: badApp) == nil)
+
+        var layout = IconLayout(); layout.newItems = .drawer
+        let found = OverflowAppDiscovery.unseenOmitted(
+            entries: [overflowControl],
+            layout: layout,
+            runningApps: [
+                RunningAppInfo(pid: 801, bundleIdentifier: "com.example.sym", bundleURL: linkedApp, activationPolicy: .regular),
+                RunningAppInfo(pid: 802, bundleIdentifier: "com.example.util", bundleURL: linkedUtil, activationPolicy: .accessory),
+            ],
+            applicationRoots: [appsDir.path + "/"],
+            excludedRoots: [utilsDir.path + "/"]
+        )
+        #expect(found.map(\.key) == ["com.example.sym/"])
+
+        // Symlinked enclosing app deduplication via known nested helper.
+        let realParent = try makeAppBundle(at: storageDir.appendingPathComponent("Parent.app"), executableName: "Parent")
+        let realChild = try makeAppBundle(at: realParent.appendingPathComponent("Contents/MacOS/Child.app"), executableName: "Child")
+        let linkedParent = appsDir.appendingPathComponent("Parent.app")
+        try fm.createSymbolicLink(at: linkedParent, withDestinationURL: realParent)
+        var layoutWithChild = IconLayout(); layoutWithChild.newItems = .drawer
+        layoutWithChild.order = [.drawer: ["com.example.child/"]]
+        let deduped = OverflowAppDiscovery.unseenOmitted(
+            entries: [overflowControl],
+            layout: layoutWithChild,
+            runningApps: [
+                RunningAppInfo(pid: 803, bundleIdentifier: "com.example.parent", bundleURL: linkedParent, activationPolicy: .accessory),
+                RunningAppInfo(pid: 804, bundleIdentifier: "com.example.child", bundleURL: realChild, activationPolicy: .accessory),
+            ],
+            applicationRoots: [appsDir.path + "/"],
+            excludedRoots: [utilsDir.path + "/"]
+        )
+        #expect(deduped.isEmpty)
+    }
+
+    @Test func validHiddenAndApplyOverflowStateMatchAgentRules() {
+        #expect(MenuSection.validHidden(100, leftOf: 200) == 100)
+        #expect(MenuSection.validHidden(200, leftOf: 200) == nil)
+        #expect(MenuSection.validHidden(300, leftOf: 200) == nil)
+        #expect(MenuSection.validHidden(100, leftOf: nil) == nil)
+        #expect(MenuSection.location(x: 150, divider: 200, hidden: MenuSection.validHidden(300, leftOf: 200)) == .drawer)
+
+        let collapsed = entry(pid: 99, key: "", isOverflow: true, overflowExpanded: false, canMove: false,
+                              frame: CGRect(x: 100, y: 0, width: 18, height: 24))
+        var recovered = [
+            entry(pid: 1, key: "com.example.left/", section: .visible, frame: CGRect(x: 40, y: 0, width: 20, height: 24)),
+            entry(pid: 2, key: "com.example.right/", section: .visible, frame: CGRect(x: 200, y: 0, width: 20, height: 24)),
+        ]
+        MenuReader.applyOverflowState(&recovered, overflow: collapsed, dividerX: 300)
+        #expect(recovered[0].obscured && recovered[0].inDrawer)
+        #expect(!recovered[1].obscured && !recovered[1].inDrawer)
+
+        var noDivider = [entry(pid: 2, key: "com.example.right/", section: .visible, frame: CGRect(x: 200, y: 0, width: 20, height: 24))]
+        MenuReader.applyOverflowState(&noDivider, overflow: collapsed, dividerX: nil)
+        #expect(!noDivider[0].obscured && noDivider[0].inDrawer)
     }
 
     @Test func widestSupplementaryAndMergeHelpersPreserveUniqueEntries() {

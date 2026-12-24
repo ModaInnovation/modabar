@@ -25,7 +25,7 @@ final class MenuOrganizer: ObservableObject {
             app.bundleIdentifier.map { ($0, app.processIdentifier) }
         }, uniquingKeysWith: { first, _ in first })
         let unseen = (layout.newItems != .hidden && items.contains(where: { $0.isOverflow || $0.obscured }))
-            ? unseenOmittedProvider(items, layout, apps.compactMap(RunningAppInfo.init))
+            ? cachedUnseenOmitted
             : []
         var shown = layout.completed(items, running: running, unseenOmitted: unseen)
         for (key, before) in omittedTargets {
@@ -58,10 +58,15 @@ final class MenuOrganizer: ObservableObject {
         case .failed(_, let remaining): "failed(\(remaining))"
         }
     }
+    @Published private(set) var cachedUnseenOmitted: [MenuEntry] = []
 
     var didChangeArtwork: (() -> Void)?
+    var didChangeUnseenOmitted: (() -> Void)?
     @Published private(set) var layout: IconLayout {
-        didSet { updateHiddenDivider() }
+        didSet {
+            updateHiddenDivider()
+            refreshUnseenOmitted()
+        }
     }
     private static let storageKey = "iconLayout.v1"
     private static let previousKey = "previousLayout.v1"
@@ -85,9 +90,12 @@ final class MenuOrganizer: ObservableObject {
     private var lastScanDisplayID: String?
     private var stripRestoreTarget: (folded: Bool, showingAll: Bool)?
     private var repositoryCancellable: AnyCancellable?
+    private var snapshotVersionCancellable: AnyCancellable?
     private var artworkTask: Task<Void, Never>?
+    private var unseenDiscoveryTask: Task<Void, Never>?
+    private var unseenDiscoveryGeneration = 0
     private var lastArtworkRequest: (region: CGRect, time: TimeInterval)?
-    private let unseenOmittedProvider: ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry]
+    private let unseenOmittedProvider: @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry]
 
     init(
         preferences: PreferencesStore? = nil,
@@ -95,7 +103,7 @@ final class MenuOrganizer: ObservableObject {
         defaults: UserDefaults = .standard,
         batchSyncDelay: Duration = .milliseconds(600),
         diagnostics: DiagnosticsCenter = .shared,
-        unseenOmittedProvider: @escaping ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
+        unseenOmittedProvider: @escaping @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
             OverflowAppDiscovery.unseenOmitted(entries: $0, layout: $1, runningApps: $2)
         }
     ) {
@@ -125,6 +133,9 @@ final class MenuOrganizer: ObservableObject {
 
         repositoryCancellable = resolvedRepository.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        snapshotVersionCancellable = resolvedRepository.$snapshotVersion.dropFirst().sink { [weak self] _ in
+            self?.refreshUnseenOmitted()
         }
         resolvedPreferences.onIconStyleChanged = { [weak self] _ in
             self?.handleIconStyleChanged()
@@ -201,8 +212,59 @@ final class MenuOrganizer: ObservableObject {
 
     func clearForStop() {
         cancel()
+        unseenDiscoveryTask?.cancel()
+        unseenDiscoveryTask = nil
+        unseenDiscoveryGeneration += 1
+        cachedUnseenOmitted = []
         repository.clear()
         batchQueue.syncBaseline([])
+    }
+
+    @discardableResult
+    func refreshUnseenOmitted(runningApps: [RunningAppInfo]? = nil) -> Task<Void, Never>? {
+        unseenDiscoveryTask?.cancel()
+        unseenDiscoveryTask = nil
+        unseenDiscoveryGeneration += 1
+        guard layout.newItems != .hidden, items.contains(where: { $0.isOverflow || $0.obscured }) else {
+            if !cachedUnseenOmitted.isEmpty {
+                cachedUnseenOmitted = []
+                didChangeUnseenOmitted?()
+            }
+            return nil
+        }
+        let entries = items
+        let currentLayout = layout
+        let apps = runningApps ?? NSWorkspace.shared.runningApplications.compactMap(RunningAppInfo.init)
+        let provider = unseenOmittedProvider
+        let gen = unseenDiscoveryGeneration
+        let task = Task { [weak self] in
+            let discovered = await Task.detached(priority: .utility) {
+                provider(entries, currentLayout, apps)
+            }.value
+            guard let self, !Task.isCancelled, self.unseenDiscoveryGeneration == gen else { return }
+            self.unseenDiscoveryTask = nil
+            let previousKeys = self.cachedUnseenOmitted.map { ($0.pid, $0.key) }
+            let nextKeys = discovered.map { ($0.pid, $0.key) }
+            if previousKeys.count != nextKeys.count || !zip(previousKeys, nextKeys).allSatisfy(==) {
+                self.cachedUnseenOmitted = discovered
+                self.didChangeUnseenOmitted?()
+            }
+        }
+        unseenDiscoveryTask = task
+        return task
+    }
+
+    @discardableResult
+    func handleRunningApplicationsChanged(livePIDs: Set<pid_t>, hasAdded: Bool) -> Bool {
+        let filtered = cachedUnseenOmitted.filter { livePIDs.contains($0.pid) }
+        let pruned = filtered.count != cachedUnseenOmitted.count
+        if pruned {
+            cachedUnseenOmitted = filtered
+        }
+        if hasAdded, layout.newItems != .hidden, items.contains(where: { $0.isOverflow || $0.obscured }) {
+            refreshUnseenOmitted()
+        }
+        return pruned
     }
 
     private func beginTemporaryReveal() {
@@ -1298,9 +1360,18 @@ final class MenuOrganizer: ObservableObject {
 
     @discardableResult
     func persistDiscoveredInOverflow(_ entries: [MenuEntry], applyDefault: Bool = true) -> Bool {
+        guard configured, entries.contains(where: { $0.isOverflow || $0.obscured }) else { return false }
         let before = layout
         layout.migrateModules(entries)
+        let knownBefore = Set(layout.order.values.joined())
         layout.merge(entries, applyDefault: applyDefault)
+        if applyDefault && layout.newItems != nil {
+            for item in entries where item.canMove && !item.isSystem && !knownBefore.contains(item.key) {
+                if layout.section(of: item.key) == layout.newItems {
+                    layout.arranged.insert(item.key)
+                }
+            }
+        }
         guard layout != before else { return false }
         save()
         return true
@@ -1351,7 +1422,7 @@ final class MenuOrganizer: ObservableObject {
             }
             var entries = revealed.entries
             if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
-                if entries.contains(where: \.isOverflow) && (self.configured || owners != nil) {
+                if entries.contains(where: \.isOverflow) && self.configured {
                     self.persistDiscoveredInOverflow(entries, applyDefault: true)
                 }
                 await self.cacheDrawer(entries, editing: editing)

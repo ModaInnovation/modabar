@@ -48,13 +48,13 @@ final class MachOStatusBarScanner: @unchecked Sendable {
     private let cacheLock = OSAllocatedUnfairLock<[CacheKey: Bool]>(initialState: [:])
 
     func referencesStatusBar(executableURL: URL) -> Bool {
-        let standardized = executableURL.standardizedFileURL
-        guard let values = try? standardized.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
+        let resolved = executableURL.resolvingSymlinksInPath().standardizedFileURL
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
               values.isRegularFile == true, let rawSize = values.fileSize, rawSize >= 28 else { return false }
         let fileSize = UInt64(rawSize)
-        let key = CacheKey(path: standardized.path, mtime: values.contentModificationDate?.timeIntervalSince1970 ?? 0, size: fileSize)
+        let key = CacheKey(path: resolved.path, mtime: values.contentModificationDate?.timeIntervalSince1970 ?? 0, size: fileSize)
         if let cached = cacheLock.withLock({ $0[key] }) { return cached }
-        let found = scanMachO(url: standardized, fileSize: fileSize)
+        let found = scanMachO(url: resolved, fileSize: fileSize)
         cacheLock.withLock { cache in
             if cache.count >= Self.maxCacheEntries { cache.removeAll(keepingCapacity: true) }
             cache[key] = found
@@ -201,28 +201,44 @@ enum OverflowAppDiscovery {
         let executableName: String?
     }
 
+    private enum CachedMeta: Sendable {
+        case missing
+        case loaded(BundleMeta)
+    }
+
     private struct MetaCacheKey: Hashable { let path: String; let mtime: TimeInterval; let size: UInt64 }
     private static let maxMetaCacheEntries = 256
-    private static let metaCache = OSAllocatedUnfairLock<[MetaCacheKey: BundleMeta]>(initialState: [:])
+    private static let metaCache = OSAllocatedUnfairLock<[MetaCacheKey: CachedMeta]>(initialState: [:])
     private static let selfBundleID = "com.modainnovation.modabar"
 
     static var defaultApplicationRoots: [String] { ["/Applications/", NSHomeDirectory() + "/Applications/"] }
     static let defaultExcludedRoots: [String] = ["/Applications/Utilities/"]
 
     static func readBundleMeta(bundleURL: URL) -> BundleMeta? {
-        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist").standardizedFileURL
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist").resolvingSymlinksInPath().standardizedFileURL
         guard let values = try? plistURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
               values.isRegularFile == true, let rawSize = values.fileSize, rawSize >= 0 else { return nil }
         let key = MetaCacheKey(path: plistURL.path, mtime: values.contentModificationDate?.timeIntervalSince1970 ?? 0, size: UInt64(rawSize))
-        if let cached = metaCache.withLock({ $0[key] }) { return cached }
+        if let cached = metaCache.withLock({ $0[key] }) {
+            switch cached {
+            case .missing: return nil
+            case .loaded(let meta): return meta
+            }
+        }
         guard let data = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else { return nil }
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            metaCache.withLock { cache in
+                if cache.count >= maxMetaCacheEntries { cache.removeAll(keepingCapacity: true) }
+                cache[key] = .missing
+            }
+            return nil
+        }
         let meta = BundleMeta(isLSUIElement: plistBool(plist["LSUIElement"]),
                               isLSBackgroundOnly: plistBool(plist["LSBackgroundOnly"]),
                               executableName: plist["CFBundleExecutable"] as? String)
         metaCache.withLock { cache in
             if cache.count >= maxMetaCacheEntries { cache.removeAll(keepingCapacity: true) }
-            cache[key] = meta
+            cache[key] = .loaded(meta)
         }
         return meta
     }
@@ -271,14 +287,19 @@ enum OverflowAppDiscovery {
         guard entries.contains(where: { $0.isOverflow || $0.obscured }), layout.newItems != .hidden else { return [] }
         let normalizedRoots = applicationRoots.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         let normalizedExcluded = excludedRoots.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let resolvedExcluded = excludedRoots.map {
+            let path = URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path
+            return path.hasSuffix("/") ? path : path + "/"
+        }
         let liveBundles = Set(entries.compactMap { $0.key.split(separator: "/").first.map(String.init) })
         let livePIDs = Set(entries.map(\.pid))
         let layoutBundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
         let knownBundles = liveBundles.union(layoutBundles)
         var knownEnclosingAppPaths = Set<String>()
         for app in runningApps where knownBundles.contains(app.bundleIdentifier) || livePIDs.contains(app.pid) {
-            guard let url = app.bundleURL?.standardizedFileURL else { continue }
-            knownEnclosingAppPaths.insert((AppOwner.enclosingApp(of: url) ?? url).path)
+            guard let url = app.bundleURL else { continue }
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            knownEnclosingAppPaths.insert((AppOwner.enclosingApp(of: resolved) ?? resolved).path)
         }
         let selfPID = getpid()
         var seenBundles = Set<String>()
@@ -286,18 +307,23 @@ enum OverflowAppDiscovery {
         for app in runningApps {
             guard !app.isTerminated, app.pid != selfPID, !app.bundleIdentifier.hasPrefix("com.apple."),
                   app.bundleIdentifier != selfBundleID, !knownBundles.contains(app.bundleIdentifier), !livePIDs.contains(app.pid),
-                  let url = app.bundleURL?.standardizedFileURL, url.pathExtension.lowercased() == "app",
-                  AppOwner.enclosingApp(of: url) == nil, !knownEnclosingAppPaths.contains(url.path),
-                  normalizedRoots.contains(where: { url.path.hasPrefix($0) }),
-                  !normalizedExcluded.contains(where: { url.path.hasPrefix($0) }),
-                  let meta = readBundleMeta(bundleURL: url), meta.isLSUIElement, !meta.isLSBackgroundOnly,
-                  let execURL = executableURL(for: url, meta: meta), binaryScanner(execURL),
+                  let url = app.bundleURL else { continue }
+            let standardizedURL = url.standardizedFileURL
+            let resolvedURL = url.resolvingSymlinksInPath().standardizedFileURL
+            guard standardizedURL.pathExtension.lowercased() == "app" || resolvedURL.pathExtension.lowercased() == "app",
+                  AppOwner.enclosingApp(of: standardizedURL) == nil, AppOwner.enclosingApp(of: resolvedURL) == nil,
+                  !knownEnclosingAppPaths.contains(resolvedURL.path),
+                  normalizedRoots.contains(where: { standardizedURL.path.hasPrefix($0) }),
+                  !normalizedExcluded.contains(where: { standardizedURL.path.hasPrefix($0) }),
+                  !resolvedExcluded.contains(where: { resolvedURL.path.hasPrefix($0) }),
+                  let meta = readBundleMeta(bundleURL: resolvedURL), meta.isLSUIElement, !meta.isLSBackgroundOnly,
+                  let execURL = executableURL(for: resolvedURL, meta: meta), binaryScanner(execURL),
                   seenBundles.insert(app.bundleIdentifier).inserted else { continue }
             let key = app.bundleIdentifier + "/"
             result.append(MenuEntry(
-                id: MenuEntry.stableID(key), pid: app.pid, name: app.localizedName ?? AppOwner.name(of: url),
+                id: MenuEntry.stableID(key), pid: app.pid, name: app.localizedName ?? AppOwner.name(of: resolvedURL),
                 systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(app.pid),
-                isOverflow: false, inDrawer: true, key: key, canMove: true, omitted: true
+                isOverflow: false, inDrawer: true, key: key, canMove: true, omitted: true, ephemeral: true
             ))
         }
         return result.sorted {

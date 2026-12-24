@@ -261,6 +261,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             self.floatingBar.model.images = self.organizer.images
             if self.floatingBar.isVisible { self.floatingBar.model.onSizeInvalidated?() }
         }
+        organizer.didChangeUnseenOmitted = { [weak self] in
+            guard let self, self.floatingBar.isVisible, self.usingDrawer, let display = self.panelDisplay else { return }
+            self.refreshFloatingBarInPlace(on: display)
+        }
         organizer.didRestore = { [weak self] entries, _ in
             guard let self else { return }
             guard !entries.contains(where: \.isOverflow) else { return }
@@ -429,9 +433,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         knownProcesses = live
         let removed = repository.removeExitedProcesses(live)
+        let prunedUnseen = organizer.handleRunningApplicationsChanged(livePIDs: live, hasAdded: !added.isEmpty)
         if removed, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
             showDrawer(on: display, hoverTarget: activeHover)
-        } else if exited, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
+        } else if prunedUnseen, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
             refreshFloatingBarInPlace(on: display)
         }
         guard conflict == nil, access == .full else { return }
@@ -883,7 +888,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         strip.syncOrder()
         let region = display.quartzBar(primaryTop: primary.frame.maxY)
         let boundary = display.anchorX(strip.markerFrame, displays: displays)
-        let hidden = all ? display.anchorX(strip.hiddenFrame, displays: displays) : nil
+        let hidden = all ? MenuSection.validHidden(display.anchorX(strip.hiddenFrame, displays: displays), leftOf: boundary) : nil
         let prior = repository.entries
         let result = await Task.detached(priority: .userInitiated) {
             try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: .full, remembered: prior) { stats in
@@ -1289,7 +1294,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             self.strip.syncOrder()
             let divider = refresh ? self.strip.markerFrame : self.strip.anchorFrame
             let boundary = display.anchorX(divider, displays: self.displays)
-            let hidden = refresh ? display.anchorX(self.strip.hiddenFrame, displays: self.displays) : nil
+            let hidden = refresh ? MenuSection.validHidden(display.anchorX(self.strip.hiddenFrame, displays: self.displays), leftOf: boundary) : nil
             let region = display.quartzBar(primaryTop: primary.frame.maxY)
             let prior = self.repository.entries
             let result = await Task.detached(priority: .userInitiated) {
@@ -1299,7 +1304,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     hiddenX: hidden,
                     access: scope,
                     remembered: prior,
-                    probeUnrecordedInOverflow: refresh && scope == .full
+                    probeUnrecordedInOverflow: false
                 ) { stats in
                     DiagnosticsCenter.shared.recordScan(stats, source: refresh ? "readPanel.refresh" : "readPanel")
                 }
@@ -1315,10 +1320,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         boundaries: { [weak self] in
                             guard let self else { return (nil, nil) }
                             self.strip.syncOrder()
-                            return (
-                                display.anchorX(self.strip.markerFrame, displays: self.displays),
-                                display.anchorX(self.strip.hiddenFrame, displays: self.displays)
-                            )
+                            let boundary = display.anchorX(self.strip.markerFrame, displays: self.displays)
+                            let hidden = MenuSection.validHidden(display.anchorX(self.strip.hiddenFrame, displays: self.displays), leftOf: boundary)
+                            return (boundary, hidden)
                         },
                         probeUnrecorded: true,
                         captureArtwork: self.organizer.usesOriginals,
@@ -1337,7 +1341,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if refresh { self.strip.setFolded(true) }
             guard scope == MenuAccess.current() else { self.refreshAccess(); return }
             if let result = finalResult, !result.isEmpty {
-                if scope == .full && refresh && self.organizer.configured {
+                if scope == .full && refresh && self.organizer.configured && result.contains(where: { $0.isOverflow || $0.obscured }) {
                     self.organizer.persistDiscoveredInOverflow(result, applyDefault: true)
                 }
                 let items = self.organizer.layout.resolved(result)
