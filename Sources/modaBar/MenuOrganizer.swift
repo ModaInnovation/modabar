@@ -220,6 +220,8 @@ final class MenuOrganizer: ObservableObject {
         batchQueue.syncBaseline([])
     }
 
+    var activeUnseenDiscoveryTask: Task<Void, Never>? { unseenDiscoveryTask }
+
     @discardableResult
     func refreshUnseenOmitted(runningApps: [RunningAppInfo]? = nil) -> Task<Void, Never>? {
         unseenDiscoveryTask?.cancel()
@@ -234,6 +236,7 @@ final class MenuOrganizer: ObservableObject {
         }
         let entries = items
         let currentLayout = layout
+        let usesLiveApps = runningApps == nil
         let apps = runningApps ?? NSWorkspace.shared.runningApplications.compactMap(RunningAppInfo.init)
         let provider = unseenOmittedProvider
         let gen = unseenDiscoveryGeneration
@@ -243,10 +246,13 @@ final class MenuOrganizer: ObservableObject {
             }.value
             guard let self, !Task.isCancelled, self.unseenDiscoveryGeneration == gen else { return }
             self.unseenDiscoveryTask = nil
+            let finalDiscovered = usesLiveApps
+                ? discovered.filter { NSRunningApplication(processIdentifier: $0.pid)?.isTerminated == false }
+                : discovered
             let previousKeys = self.cachedUnseenOmitted.map { ($0.pid, $0.key) }
-            let nextKeys = discovered.map { ($0.pid, $0.key) }
+            let nextKeys = finalDiscovered.map { ($0.pid, $0.key) }
             if previousKeys.count != nextKeys.count || !zip(previousKeys, nextKeys).allSatisfy(==) {
-                self.cachedUnseenOmitted = discovered
+                self.cachedUnseenOmitted = finalDiscovered
                 self.didChangeUnseenOmitted?()
             }
         }
@@ -255,14 +261,20 @@ final class MenuOrganizer: ObservableObject {
     }
 
     @discardableResult
-    func handleRunningApplicationsChanged(livePIDs: Set<pid_t>, hasAdded: Bool) -> Bool {
+    func handleRunningApplicationsChanged(livePIDs: Set<pid_t>, hasAdded: Bool, runningApps: [RunningAppInfo]? = nil) -> Bool {
         let filtered = cachedUnseenOmitted.filter { livePIDs.contains($0.pid) }
         let pruned = filtered.count != cachedUnseenOmitted.count
         if pruned {
             cachedUnseenOmitted = filtered
         }
-        if hasAdded, layout.newItems != .hidden, items.contains(where: { $0.isOverflow || $0.obscured }) {
-            refreshUnseenOmitted()
+        let shouldRescan = layout.newItems != .hidden && items.contains(where: { $0.isOverflow || $0.obscured })
+        if hasAdded || unseenDiscoveryTask != nil || pruned {
+            unseenDiscoveryTask?.cancel()
+            unseenDiscoveryTask = nil
+            unseenDiscoveryGeneration += 1
+            if shouldRescan {
+                refreshUnseenOmitted(runningApps: runningApps)
+            }
         }
         return pruned
     }

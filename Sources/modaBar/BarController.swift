@@ -436,8 +436,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let prunedUnseen = organizer.handleRunningApplicationsChanged(livePIDs: live, hasAdded: !added.isEmpty)
         if removed, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
             showDrawer(on: display, hoverTarget: activeHover)
-        } else if prunedUnseen, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
+        } else if exited || prunedUnseen, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
             refreshFloatingBarInPlace(on: display)
+        }
+        if exited && !removed && !prunedUnseen && settings?.isVisible == true && page == .menuBar
+            && organizer.items.contains(where: { $0.isOverflow || $0.obscured }) {
+            organizer.objectWillChange.send()
         }
         guard conflict == nil, access == .full else { return }
         if page == .menuBar && organizer.items.contains(where: { !live.contains($0.pid) }) {

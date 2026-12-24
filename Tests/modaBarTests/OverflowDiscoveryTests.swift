@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MachO
+import os
 import Testing
 @testable import modaBar
 
@@ -442,5 +443,52 @@ struct OverflowDiscoveryTests {
         #expect(merged.last?.obscured == true)
         let expanded = [entry(pid: 1, key: "com.example.a/"), entry(pid: 3, key: "com.example.c/")]
         #expect(MenuReader.mergeExpandedEntries(expanded: expanded, fallback: primary).map(\.key) == ["com.example.a/", "com.example.c/"])
+    }
+
+    @Test @MainActor func inFlightUnseenRefreshDoesNotResurrectExitedProcess() async throws {
+        let suite = "modabar.overflow.race." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let enteredFirstScan = DispatchSemaphore(value: 0)
+        let releaseFirstScan = DispatchSemaphore(value: 0)
+        let staleScanCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let exitedUnseen = entry(pid: 902, key: "com.example.exiting/", omitted: true, ephemeral: true)
+        let exitedApp = RunningAppInfo(pid: 902, bundleIdentifier: "com.example.exiting", bundleURL: nil, activationPolicy: .regular)
+
+        let organizer = MenuOrganizer(
+            preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
+            defaults: defaults,
+            batchSyncDelay: .seconds(10),
+            unseenOmittedProvider: { _, _, apps in
+                guard apps.contains(where: { $0.pid == 902 }) else { return [] }
+                staleScanCount.withLock { $0 += 1 }
+                enteredFirstScan.signal()
+                _ = releaseFirstScan.wait(timeout: .now() + 2)
+                return [exitedUnseen]
+            }
+        )
+        organizer.repository.update(entries: [overflowControl, entry(pid: 10, key: "com.example.a/")])
+        let staleTask = organizer.refreshUnseenOmitted(runningApps: [exitedApp])
+
+        let entered = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: enteredFirstScan.wait(timeout: .now() + 2) == .success)
+            }
+        }
+        #expect(entered)
+
+        // While the stale scan is still in flight, pid 902 exits.
+        _ = organizer.handleRunningApplicationsChanged(livePIDs: [10], hasAdded: false, runningApps: [])
+        let freshTask = organizer.activeUnseenDiscoveryTask
+        #expect(freshTask != nil)
+
+        releaseFirstScan.signal()
+        await staleTask?.value
+        await freshTask?.value
+
+        #expect(staleScanCount.withLock { $0 } == 1)
+        #expect(organizer.cachedUnseenOmitted.isEmpty)
+        #expect(organizer.displayItems.map(\.key) == ["com.example.a/"])
     }
 }
