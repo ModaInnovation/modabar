@@ -34,9 +34,7 @@ final class StatusStrip: NSObject {
 
     func prepare(displays: [Display]) {
         let previousVisibility = StatusStripVisibility(folded: folded, showingAll: showingAll)
-        let modern: Bool
-        if #available(macOS 27, *) { modern = true } else { modern = false }
-        let next = DividerPlan(displays: displays, modern: modern)
+        let next = DividerPlan(displays: displays, modern: Self.isModern)
         guard next != plan else { return }
         plan = next
         let count = next.count + 1
@@ -65,8 +63,9 @@ final class StatusStrip: NSObject {
             }
             items.append(item)
         }
-        anchor = items.first
-        marker = items.last
+        // 用户可能调过次序，换屏时沿用原来的入口。
+        if !items.contains(where: { $0 === anchor }) { anchor = items.first }
+        marker = items.last { $0 !== anchor }
         folded = previousVisibility.folded
         showingAll = previousVisibility.showingAll
         draw()
@@ -129,7 +128,8 @@ final class StatusStrip: NSObject {
         }
         guard placed.count == items.count, let first = placed.first,
               placed.allSatisfy({ abs($0.1.midY - first.1.midY) < 3 }) else { return }
-        guard let order = Self.rightToLeft(placed.map(\.1)), let right = order.first, let left = order.last else { return }
+        let shown = placed.map { !Self.isModern || $0.0.button?.window?.occlusionState.contains(.visible) == true }
+        guard let order = Self.rightToLeft(placed.map(\.1), shown: shown), let right = order.first, let left = order.last else { return }
         if anchor !== placed[right].0 || marker !== placed[left].0 {
             anchor = placed[right].0
             marker = placed[left].0
@@ -137,8 +137,14 @@ final class StatusStrip: NSObject {
         }
     }
 
+    private static var isModern: Bool {
+        if #available(macOS 27, *) { true } else { false }
+    }
+
     // 空间不足时，27 会把状态项叠在溢出按钮下，坐标不再反映真实次序。此时沿用已有的入口，否则收起后入口会被加宽的分隔项挤掉。
-    static func rightToLeft(_ frames: [CGRect]) -> [Int]? {
+    // 27 也不更新没放出来的状态项的坐标。唤醒或换屏后旧坐标可能落在入口右侧，同样不能采信。
+    static func rightToLeft(_ frames: [CGRect], shown: [Bool] = []) -> [Int]? {
+        guard shown.allSatisfy({ $0 }) else { return nil }
         let order = frames.indices.sorted { frames[$0].midX > frames[$1].midX }
         guard zip(order, order.dropFirst()).allSatisfy({ frames[$0].minX >= frames[$1].maxX - 1 }) else { return nil }
         return order
