@@ -10,12 +10,25 @@ enum MenuClickPolicy {
         intent: MenuClickIntent,
         hasValidElement: Bool,
         isOverflow: Bool,
-        isVisibleInStatusBar: Bool
+        isVisibleInStatusBar: Bool,
+        commandHeld: Bool = false
     ) -> ClickDispatchPath {
-        guard !isOverflow, !intent.right, intent.flags.isEmpty, hasValidElement, isVisibleInStatusBar else {
+        guard !isOverflow, !intent.right, !intent.command, !commandHeld,
+              intent.flags.isEmpty, hasValidElement, isVisibleInStatusBar else {
             return .cgEventFallback
         }
         return .directAXPress
+    }
+
+    static func canFallbackToAXPress(
+        intent: MenuClickIntent,
+        isOverflow: Bool,
+        triedDirectAXPress: Bool = false,
+        pressedMouseButtons: Int = 0,
+        commandHeld: Bool = false
+    ) -> Bool {
+        !isOverflow && !intent.right && !intent.command && !commandHeld
+            && intent.flags.isEmpty && !triedDirectAXPress && pressedMouseButtons == 0
     }
 
     /// Strict confirmation for direct AXPress: never treat `.cannotComplete` timeout as success
@@ -28,12 +41,19 @@ enum MenuClickPolicy {
     }
 }
 
+struct MenuClickOutcome: Equatable {
+    let sent: Bool
+    let failureReason: String?
+}
+
 struct MenuClickIntent {
     let right: Bool
+    let command: Bool
     let flags: CGEventFlags
 
     init(right: Bool, modifiers: NSEvent.ModifierFlags = []) {
         self.right = right || modifiers.contains(.control)
+        self.command = modifiers.contains(.command)
         var result: CGEventFlags = []
         if modifiers.contains(.option) { result.insert(.maskAlternate) }
         if modifiers.contains(.shift) { result.insert(.maskShift) }
@@ -132,23 +152,50 @@ struct MenuTracking {
 
 @MainActor
 enum MenuClick {
-    static func perform(_ item: MenuEntry, intent: MenuClickIntent, region: CGRect) async -> Bool {
+    static func perform(_ item: MenuEntry, intent: MenuClickIntent, region: CGRect, waitForTarget: Bool = false) async -> MenuClickOutcome {
         let right = intent.right
         let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
-        guard region.contains(point), MenuAccess.current() == .full else { return false }
+        guard region.contains(point) else { return MenuClickOutcome(sent: false, failureReason: "outsideRegion") }
+        guard MenuAccess.current() == .full else { return MenuClickOutcome(sent: false, failureReason: "accessDenied") }
         let tracking = MenuTracking(pid: item.pid, region: region)
-        let verified = await Task.detached(priority: .userInitiated) { item.containsTarget(at: point) }.value
-        guard verified else { return false }
+        var check = await Task.detached(priority: .userInitiated) { item.verifyTarget(at: point) }.value
+        if waitForTarget, check != .matched, check.isTransientForOverflow {
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.36
+            while !Task.isCancelled
+                && NSEvent.pressedMouseButtons == 0
+                && !NSEvent.modifierFlags.contains(.command)
+                && intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState))
+                && ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(for: .milliseconds(45))
+                guard !Task.isCancelled else { return MenuClickOutcome(sent: false, failureReason: "cgEventRejected") }
+                guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else {
+                    return MenuClickOutcome(sent: false, failureReason: "modifiersReleased")
+                }
+                guard NSEvent.pressedMouseButtons == 0, !NSEvent.modifierFlags.contains(.command) else {
+                    return MenuClickOutcome(sent: false, failureReason: "cgEventRejected")
+                }
+                check = await Task.detached(priority: .userInitiated) { item.verifyTarget(at: point) }.value
+                if check == .matched || !check.isTransientForOverflow { break }
+            }
+        }
+        guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else {
+            return MenuClickOutcome(sent: false, failureReason: "modifiersReleased")
+        }
+        guard check == .matched else { return MenuClickOutcome(sent: false, failureReason: check.diagnosticReason) }
         guard !Task.isCancelled, MenuAccess.current() == .full, NSEvent.pressedMouseButtons == 0,
               !NSEvent.modifierFlags.contains(.command),
               let source = CGEventSource(stateID: .combinedSessionState),
               let down = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseDown : .leftMouseDown,
                                  mouseCursorPosition: point, mouseButton: right ? .right : .left),
               let up = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseUp : .leftMouseUp,
-                               mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return false }
+                               mouseCursorPosition: point, mouseButton: right ? .right : .left) else {
+            return MenuClickOutcome(sent: false, failureReason: "cgEventRejected")
+        }
         let pointer = CGEvent(source: nil)?.location
         // 27 的系统栏代理会重新读取当前键盘状态，提前松开修饰键时不能降级为普通点击。
-        guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else { return false }
+        guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else {
+            return MenuClickOutcome(sent: false, failureReason: "modifiersReleased")
+        }
         for event in [down, up] {
             event.flags = intent.flags
             event.setIntegerValueField(.mouseEventClickState, value: 1)
@@ -158,6 +205,6 @@ enum MenuClick {
         if let pointer, let current = CGEvent(source: nil)?.location,
            abs(current.x - point.x) < 3, abs(current.y - point.y) < 3 { CGWarpMouseCursorPosition(pointer) }
         await tracking.waitForDismissal()
-        return true
+        return MenuClickOutcome(sent: true, failureReason: nil)
     }
 }

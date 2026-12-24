@@ -982,16 +982,19 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             return
         }
         let savedHover = activeHover
+        if organizer.busy { organizer.cancel() }
         transition(to: .activating(display))
         pendingScan = Task { [weak self] in
             guard let self else { return }
             var sent = false
             var selected: MenuEntry?
+            var triedDirectAXPress = false
             // 仅当未折叠且实时 AXFrame 确认位于可见状态栏区域内时，才允许直连 AXPress 并校验弹窗确实出现。
             let statusRegion = display.statusRegion(primaryTop: primary.frame.maxY)
-            if let entry, shortcutKey == nil, !self.strip.folded, !entry.obscured, !entry.alwaysHidden {
+            if let entry, shortcutKey == nil, !self.strip.folded, !entry.obscured, !entry.alwaysHidden,
+               NSEvent.pressedMouseButtons == 0, !NSEvent.modifierFlags.contains(.command) {
                 let tracking = MenuTracking(pid: entry.pid, region: region)
-                let pressResult = await Task.detached(priority: .userInitiated) { () -> MenuEntry.AXPressOutcome? in
+                let directOutcome = await Task.detached(priority: .userInitiated) { () -> (attempted: Bool, result: MenuEntry.AXPressOutcome)? in
                     guard let liveFrame = entry.currentFrame else { return nil }
                     let mid = CGPoint(x: liveFrame.midX, y: liveFrame.midY)
                     let isVisible = statusRegion.contains(mid)
@@ -999,13 +1002,15 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         intent: intent,
                         hasValidElement: true,
                         isOverflow: entry.isOverflow,
-                        isVisibleInStatusBar: isVisible
+                        isVisibleInStatusBar: isVisible,
+                        commandHeld: false
                     ) == .directAXPress else { return nil }
-                    guard entry.isAXTargetValid() else { return .failed }
-                    return entry.performAXPress(timeout: 0.45, checkValid: false)
+                    guard entry.isAXTargetValid() else { return (false, .failed) }
+                    return (true, entry.performAXPress(timeout: 0.45, checkValid: false))
                 }.value
                 guard !Task.isCancelled else { return }
-                if let pressResult, pressResult != .failed {
+                if let directOutcome, directOutcome.attempted { triedDirectAXPress = true }
+                if let pressResult = directOutcome?.result, pressResult != .failed {
                     let appeared = await tracking.waitForNewMenu(timeout: 0.18)
                     guard !Task.isCancelled else { return }
                     if MenuClickPolicy.didAXPressSucceed(outcome: pressResult, menuAppeared: appeared) {
@@ -1015,11 +1020,22 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 }
             }
             // 带修饰键、右键透传或 AXPress 失败/不支持时，降级走展开 + CGEvent 精确点击兜底。
+            var lastFailureReason: String?
+            var attemptsRun = 0
+            var sawOverflow = false
+            var overflowWasExpanded = false
+            var axFallbackState = "skipped"
             if !sent {
                 for attempt in 0..<3 {
                     guard !Task.isCancelled else { return }
+                    attemptsRun = attempt + 1
                     guard let result = await self.clickTargets(on: display, retry: attempt > 0,
-                                                             all: fromSearch || shortcutKey != nil || entry?.alwaysHidden == true) else { continue }
+                                                             all: fromSearch || shortcutKey != nil || entry?.alwaysHidden == true) else {
+                        lastFailureReason = "clickTargetsEmpty"
+                        continue
+                    }
+                    if result.entries.contains(where: \.isOverflow) { sawOverflow = true }
+                    if result.entries.contains(where: { $0.isOverflow && $0.overflowExpanded }) { overflowWasExpanded = true }
                     let match: MenuEntry?
                     if let shortcutKey {
                         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
@@ -1029,8 +1045,31 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         match = resolved
                     } else if let entry, entry.omitted {
                         match = entry.resolveOmittedTarget(in: result.entries)
+                    } else if let entry {
+                        var resolved = entry.drawerTarget(
+                            in: result.entries,
+                            section: entry.section,
+                            knownLayout: self.organizer.layout,
+                            appStatusItemCount: nil
+                        )
+                        let hasCollapsedOverflow = result.entries.contains { $0.isOverflow && !$0.overflowExpanded }
+                        let isTruncated = result.entries.contains { $0.isOverflow || $0.obscured }
+                        if resolved == nil, isTruncated, !hasCollapsedOverflow,
+                           entry.key.hasSuffix("/"), !entry.isSystem, entry.reading == nil {
+                            let count = await Task.detached(priority: .userInitiated) {
+                                MenuReader.extrasItemCount(of: entry.pid)
+                            }.value
+                            guard !Task.isCancelled else { return }
+                            resolved = entry.drawerTarget(
+                                in: result.entries,
+                                section: entry.section,
+                                knownLayout: self.organizer.layout,
+                                appStatusItemCount: count
+                            )
+                        }
+                        match = resolved
                     } else {
-                        match = entry.flatMap { $0.drawerTarget(in: result.entries, section: $0.section) }
+                        match = nil
                     }
                     if (match == nil || match?.obscured == true),
                        result.entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) {
@@ -1038,23 +1077,86 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         continue
                     }
                     // 展开后仍没有，说明这块屏幕放不下，再试也不会出现。
-                    if match == nil, entry?.omitted == true { break }
-                    guard let target = match else { continue }
+                    if match == nil, entry?.omitted == true {
+                        lastFailureReason = "omittedNotFound"
+                        break
+                    }
+                    guard let target = match else {
+                        lastFailureReason = "drawerTargetNil"
+                        continue
+                    }
                     selected = target
-                    if target.recovered, !intent.right, intent.flags.isEmpty {
+                    if target.recovered, MenuClickPolicy.canFallbackToAXPress(
+                        intent: intent,
+                        isOverflow: target.isOverflow,
+                        triedDirectAXPress: triedDirectAXPress,
+                        pressedMouseButtons: NSEvent.pressedMouseButtons,
+                        commandHeld: NSEvent.modifierFlags.contains(.command)
+                    ) {
                         let tracking = MenuTracking(pid: target.pid, region: region)
                         sent = await Task.detached(priority: .userInitiated) { target.activate() }.value
                         if sent { await tracking.waitForDismissal() }
                         break
                     }
-                    guard !target.obscured else { continue }
+                    guard !target.obscured else {
+                        lastFailureReason = "obscured"
+                        continue
+                    }
                     let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
                     // 系统展开溢出区后，图标会排到刘海左侧。点击前仍会核对命中的目标。
                     let expanded = result.entries.contains { $0.isOverflow && $0.overflowExpanded }
-                    guard (expanded ? region : display.statusRegion(primaryTop: primary.frame.maxY)).contains(point) else { continue }
-                    guard !result.entries.contains(where: { $0.id != target.id && !$0.obscured && $0.frame.contains(point) }) else { continue }
-                    sent = await MenuClick.perform(target, intent: intent, region: result.region)
+                    guard (expanded ? region : display.statusRegion(primaryTop: primary.frame.maxY)).contains(point) else {
+                        lastFailureReason = "outsideRegion"
+                        continue
+                    }
+                    guard !result.entries.contains(where: { $0.id != target.id && !$0.obscured && $0.frame.contains(point) }) else {
+                        lastFailureReason = "overlap"
+                        continue
+                    }
+                    let outcome = await MenuClick.perform(target, intent: intent, region: result.region, waitForTarget: expanded)
+                    sent = outcome.sent
+                    if !sent { lastFailureReason = outcome.failureReason ?? "cgEventRejected" }
                     if sent || !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) { break }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if !sent, let fallbackTarget = selected, !fallbackTarget.recovered,
+               MenuClickPolicy.canFallbackToAXPress(
+                   intent: intent,
+                   isOverflow: fallbackTarget.isOverflow,
+                   triedDirectAXPress: triedDirectAXPress,
+                   pressedMouseButtons: NSEvent.pressedMouseButtons,
+                   commandHeld: NSEvent.modifierFlags.contains(.command)
+               ),
+               intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
+                let tracking = MenuTracking(pid: fallbackTarget.pid, region: region)
+                let pressResult = await Task.detached(priority: .userInitiated) {
+                    fallbackTarget.performAXPress(timeout: 0.45, checkValid: true)
+                }.value
+                guard !Task.isCancelled else { return }
+                if pressResult != .failed {
+                    let appeared = await tracking.waitForNewMenu(timeout: 0.25)
+                    guard !Task.isCancelled else { return }
+                    if MenuClickPolicy.didAXPressSucceed(outcome: pressResult, menuAppeared: appeared) {
+                        sent = true
+                        axFallbackState = "succeeded"
+                        self.diagnostics.log(
+                            category: "click",
+                            event: "drawer_ax_fallback",
+                            fields: [
+                                "reason": lastFailureReason ?? "unknown",
+                                "attempts": String(attemptsRun),
+                                "hasOverflow": String(sawOverflow),
+                                "overflowExpanded": String(overflowWasExpanded),
+                                "axFallback": "succeeded",
+                            ]
+                        )
+                        await tracking.waitForDismissal()
+                    } else {
+                        axFallbackState = "failed"
+                    }
+                } else {
+                    axFallbackState = "failed"
                 }
             }
             guard !Task.isCancelled else { return }
@@ -1070,6 +1172,26 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
                 return
             }
+            let resolvedReason = !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState))
+                ? "modifiersReleased"
+                : (lastFailureReason ?? "unknown")
+            self.diagnostics.log(
+                level: .warning,
+                category: "click",
+                event: "drawer_open_failed",
+                fields: [
+                    "reason": resolvedReason,
+                    "attempts": String(attemptsRun),
+                    "hasOverflow": String(sawOverflow),
+                    "overflowExpanded": String(overflowWasExpanded),
+                    "fromFloatingBar": String(fromFloatingBar),
+                    "rightClick": String(intent.right),
+                    "hasModifiers": String(!intent.flags.isEmpty),
+                    "omitted": String(entry?.omitted == true),
+                    "recovered": String(selected?.recovered == true),
+                    "axFallback": axFallbackState,
+                ]
+            )
             let message: String
             if !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
                 message = tr("修饰键已松开，本次点击已取消")
@@ -1084,7 +1206,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if fromFloatingBar, self.access == .full {
                 self.showDrawer(on: display, hoverTarget: savedHover)
                 self.floatingBar.model.showNotice(message, tone: .warning, duration: 2.0)
-                self.silentRefreshSnapshot(on: display)
+                if !self.floatingBar.model.isRefreshing {
+                    self.silentRefreshSnapshot(on: display)
+                }
             } else {
                 self.collapse()
                 ModaHUD.shared.show(message: message, tone: .warning, duration: 2.2)
@@ -1110,7 +1234,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private func silentRefreshSnapshot(on display: Display) {
         guard access == .full, !organizer.busy, conflict == nil else { return }
-        organizer.restore(owners: nil) { [weak self] in
+        organizer.restore(owners: nil, forceExpand: true) { [weak self] in
             self?.refreshFloatingBarInPlace(on: display)
         }
     }
@@ -1268,6 +1392,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let scope = access
         guard scope == MenuAccess.current() else { refreshAccess(); return }
         guard scope != .basic else { return }
+        if refresh && organizer.busy { organizer.cancel() }
         pendingScan?.cancel()
         readGeneration += 1
         let generation = readGeneration

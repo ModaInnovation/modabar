@@ -1,5 +1,6 @@
 import AppKit
 import ModaDesign
+import ModaDiagnostics
 import ModaPermissions
 import Testing
 @testable import modaBar
@@ -349,5 +350,112 @@ struct FloatingBarTests {
         let onLight = try #require(centerPixelBrightness(lightArt.image(isDark: false)))
         let onDark = try #require(centerPixelBrightness(lightArt.image(isDark: true)))
         #expect(onDark > onLight + 300)
+    }
+
+    @Test func axPressFallbackAllowsOnlyPlainLeftClicksOnNormalItems() {
+        #expect(MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false), isOverflow: false))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: true), isOverflow: false))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false, modifiers: .control), isOverflow: false))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false, modifiers: .option), isOverflow: false))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false, modifiers: .shift), isOverflow: false))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false, modifiers: .command), isOverflow: false))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false), isOverflow: false, commandHeld: true))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false), isOverflow: false, triedDirectAXPress: true))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false), isOverflow: false, pressedMouseButtons: 1))
+        #expect(!MenuClickPolicy.canFallbackToAXPress(intent: MenuClickIntent(right: false), isOverflow: true))
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false, modifiers: .command), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true) == .cgEventFallback)
+        #expect(MenuClickPolicy.preferredPath(intent: MenuClickIntent(right: false), hasValidElement: true, isOverflow: false, isVisibleInStatusBar: true, commandHeld: true) == .cgEventFallback)
+    }
+
+    @Test func singleRowDefaultNoticeExpandsWidthAndMeasuresNarrowTextWithoutClipping() {
+        let model = FloatingBarModel()
+        let singleRow = DrawerLayout(stored: -5)
+        model.presentIcons(
+            entries: [entry("Orca")],
+            images: [:],
+            favorites: 0,
+            recent: 0,
+            favoriteKeys: [],
+            message: "",
+            hovering: false,
+            pinned: false,
+            passive: false,
+            layout: singleRow,
+            bounds: CGSize(width: 1200, height: 800)
+        )
+        #expect(model.preferredSize.width == 174)
+        #expect(model.preferredSize.height == FloatingBarMetrics.singleRowPanelHeight)
+
+        let zhWarning = "这个图标已移动或暂时无法打开，已为你刷新。"
+        let enWarning = "This icon moved or is temporarily unavailable. Refreshing now."
+        for warning in [zhWarning, enWarning] {
+            model.showNotice(warning, tone: .warning, duration: 0)
+            #expect(model.preferredSize.width >= FloatingBarMetrics.noticeMinimumWidth)
+            #expect(model.preferredSize.height == FloatingBarMetrics.singleRowPanelHeight + FloatingBarMetrics.noticeHeight(for: warning, in: model.preferredSize.width))
+        }
+
+        let narrowSize = FloatingBarMetrics.iconsSize(
+            entries: [entry("Orca")],
+            images: [:],
+            favorites: 0,
+            recent: 0,
+            message: "",
+            hovering: false,
+            layout: singleRow,
+            bounds: CGSize(width: 174, height: 800),
+            hasNotice: true,
+            noticeMessage: zhWarning
+        )
+        let oldClampedHeight = FloatingBarMetrics.noticeHeight(for: zhWarning, in: 196)
+        #expect(narrowSize.width == 174)
+        #expect(narrowSize.height - FloatingBarMetrics.singleRowPanelHeight > oldClampedHeight)
+    }
+
+    @Test func singleRowGridNoticeReservesFullBannerHeightAndWrapsLongMessages() {
+        let model = FloatingBarModel()
+        let singleRowGrid = DrawerLayout(stored: 8, compact: false)
+        model.presentIcons(
+            entries: [entry("Orca")],
+            images: [:],
+            favorites: 0,
+            recent: 0,
+            favoriteKeys: [],
+            message: "",
+            hovering: false,
+            pinned: false,
+            passive: false,
+            layout: singleRowGrid,
+            bounds: CGSize(width: 1200, height: 800)
+        )
+        let baseHeight = model.preferredSize.height
+        #expect(baseHeight == 108) // 60pt row + 8pt top padding + 40pt footer
+        let warning = "这个图标已移动或暂时无法打开，已为你刷新。"
+        model.showNotice(warning, tone: .warning, duration: 0)
+        #expect(model.preferredSize.height >= baseHeight + 56)
+
+        let longChinese = "这个图标已移动或暂时无法打开，已为你刷新。请稍后再试或者展开系统菜单栏确认图标位置。"
+        let longEnglish = "This icon moved or is unavailable. Refreshing now. Please check the menu bar layout and try again."
+        #expect(FloatingBarMetrics.noticeHeight(for: longChinese, in: 200) > FloatingBarMetrics.noticeHeight)
+        #expect(FloatingBarMetrics.noticeHeight(for: longEnglish, in: 200) > FloatingBarMetrics.noticeHeight)
+        #expect(FloatingBarMetrics.noticeHeight(for: nil, in: 200) == 0)
+        #expect(FloatingBarMetrics.noticeHeight(for: "", in: 200) == 0)
+    }
+
+    @Test func clickDiagnosticKeysPassRedactionAllowlist() {
+        let keys = [
+            "reason",
+            "attempts",
+            "hasOverflow",
+            "overflowExpanded",
+            "fromFloatingBar",
+            "rightClick",
+            "hasModifiers",
+            "omitted",
+            "recovered",
+            "axFallback",
+        ]
+        for key in keys {
+            #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpected sensitive diagnostic key: \(key)")
+        }
     }
 }

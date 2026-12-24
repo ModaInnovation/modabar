@@ -133,4 +133,125 @@ struct RestoreDecisionTests {
                                              owners: [20], runningBundles: ["com.example"],
                                              stableCollapsed: false))
     }
+
+    @Test
+    func partialCollapsedReadDoesNotOverwriteCompleteCache() {
+        let layout = arrangedLayout
+        let known = [item(10, "com.example/one", .drawer, x: 100),
+                     item(10, "com.example/two", .drawer, x: 200)]
+        let partial = [item(10, "com.example/one", .drawer, x: 100)]
+        #expect(!RestoreDecision.canUpdateCacheFromCollapsed(partial, knownEntries: known, layout: layout,
+                                                             runningBundles: ["com.example"]))
+        let obscured = [item(10, "com.example/one", .drawer, x: 100, obscured: true), known[1]]
+        #expect(!RestoreDecision.canUpdateCacheFromCollapsed(obscured, knownEntries: known, layout: layout,
+                                                             runningBundles: ["com.example"]))
+        let overflow = MenuEntry(pid: 10, name: "更多图标", systemSymbol: "chevron.left.2",
+                                 frame: CGRect(x: 50, y: 0, width: 20, height: 24),
+                                 element: AXUIElementCreateApplication(10), isOverflow: true, inDrawer: true)
+        #expect(!RestoreDecision.canUpdateCacheFromCollapsed([overflow] + known, knownEntries: known, layout: layout,
+                                                             runningBundles: ["com.example"]))
+        #expect(!RestoreDecision.canUpdateCacheFromCollapsed([], knownEntries: known, layout: layout,
+                                                             runningBundles: ["com.example"]))
+        #expect(RestoreDecision.canUpdateCacheFromCollapsed(known, knownEntries: known, layout: layout,
+                                                            runningBundles: ["com.example"]))
+        #expect(RestoreDecision.canUpdateCacheFromCollapsed(partial, knownEntries: [], layout: layout,
+                                                            runningBundles: ["com.example"]))
+    }
+
+    @Test
+    @MainActor
+    func menuOrganizerStableCollapsedPreservesExistingDrawerCache() async throws {
+        let suite = "modabar.restore.cache." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var savedLayout = IconLayout()
+        savedLayout.order = [.drawer: ["com.example.orca/", "com.example.alpha/", "com.example.beta/"]]
+        savedLayout.arranged = ["com.example.orca/", "com.example.alpha/", "com.example.beta/"]
+        defaults.set(try JSONEncoder().encode(savedLayout), forKey: "iconLayout.v1")
+
+        let repository = MenuBarRepository()
+        let organizer = MenuOrganizer(repository: repository, defaults: defaults, accessProvider: { .full })
+        let orca = item(10, "com.example.orca/", .drawer, x: 300)
+        let alpha = item(11, "com.example.alpha/", .drawer, x: 200)
+        let beta = item(12, "com.example.beta/", .drawer, x: 100)
+        let overflow = MenuEntry(pid: 1, name: "更多图标", systemSymbol: "chevron.left.2",
+                                 frame: CGRect(x: 80, y: 0, width: 20, height: 24),
+                                 element: AXUIElementCreateApplication(1), isOverflow: true, inDrawer: true)
+        repository.update(entries: [overflow, beta, alpha, orca], includesHidden: true)
+
+        let running: Set<String> = ["com.example.orca", "com.example.alpha", "com.example.beta"]
+        let updatedPartial = await organizer.handleCollapsedRead([orca], runningBundles: running, captureArtwork: false)
+        #expect(!updatedPartial)
+        #expect(repository.entries.map(\.key) == [overflow.key, beta.key, alpha.key, orca.key])
+
+        let updatedComplete = await organizer.handleCollapsedRead([beta, alpha, orca], runningBundles: running, captureArtwork: false)
+        #expect(updatedComplete)
+        #expect(repository.entries.map(\.key) == [beta.key, alpha.key, orca.key])
+    }
+
+    @Test
+    @MainActor
+    func forceExpandBypassesStableCollapsedAndSilentRestore() {
+        let layout = arrangedLayout
+        let known = [item(10, "com.example/one", .drawer, x: 100),
+                     item(10, "com.example/two", .drawer, x: 200)]
+        let partial = [item(10, "com.example/one", .drawer, x: 100)]
+        #expect(!RestoreDecision.needsRestore(partial, knownEntries: known, layout: layout,
+                                              owners: nil, runningBundles: ["com.example"],
+                                              stableCollapsed: true))
+        #expect(RestoreDecision.needsRestore(partial, knownEntries: known, layout: layout,
+                                             owners: nil, runningBundles: ["com.example"],
+                                             stableCollapsed: true, forceExpand: true))
+        #expect(MenuOrganizer.shouldAttemptSilentRestore(folded: true, editing: false, forceExpand: false))
+        #expect(!MenuOrganizer.shouldAttemptSilentRestore(folded: true, editing: false, forceExpand: true))
+        #expect(!MenuOrganizer.shouldAttemptSilentRestore(folded: true, editing: true, forceExpand: false))
+        #expect(!MenuOrganizer.shouldAttemptSilentRestore(folded: false, editing: false, forceExpand: false))
+    }
+
+    @Test
+    @MainActor
+    func unconfiguredRunningAppInRepositoryIsProtectedFromCollapsedOverwrite() async throws {
+        let suite = "modabar.restore.unconfigured." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let repository = MenuBarRepository()
+        let organizer = MenuOrganizer(repository: repository, defaults: defaults, accessProvider: { .full })
+        let alpha = item(11, "com.example.alpha/", .drawer, x: 200)
+        let newlyDiscovered = item(22, "com.example.fresh/", .drawer, x: 100)
+        repository.update(entries: [newlyDiscovered, alpha], includesHidden: true)
+
+        let runningApps = [
+            RunningAppInfo(pid: 11, bundleIdentifier: "com.example.alpha", bundleURL: nil, activationPolicy: .accessory, isTerminated: false),
+            RunningAppInfo(pid: 22, bundleIdentifier: "com.example.fresh", bundleURL: nil, activationPolicy: .accessory, isTerminated: false),
+        ]
+        let activeBundles = MenuOrganizer.runningTrackedBundles(
+            layout: organizer.layout,
+            knownEntries: repository.entries,
+            probeOwners: [],
+            runningApps: runningApps
+        )
+        #expect(activeBundles == ["com.example.alpha", "com.example.fresh"])
+
+        let rejected = await organizer.handleCollapsedRead([alpha], runningBundles: activeBundles, captureArtwork: false)
+        #expect(!rejected)
+        #expect(repository.entries.map(\.key) == [newlyDiscovered.key, alpha.key])
+
+        let afterExit = [
+            RunningAppInfo(pid: 11, bundleIdentifier: "com.example.alpha", bundleURL: nil, activationPolicy: .accessory, isTerminated: false),
+            RunningAppInfo(pid: 22, bundleIdentifier: "com.example.fresh", bundleURL: nil, activationPolicy: .accessory, isTerminated: true),
+        ]
+        let remainingBundles = MenuOrganizer.runningTrackedBundles(
+            layout: organizer.layout,
+            knownEntries: repository.entries,
+            probeOwners: [],
+            runningApps: afterExit
+        )
+        #expect(remainingBundles == ["com.example.alpha"])
+
+        let updated = await organizer.handleCollapsedRead([alpha], runningBundles: remainingBundles, captureArtwork: false)
+        #expect(updated)
+        #expect(repository.entries.map(\.key) == [alpha.key])
+    }
 }

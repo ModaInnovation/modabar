@@ -80,6 +80,7 @@ final class MenuOrganizer: ObservableObject {
     var didRestore: (([MenuEntry], [UUID: MenuArtwork]) -> Void)?
 
     private let overflow = SystemOverflow()
+    private let accessProvider: () -> MenuAccess
     private var work: Task<Void, Never>?
     private var batchSyncTask: Task<Void, Never>?
     private var batchSyncDelay: Duration
@@ -105,7 +106,8 @@ final class MenuOrganizer: ObservableObject {
         diagnostics: DiagnosticsCenter = .shared,
         unseenOmittedProvider: @escaping @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
             OverflowAppDiscovery.unseenOmitted(entries: $0, layout: $1, runningApps: $2)
-        }
+        },
+        accessProvider: @escaping () -> MenuAccess = { MenuAccess.current() }
     ) {
         self.unseenOmittedProvider = unseenOmittedProvider
         let resolvedPreferences = preferences ?? PreferencesStore(defaults: defaults)
@@ -115,6 +117,7 @@ final class MenuOrganizer: ObservableObject {
         self.defaults = defaults
         self.diagnostics = diagnostics
         self.batchSyncDelay = batchSyncDelay
+        self.accessProvider = accessProvider
 
         func load(_ key: String) -> IconLayout? {
             guard let data = defaults.data(forKey: key),
@@ -216,6 +219,7 @@ final class MenuOrganizer: ObservableObject {
         unseenDiscoveryTask = nil
         unseenDiscoveryGeneration += 1
         cachedUnseenOmitted = []
+        expandedSnapshotReady = false
         repository.clear()
         batchQueue.syncBaseline([])
     }
@@ -1389,14 +1393,19 @@ final class MenuOrganizer: ObservableObject {
         return true
     }
 
+    static func shouldAttemptSilentRestore(folded: Bool, editing: Bool, forceExpand: Bool) -> Bool {
+        folded && !editing && !forceExpand
+    }
+
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
-    func restore(owners: Set<pid_t>?, editing: Bool = false, finished: @escaping @MainActor () -> Void) {
+    func restore(owners: Set<pid_t>?, editing: Bool = false, forceExpand: Bool = false, finished: @escaping @MainActor () -> Void) {
         guard !busy, MenuAccess.current() == .full else { finished(); return }
         restoreGeneration += 1
         let restoreRevision = restoreGeneration
         start { [weak self] revision in
             guard let self else { return }
-            let silently = self.strip.folded && !editing
+            if forceExpand { self.lastCollapsedSignature = nil }
+            let silently = Self.shouldAttemptSilentRestore(folded: self.strip.folded, editing: editing, forceExpand: forceExpand)
             defer {
                 if self.generation == revision {
                     self.restoreStripIfNeeded()
@@ -1413,12 +1422,12 @@ final class MenuOrganizer: ObservableObject {
                 if let probe = await self.snapshot(expanded: false, owners: probeOwners, source: "organizer.collapsed") {
                     let entries = probe.entries
                     let signature = self.collapsedSignature(entries, probeOwners: probeOwners)
-                    let stable = self.expandedSnapshotReady && self.lastCollapsedSignature == signature
+                    let stable = self.expandedSnapshotReady && !self.repository.entries.isEmpty && self.lastCollapsedSignature == signature
                     self.lastCollapsedSignature = signature
                     let runningBundles = self.runningBundles(probeOwners: probeOwners)
                     if !self.needsRestore(entries, owners: owners, runningBundles: runningBundles, stable: stable),
                        !self.needsCollapsedCapture(entries, owners: owners) {
-                        await self.recordCollapsed(entries)
+                        _ = await self.handleCollapsedRead(entries, runningBundles: runningBundles)
                         return
                     }
                 }
@@ -1478,8 +1487,31 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
+    nonisolated static func trackedBundles(layout: IconLayout, knownEntries: [MenuEntry]) -> Set<String> {
+        var bundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+        for entry in knownEntries where entry.canMove {
+            let bundle = entry.bundlePrefix
+            if !bundle.isEmpty { bundles.insert(bundle) }
+        }
+        return bundles
+    }
+
+    nonisolated static func runningTrackedBundles(
+        layout: IconLayout,
+        knownEntries: [MenuEntry],
+        probeOwners: Set<pid_t>,
+        runningApps: [RunningAppInfo]
+    ) -> Set<String> {
+        let tracked = trackedBundles(layout: layout, knownEntries: knownEntries)
+        return Set(runningApps.compactMap { app in
+            guard !app.isTerminated,
+                  tracked.contains(app.bundleIdentifier) || probeOwners.contains(app.pid) else { return nil }
+            return app.bundleIdentifier
+        })
+    }
+
     private func probeOwners(owners: Set<pid_t>?) -> Set<pid_t> {
-        let bundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+        let bundles = Self.trackedBundles(layout: layout, knownEntries: repository.entries)
         return Set(NSWorkspace.shared.runningApplications.compactMap { app in
             let pid = app.processIdentifier
             guard !app.isTerminated, let bundle = app.bundleIdentifier,
@@ -1497,10 +1529,10 @@ final class MenuOrganizer: ObservableObject {
         let displays = Display.current().map {
             "\($0.id):\(Int($0.frame.minX.rounded())):\(Int($0.frame.minY.rounded())):\(Int($0.frame.width.rounded())):\(Int($0.frame.height.rounded()))"
         }.joined(separator: ",")
-        let savedBundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+        let tracked = Self.trackedBundles(layout: layout, knownEntries: repository.entries)
         let processes = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
-            guard let bundle = app.bundleIdentifier,
-                  savedBundles.contains(bundle) || probeOwners.contains(app.processIdentifier) else { return nil }
+            guard !app.isTerminated, let bundle = app.bundleIdentifier,
+                  tracked.contains(bundle) || probeOwners.contains(app.processIdentifier) else { return nil }
             return "\(bundle):\(app.processIdentifier)"
         }.sorted().joined(separator: ",")
         let savedLayout = MenuSection.allCases.map { section in
@@ -1513,12 +1545,12 @@ final class MenuOrganizer: ObservableObject {
     }
 
     private func runningBundles(probeOwners: Set<pid_t>) -> Set<String> {
-        let savedBundles = Set(layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
-        return Set(NSWorkspace.shared.runningApplications.compactMap { app in
-            guard let bundle = app.bundleIdentifier,
-                  savedBundles.contains(bundle) || probeOwners.contains(app.processIdentifier) else { return nil }
-            return bundle
-        })
+        Self.runningTrackedBundles(
+            layout: layout,
+            knownEntries: repository.entries,
+            probeOwners: probeOwners,
+            runningApps: NSWorkspace.shared.runningApplications.compactMap(RunningAppInfo.init)
+        )
     }
 
     private func needsCollapsedCapture(_ entries: [MenuEntry], owners: Set<pid_t>?) -> Bool {
@@ -1528,7 +1560,21 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
-    private func recordCollapsed(_ entries: [MenuEntry]) async {
+    @discardableResult
+    func handleCollapsedRead(_ entries: [MenuEntry], runningBundles: Set<String>, captureArtwork: Bool = true) async -> Bool {
+        guard RestoreDecision.canUpdateCacheFromCollapsed(
+            entries,
+            knownEntries: repository.entries,
+            layout: layout,
+            runningBundles: runningBundles
+        ) else {
+            return false
+        }
+        await recordCollapsed(entries, captureArtwork: captureArtwork)
+        return true
+    }
+
+    private func recordCollapsed(_ entries: [MenuEntry], captureArtwork: Bool = true) async {
         let before = layout
         layout.migrateModules(entries)
         if checkpoint == nil { confirm(entries) }
@@ -1546,16 +1592,16 @@ final class MenuOrganizer: ObservableObject {
             if classify { layout.arranged.insert(key) }
         }
         if layout != before { save(before: before) }
-        _ = await cacheDrawer(entries, editing: false)
+        _ = await cacheDrawer(entries, editing: false, captureArtwork: captureArtwork)
     }
 
     @discardableResult
-    private func cacheDrawer(_ entries: [MenuEntry], editing: Bool) async -> [UUID: MenuArtwork] {
+    private func cacheDrawer(_ entries: [MenuEntry], editing: Bool, captureArtwork: Bool = true) async -> [UUID: MenuArtwork] {
         var captured: [UUID: MenuArtwork] = [:]
-        if !editing, usesOriginals, let region = artworkRegion(for: entries) {
+        if captureArtwork, !editing, usesOriginals, let region = artworkRegion(for: entries) {
             captured = await MenuArtwork.capture(entries, in: region)
         }
-        guard !Task.isCancelled, MenuAccess.current() == .full else { return [:] }
+        guard !Task.isCancelled, accessProvider() == .full else { return [:] }
         let resolved = layout.resolved(entries)
         repository.update(entries: resolved, images: usesOriginals ? captured : [:], replaceImages: !canCapture)
         if !batchQueue.isDirty {
