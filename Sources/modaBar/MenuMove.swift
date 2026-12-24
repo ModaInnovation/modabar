@@ -48,7 +48,8 @@ extension MenuGeometry {
         displays: [Display],
         anchorFrame: CGRect?,
         markerFrame: CGRect?,
-        hiddenFrame: CGRect?
+        hiddenFrame: CGRect?,
+        allowCrossDisplay: Bool = false
     ) {
         let bar = display.quartzBar(primaryTop: primaryTop)
         let pool = displays.isEmpty ? [display] : displays
@@ -58,12 +59,14 @@ extension MenuGeometry {
             if frame.intersects(display.menuRegion) {
                 return CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
             }
-            guard let projectedMidX = display.anchorX(frame, displays: pool) else { return nil }
+            guard allowCrossDisplay,
+                  let projectedMidX = display.anchorX(frame, displays: pool) else { return nil }
             let height = min(frame.height, bar.height)
             return CGRect(x: projectedMidX - frame.width / 2, y: bar.minY, width: frame.width, height: height)
         }
         guard let divider = convert(markerFrame, maxWidth: 80),
-              let anchor = convert(anchorFrame) else { return nil }
+              let anchor = convert(anchorFrame),
+              divider.midX < anchor.midX else { return nil }
         self.region = bar
         self.safeRegion = display.statusRegion(primaryTop: primaryTop)
         self.divider = divider
@@ -71,14 +74,22 @@ extension MenuGeometry {
         self.anchor = anchor
     }
 
-    @MainActor init?(display: Display, primaryTop: CGFloat, displays: [Display] = [], strip: StatusStrip) {
+    @MainActor init?(
+        display: Display,
+        primaryTop: CGFloat,
+        displays: [Display] = [],
+        strip: StatusStrip,
+        allowCrossDisplay: Bool = !StatusStrip.isModern
+    ) {
+        if StatusStrip.isModern, !strip.markerVisible { return nil }
         self.init(
             display: display,
             primaryTop: primaryTop,
             displays: displays,
             anchorFrame: strip.anchorFrame,
             markerFrame: strip.markerFrame,
-            hiddenFrame: strip.hiddenFrame
+            hiddenFrame: StatusStrip.isModern && !strip.hiddenVisible ? nil : strip.hiddenFrame,
+            allowCrossDisplay: allowCrossDisplay
         )
     }
 }

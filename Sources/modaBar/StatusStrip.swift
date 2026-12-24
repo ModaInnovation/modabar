@@ -30,7 +30,13 @@ final class StatusStrip: NSObject {
 
     var anchorFrame: CGRect? { anchor?.button?.window?.frame }
     var markerFrame: CGRect? { marker?.button?.window?.frame }
+    var markerVisible: Bool { marker?.button?.window?.occlusionState.contains(.visible) == true }
     var hiddenFrame: CGRect? { hiddenItems.compactMap { $0.button?.window?.frame }.min { $0.minX < $1.minX } }
+    var hiddenVisible: Bool {
+        hiddenItems.compactMap { $0.button?.window }
+            .min { $0.frame.minX < $1.frame.minX }?
+            .occlusionState.contains(.visible) == true
+    }
 
     func prepare(displays: [Display]) {
         let previousVisibility = StatusStripVisibility(folded: folded, showingAll: showingAll)
@@ -137,7 +143,7 @@ final class StatusStrip: NSObject {
         }
     }
 
-    static var isModern: Bool {
+    nonisolated static var isModern: Bool {
         if #available(macOS 27, *) { true } else { false }
     }
 

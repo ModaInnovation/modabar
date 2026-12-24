@@ -636,9 +636,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 "to": accessDiagnosticName(updated),
             ]
         )
+        if updated != .full {
+            organizer.discardAndCancel()
+        }
         repository.clear()
         if usingDrawer || presentation.isActivating || presentation.showsAll { collapse() }
-        if organizer.busy {
+        if updated != .full || organizer.busy || organizer.batchQueue.isDirty || organizer.batchQueue.canUndoLocally {
             organizer.cancel()
             strip.setFolded(folded)
         }
@@ -1363,10 +1366,30 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         foldTimer = timer
     }
 
+    static func isOrganizerEditingActive(
+        organizerBusy: Bool,
+        hasPendingMoves: Bool,
+        settingsVisible: Bool,
+        settingsMiniaturized: Bool,
+        appHidden: Bool,
+        page: SettingsPage
+    ) -> Bool {
+        if organizerBusy { return true }
+        return hasPendingMoves && settingsVisible && !settingsMiniaturized && !appHidden && page == .menuBar
+    }
+
     private func checkFold() {
         let cursor = NSEvent.mouseLocation
+        let editingOrganizer = Self.isOrganizerEditingActive(
+            organizerBusy: organizer.busy,
+            hasPendingMoves: organizer.batchQueue.isDirty,
+            settingsVisible: settings?.isVisible == true,
+            settingsMiniaturized: settings?.isMiniaturized == true,
+            appHidden: NSApp.isHidden,
+            page: page
+        )
         let busy = contextMenuVisible || floatingBar.model.mode == .guide
-            || organizer.busy || organizer.batchQueue.isDirty
+            || editingOrganizer
             || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
             || displays.contains { $0.menuRegion.containsPointer(cursor) }
             || (floatingBar.isVisible && (floatingBar.frame.contains(cursor) || floatingBar.model.mode == .search))
