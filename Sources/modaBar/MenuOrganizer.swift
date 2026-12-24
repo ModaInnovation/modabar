@@ -20,10 +20,14 @@ final class MenuOrganizer: ObservableObject {
     var items: [MenuEntry] { repository.entries }
     // 第二菜单栏、搜索和整理页共用。去掉系统的「更多图标」，并补上系统略掉的图标。
     var displayItems: [MenuEntry] {
-        let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
+        let apps = NSWorkspace.shared.runningApplications
+        let running = Dictionary(apps.compactMap { app in
             app.bundleIdentifier.map { ($0, app.processIdentifier) }
         }, uniquingKeysWith: { first, _ in first })
-        var shown = layout.completed(items, running: running)
+        let unseen = (layout.newItems != .hidden && items.contains(where: { $0.isOverflow || $0.obscured }))
+            ? cachedUnseenOmitted
+            : []
+        var shown = layout.completed(items, running: running, unseenOmitted: unseen)
         for (key, before) in omittedTargets {
             guard let from = shown.firstIndex(where: { $0.key == key && $0.section == .drawer }),
                   shown.contains(where: { $0.key == before && $0.section == .drawer }) else { continue }
@@ -54,10 +58,15 @@ final class MenuOrganizer: ObservableObject {
         case .failed(_, let remaining): "failed(\(remaining))"
         }
     }
+    @Published private(set) var cachedUnseenOmitted: [MenuEntry] = []
 
     var didChangeArtwork: (() -> Void)?
+    var didChangeUnseenOmitted: (() -> Void)?
     @Published private(set) var layout: IconLayout {
-        didSet { updateHiddenDivider() }
+        didSet {
+            updateHiddenDivider()
+            refreshUnseenOmitted()
+        }
     }
     private static let storageKey = "iconLayout.v1"
     private static let previousKey = "previousLayout.v1"
@@ -81,16 +90,24 @@ final class MenuOrganizer: ObservableObject {
     private var lastScanDisplayID: String?
     private var stripRestoreTarget: (folded: Bool, showingAll: Bool)?
     private var repositoryCancellable: AnyCancellable?
+    private var snapshotVersionCancellable: AnyCancellable?
     private var artworkTask: Task<Void, Never>?
+    private var unseenDiscoveryTask: Task<Void, Never>?
+    private var unseenDiscoveryGeneration = 0
     private var lastArtworkRequest: (region: CGRect, time: TimeInterval)?
+    private let unseenOmittedProvider: @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry]
 
     init(
         preferences: PreferencesStore? = nil,
         repository: MenuBarRepository? = nil,
         defaults: UserDefaults = .standard,
         batchSyncDelay: Duration = .milliseconds(600),
-        diagnostics: DiagnosticsCenter = .shared
+        diagnostics: DiagnosticsCenter = .shared,
+        unseenOmittedProvider: @escaping @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
+            OverflowAppDiscovery.unseenOmitted(entries: $0, layout: $1, runningApps: $2)
+        }
     ) {
+        self.unseenOmittedProvider = unseenOmittedProvider
         let resolvedPreferences = preferences ?? PreferencesStore(defaults: defaults)
         let resolvedRepository = repository ?? MenuBarRepository()
         self.preferences = resolvedPreferences
@@ -116,6 +133,9 @@ final class MenuOrganizer: ObservableObject {
 
         repositoryCancellable = resolvedRepository.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        snapshotVersionCancellable = resolvedRepository.$snapshotVersion.dropFirst().sink { [weak self] _ in
+            self?.refreshUnseenOmitted()
         }
         resolvedPreferences.onIconStyleChanged = { [weak self] _ in
             self?.handleIconStyleChanged()
@@ -192,8 +212,71 @@ final class MenuOrganizer: ObservableObject {
 
     func clearForStop() {
         cancel()
+        unseenDiscoveryTask?.cancel()
+        unseenDiscoveryTask = nil
+        unseenDiscoveryGeneration += 1
+        cachedUnseenOmitted = []
         repository.clear()
         batchQueue.syncBaseline([])
+    }
+
+    var activeUnseenDiscoveryTask: Task<Void, Never>? { unseenDiscoveryTask }
+
+    @discardableResult
+    func refreshUnseenOmitted(runningApps: [RunningAppInfo]? = nil) -> Task<Void, Never>? {
+        unseenDiscoveryTask?.cancel()
+        unseenDiscoveryTask = nil
+        unseenDiscoveryGeneration += 1
+        guard layout.newItems != .hidden, items.contains(where: { $0.isOverflow || $0.obscured }) else {
+            if !cachedUnseenOmitted.isEmpty {
+                cachedUnseenOmitted = []
+                didChangeUnseenOmitted?()
+            }
+            return nil
+        }
+        let entries = items
+        let currentLayout = layout
+        let usesLiveApps = runningApps == nil
+        let apps = runningApps ?? NSWorkspace.shared.runningApplications.compactMap(RunningAppInfo.init)
+        let provider = unseenOmittedProvider
+        let gen = unseenDiscoveryGeneration
+        let task = Task { [weak self] in
+            let discovered = await Task.detached(priority: .utility) {
+                provider(entries, currentLayout, apps)
+            }.value
+            guard let self, !Task.isCancelled, self.unseenDiscoveryGeneration == gen else { return }
+            self.unseenDiscoveryTask = nil
+            let finalDiscovered = usesLiveApps
+                ? discovered.filter { NSRunningApplication(processIdentifier: $0.pid)?.isTerminated == false }
+                : discovered
+            let previousKeys = self.cachedUnseenOmitted.map { ($0.pid, $0.key) }
+            let nextKeys = finalDiscovered.map { ($0.pid, $0.key) }
+            if previousKeys.count != nextKeys.count || !zip(previousKeys, nextKeys).allSatisfy(==) {
+                self.cachedUnseenOmitted = finalDiscovered
+                self.didChangeUnseenOmitted?()
+            }
+        }
+        unseenDiscoveryTask = task
+        return task
+    }
+
+    @discardableResult
+    func handleRunningApplicationsChanged(livePIDs: Set<pid_t>, hasAdded: Bool, runningApps: [RunningAppInfo]? = nil) -> Bool {
+        let filtered = cachedUnseenOmitted.filter { livePIDs.contains($0.pid) }
+        let pruned = filtered.count != cachedUnseenOmitted.count
+        if pruned {
+            cachedUnseenOmitted = filtered
+        }
+        let shouldRescan = layout.newItems != .hidden && items.contains(where: { $0.isOverflow || $0.obscured })
+        if hasAdded || unseenDiscoveryTask != nil || pruned {
+            unseenDiscoveryTask?.cancel()
+            unseenDiscoveryTask = nil
+            unseenDiscoveryGeneration += 1
+            if shouldRescan {
+                refreshUnseenOmitted(runningApps: runningApps)
+            }
+        }
+        return pruned
     }
 
     private func beginTemporaryReveal() {
@@ -516,11 +599,34 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
+    func supplementFromWidestDisplay(_ entries: [MenuEntry], source: Display? = nil) async -> [MenuEntry] {
+        guard !Task.isCancelled, entries.contains(where: { $0.isOverflow || $0.obscured }) else { return entries }
+        let screens = Display.current()
+        guard let primary = screens.first else { return entries }
+        let base = source ?? Self.preferredDisplay(
+            screens: screens,
+            lastScanDisplayID: lastScanDisplayID,
+            entries: entries,
+            anchorFrame: strip.anchorFrame
+        ) ?? primary
+        guard let wider = Display.widestSupplementary(excluding: base, in: screens) else { return entries }
+        let wideRegion = wider.quartzBar(primaryTop: primary.frame.maxY)
+        let usesAgent = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").isEmpty
+        let wideDivider = usesAgent ? nil : wider.anchorX(strip.markerFrame ?? strip.anchorFrame, displays: screens)
+        let wideHidden = usesAgent ? nil : MenuSection.validHidden(wider.anchorX(strip.hiddenFrame, displays: screens), leftOf: wideDivider)
+        let wideEntries = await Task.detached(priority: .userInitiated) {
+            try? MenuReader.entries(in: wideRegion, dividerX: wideDivider, hiddenX: wideHidden, access: .full)
+        }.value
+        guard !Task.isCancelled, let wideEntries, !wideEntries.isEmpty else { return entries }
+        return MenuReader.mergeSupplementaryEntries(primary: entries, supplementary: wideEntries)
+    }
+
     private func snapshot(
         expanded: Bool = true,
         owners: Set<pid_t> = [],
         source: String,
-        allowReadOnlyFallback: Bool = false
+        allowReadOnlyFallback: Bool = false,
+        probeUnrecorded: Bool = false
     ) async -> SnapshotOutcome? {
         guard !Task.isCancelled else { return nil }
         strip.syncOrder()
@@ -552,6 +658,7 @@ final class MenuOrganizer: ObservableObject {
             diagnostics.recordScan(stats, source: source)
         }
         if expanded {
+            let remembered = probeUnrecorded ? repository.entries : []
             let outcome = await Task.detached(priority: .userInitiated) {
                 Self.scanExpandedDisplays(
                     screens: screens,
@@ -563,14 +670,30 @@ final class MenuOrganizer: ObservableObject {
                     markerVisible: markerVisible,
                     hiddenVisible: hiddenVisible,
                     hasOverflow: { MenuReader.overflow(in: $0) != nil },
-                    readGeometry: { try? $0.read(onStats: onStats) },
+                    readGeometry: { geom in
+                        if probeUnrecorded || !owners.isEmpty {
+                            return try? MenuReader.entries(
+                                in: geom.region,
+                                dividerX: geom.divider.midX,
+                                hiddenX: geom.hidden?.midX,
+                                access: .full,
+                                remembered: remembered,
+                                probeOwners: owners,
+                                probeUnrecordedInOverflow: probeUnrecorded,
+                                onStats: onStats
+                            )
+                        }
+                        return try? geom.read(onStats: onStats)
+                    },
                     readFallback: { region, dividerX, hiddenX in
                         try? MenuReader.entries(
                             in: region,
                             dividerX: dividerX,
                             hiddenX: hiddenX,
                             access: .full,
+                            remembered: remembered,
                             probeOwners: owners,
+                            probeUnrecordedInOverflow: probeUnrecorded,
                             onStats: onStats
                         )
                     }
@@ -594,10 +717,13 @@ final class MenuOrganizer: ObservableObject {
             }
             lastSnapshotFailureReason = nil
             lastScanDisplayID = result.display.id
+            let merged = (!result.isDegraded && result.entries.contains(where: { $0.isOverflow || $0.obscured }))
+                ? await supplementFromWidestDisplay(result.entries, source: result.display)
+                : result.entries
             if !result.isDegraded {
                 expandedSnapshotReady = true
             }
-            return SnapshotOutcome(entries: result.entries, isDegraded: result.isDegraded)
+            return SnapshotOutcome(entries: merged, isDegraded: result.isDegraded)
         }
 
         let remembered = repository.entries
@@ -607,7 +733,7 @@ final class MenuOrganizer: ObservableObject {
             for display in searchDisplays {
                 let region = display.quartzBar(primaryTop: primaryTop)
                 let divider = display.anchorX(anchorFrame, displays: screens)
-                let hidden = display.anchorX(hiddenFrame, displays: screens)
+                let hidden = MenuSection.validHidden(display.anchorX(hiddenFrame, displays: screens), leftOf: divider)
                 if let entries = try? MenuReader.entries(
                     in: region,
                     dividerX: divider,
@@ -615,6 +741,7 @@ final class MenuOrganizer: ObservableObject {
                     access: .full,
                     remembered: remembered,
                     probeOwners: owners,
+                    probeUnrecordedInOverflow: probeUnrecorded,
                     onStats: onStats
                 ), !entries.isEmpty {
                     return ExpandedSnapshotResult(entries: entries, display: display)
@@ -680,15 +807,32 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(850), initialDelay: .milliseconds(60))
-            guard let snapshot = await self.snapshot(source: "organizer.refresh", allowReadOnlyFallback: !adopt) else {
+            guard let snapshot = await self.snapshot(source: "organizer.refresh", allowReadOnlyFallback: !adopt, probeUnrecorded: false) else {
                 if !Task.isCancelled { self.message = "暂时无法读取图标，请展开系统菜单栏后刷新。" }
                 return
             }
-            let entries = snapshot.entries
+            var entries = snapshot.entries
             if snapshot.isDegraded {
                 if !self.batchQueue.isDirty { self.syncState = .idle }
                 await self.applyDegradedReadOnly(entries, revealOverflow: revealOverflow)
                 return
+            }
+            var precaptured: [UUID: MenuArtwork]?
+            if revealOverflow && entries.contains(where: { $0.isOverflow || $0.obscured }),
+               let region = self.artworkRegion(for: entries) {
+                let expanded = await MenuArtwork.recaptureExpanded(
+                    entries,
+                    in: region,
+                    boundaries: { [weak self] in
+                        guard let self, let g = self.geometry(for: entries) else { return (nil, nil) }
+                        return (g.divider.midX, g.hidden?.midX)
+                    },
+                    probeUnrecorded: true,
+                    captureArtwork: self.usesOriginals
+                )
+                guard !Task.isCancelled else { return }
+                entries = expanded.entries
+                precaptured = expanded.images
             }
             let before = self.layout
             if adopt && !entries.contains(where: \.isOverflow) {
@@ -703,7 +847,7 @@ final class MenuOrganizer: ObservableObject {
             self.save(before: adopt ? before : nil)
             if adopt || self.checkpoint == nil { self.confirm(entries) }
             self.syncState = .idle
-            await self.show(entries, revealOverflow: revealOverflow)
+            await self.show(entries, revealOverflow: revealOverflow, precaptured: precaptured)
         }
     }
 
@@ -733,12 +877,14 @@ final class MenuOrganizer: ObservableObject {
         didRestore?(merged, images)
     }
 
-    private func show(_ entries: [MenuEntry], revealOverflow: Bool = false) async {
+    private func show(_ entries: [MenuEntry], revealOverflow: Bool = false, precaptured: [UUID: MenuArtwork]? = nil) async {
         guard !Task.isCancelled else { return }
         let resolved = layout.resolved(entries)
         var captured: [UUID: MenuArtwork] = [:]
         canCapture = ScreenCaptureAccess.preflight()
-        if usesOriginals, let region = artworkRegion(for: resolved) {
+        if let precaptured {
+            captured = precaptured
+        } else if usesOriginals, let region = artworkRegion(for: resolved) {
             if revealOverflow && entries.contains(where: \.obscured) {
                 captured = await MenuArtwork.recapture(entries, in: region, revealOverflow: true)
             } else {
@@ -1224,6 +1370,25 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
+    @discardableResult
+    func persistDiscoveredInOverflow(_ entries: [MenuEntry], applyDefault: Bool = true) -> Bool {
+        guard configured, entries.contains(where: { $0.isOverflow || $0.obscured }) else { return false }
+        let before = layout
+        layout.migrateModules(entries)
+        let knownBefore = Set(layout.order.values.joined())
+        layout.merge(entries, applyDefault: applyDefault)
+        if applyDefault && layout.newItems != nil {
+            for item in entries where item.canMove && !item.isSystem && !knownBefore.contains(item.key) {
+                if layout.section(of: item.key) == layout.newItems {
+                    layout.arranged.insert(item.key)
+                }
+            }
+        }
+        guard layout != before else { return false }
+        save()
+        return true
+    }
+
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
     func restore(owners: Set<pid_t>?, editing: Bool = false, finished: @escaping @MainActor () -> Void) {
         guard !busy, MenuAccess.current() == .full else { finished(); return }
@@ -1261,13 +1426,16 @@ final class MenuOrganizer: ObservableObject {
             self.beginTemporaryReveal()
             await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
-                  let revealed = await self.snapshot(source: "organizer.restore", allowReadOnlyFallback: true) else { return }
+                  let revealed = await self.snapshot(owners: owners ?? [], source: "organizer.restore", allowReadOnlyFallback: true) else { return }
             if revealed.isDegraded {
                 await self.applyDegradedReadOnly(revealed.entries)
                 return
             }
             var entries = revealed.entries
             if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
+                if entries.contains(where: \.isOverflow) && self.configured {
+                    self.persistDiscoveredInOverflow(entries, applyDefault: true)
+                }
                 await self.cacheDrawer(entries, editing: editing)
                 if editing { await self.show(entries) }
                 return

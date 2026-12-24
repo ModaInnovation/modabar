@@ -96,6 +96,12 @@ struct Display: Identifiable, Equatable {
         return CGRect(x: x, y: top - height, width: width, height: height).integral
     }
 
+    static func widestSupplementary(excluding source: Display, in displays: [Display]) -> Display? {
+        displays
+            .filter { $0.id != source.id && $0.statusWidth > source.statusWidth }
+            .max { $0.statusWidth < $1.statusWidth }
+    }
+
     static func current() -> [Display] {
         NSScreen.screens.map { screen in
             let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 ?? 0
