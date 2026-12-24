@@ -17,6 +17,8 @@
   <a href="README.md" lang="en">English</a>
 </p>
 
+modaBar 是免费开源的 **Bartender 平替**，可以看看它[与 Bartender、Ice 的对比](https://modainnovation.com/guides/macbook-notch-menu-bar/zh)。它属于 Moda 系列，一套免费开源的 [Setapp 平替](https://github.com/ModaInnovation)。
+
 [![点击观看 modaBar 如何收起、展开和整理菜单栏图标。](https://modainnovation.com/modabar/film-zh-v5/poster.jpg)](https://modainnovation.com/modabar/zh#film)
 
 点箭头收起图标，再点同一个箭头展开。打开「设置 → 菜单栏 → 整理图标」，把「专注模式」拖到常驻区，把「显示器」拖到始终隐藏。再次收起时，「专注模式」仍然可见。按 **⌃⌥F** 搜索「显示器」，就能找到藏起来的图标。
@@ -26,7 +28,7 @@
 ## 安装与更新
 
 1. 从[官网](https://modainnovation.com/modabar/download)或 [GitHub Releases](https://github.com/ModaInnovation/modabar/releases/latest) 下载最新版 DMG，打开后将 **modaBar** 拖入「应用程序」。
-2. 从「应用程序」打开 modaBar。当前版本使用项目自签名证书，尚未通过 Apple 公证。若系统阻止首次打开，可在「系统设置 → 隐私与安全」中为 modaBar 选择「仍要打开」。
+2. 从「应用程序」打开 modaBar。若系统阻止首次打开，可在「系统设置 → 隐私与安全」中为 modaBar 选择「仍要打开」。
 3. 点击菜单栏箭头展开或收起图标，右键点箭头打开设置。正在使用 iBar Pro 时，退出它即可让 modaBar 接管菜单栏。
 
 **语言**　打开「设置 → 通用 → 语言」，可选「跟随系统」「简体中文」或「English」。切换后立即生效，重启后保留选择。系统语言列表中有多种语言时，优先采用排在前面的中文或英文，其余情况使用英文。
@@ -126,3 +128,5 @@ bash Tests/run.sh
 ## 许可证
 
 [Apache License 2.0](LICENSE)
+
+文中提到的其他产品名称是各自所有者的商标，与 Moda Innovation 没有关联。

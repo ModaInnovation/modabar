@@ -17,6 +17,8 @@
   <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
 </p>
 
+Looking for a free, open-source **Bartender alternative**? See [how modaBar compares with Bartender and Ice](https://modainnovation.com/guides/macbook-notch-menu-bar). It’s part of Moda, a free and open-source [Setapp alternative](https://github.com/ModaInnovation).
+
 [![Watch modaBar hide, reveal and organize Mac menu bar icons.](https://modainnovation.com/modabar/film-en-v5/poster.jpg)](https://modainnovation.com/modabar#film)
 
 Click the arrow to hide icons. Click the same arrow again to bring them back. In **Settings → Menu Bar → Organize Icons**, drag Focus to **Always Visible** and Displays to **Always Hidden**. Focus stays in view when you collapse the menu bar. Press **⌃⌥F** to find Displays in search.
@@ -26,7 +28,7 @@ Click the arrow to hide icons. Click the same arrow again to bring them back. In
 ## Installation and updates
 
 1. Download the latest DMG from the [website](https://modainnovation.com/modabar/download) or [GitHub Releases](https://github.com/ModaInnovation/modabar/releases/latest), open it, and drag **modaBar** to **Applications**.
-2. Open modaBar from **Applications**. The app is self-signed and has not been notarized by Apple. If macOS blocks the first launch, go to **System Settings → Privacy & Security** and choose **Open Anyway** for modaBar.
+2. Open modaBar from **Applications**. If macOS blocks the first launch, go to **System Settings → Privacy & Security** and choose **Open Anyway** for modaBar.
 3. Click the menu bar arrow to show or hide icons. Right-click it to open Settings. If iBar Pro is running, quit it to let modaBar manage the menu bar.
 
 **Language.** Go to **Settings → General → Language** and choose **Follow System**, **简体中文**, or **English**. The change takes effect immediately and persists across launches. Follow System uses the first Chinese or English entry in your preferred languages and falls back to English.
@@ -126,3 +128,5 @@ The `macos-release` environment is restricted to version tags and uses `MODABAR_
 ## License
 
 [Apache License 2.0](LICENSE)
+
+Other product names are trademarks of their owners. Moda Innovation isn’t affiliated with them.
