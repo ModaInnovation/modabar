@@ -158,6 +158,8 @@ struct DisplaySummary: Codable, Equatable, Sendable {
     let height: Int
     let visibleWidth: Int
     let visibleHeight: Int
+    let originX: Int
+    let originY: Int
     let topInset: Int
     let hasCutout: Bool
     let barHeight: Int
@@ -192,6 +194,12 @@ struct MenuBarDiagnosticsSnapshot: Codable, Equatable, Sendable {
     let organizerConfigured: Bool
     let organizerBusy: Bool
     let organizerItemCount: Int
+    let organizerSyncState: String
+    let organizerPendingCount: Int
+    let organizerLastFailureReason: String?
+    let stripAnchorDisplay: String?
+    let stripMarkerDisplay: String?
+    let stripMarkerWidth: Int?
     let liveReadingCount: Int
     let displays: [DisplaySummary]
     let settings: SettingsSummary
@@ -246,7 +254,7 @@ struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
                     let drawerDensity = display.drawerCompact ? "compact" : "full"
                     return (
                         "display.\(display.label)",
-                        "\(display.width)x\(display.height) (visible \(display.visibleWidth)x\(display.visibleHeight)), cutout=\(display.hasCutout), barHeight=\(display.barHeight), statusWidth=\(display.statusWidth), mode=\(display.revealMode), drawer=\(drawerMode)/\(drawerDensity)"
+                        "\(display.width)x\(display.height) (visible \(display.visibleWidth)x\(display.visibleHeight)), origin=(\(display.originX),\(display.originY)), cutout=\(display.hasCutout), barHeight=\(display.barHeight), statusWidth=\(display.statusWidth), mode=\(display.revealMode), drawer=\(drawerMode)/\(drawerDensity)"
                     )
                 }
             sections.append(DiagnosticSection(
@@ -275,6 +283,12 @@ struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
                     ("organizerConfigured", String(state.organizerConfigured)),
                     ("organizerBusy", String(state.organizerBusy)),
                     ("organizerItemCount", String(state.organizerItemCount)),
+                    ("organizerSyncState", state.organizerSyncState),
+                    ("organizerPendingCount", String(state.organizerPendingCount)),
+                    ("organizerLastFailure", state.organizerLastFailureReason ?? "none"),
+                    ("stripAnchorDisplay", state.stripAnchorDisplay ?? "none"),
+                    ("stripMarkerDisplay", state.stripMarkerDisplay ?? "none"),
+                    ("stripMarkerWidth", state.stripMarkerWidth.map(String.init) ?? "none"),
                     ("liveReadingCount", String(state.liveReadingCount)),
                     ("failedShortcuts", failedShortcuts),
                 ]
@@ -411,6 +425,37 @@ final class DiagnosticsCenter: @unchecked Sendable {
         }
         let level: DiagnosticLevel = stats.accessDenied ? .warning : .info
         center.record(level: level, category: "scan", event: "menu_scan", fields: fields)
+    }
+
+    func recordOrganizerSnapshotFailed(
+        reason: String,
+        source: String,
+        anchorScreenIdx: Int,
+        markerScreenIdx: Int,
+        anchorWidth: Int,
+        markerWidth: Int,
+        folded: Bool,
+        showingAll: Bool,
+        displayCount: Int,
+        now: Date = Date()
+    ) {
+        log(
+            level: .warning,
+            category: "organizer",
+            event: "snapshot_failed",
+            fields: [
+                "reason": reason,
+                "source": source,
+                "anchorScreenIdx": String(anchorScreenIdx),
+                "markerScreenIdx": String(markerScreenIdx),
+                "anchorWidth": String(anchorWidth),
+                "markerWidth": String(markerWidth),
+                "folded": String(folded),
+                "showingAll": String(showingAll),
+                "displayCount": String(displayCount),
+            ],
+            now: now
+        )
     }
 
     func recentScanHistory() -> [MenuScanStats] {

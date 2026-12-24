@@ -94,6 +94,38 @@ struct DisplayTests {
         #expect(notebook.anchorX(anchor.offsetBy(dx: -456, dy: 0), displays: screens) == nil)
         #expect(desktop.anchorX(anchor, displays: [desktop]) == 2260)
         #expect(desktop.anchorX(anchor, displays: [notebook]) == nil)
+        // Cutout source display rejects coordinates left of the notch while keeping right-of-notch projection.
+        let leftOfNotch = CGRect(x: -1000, y: 1585, width: 16, height: 37)
+        #expect(desktop.anchorX(leftOfNotch, displays: screens) == nil)
+        let rightOfNotch = CGRect(x: -500, y: 1585, width: 16, height: 37)
+        #expect(desktop.anchorX(rightOfNotch, displays: screens) == 2068)
+    }
+
+    @Test @MainActor func checkFoldOnlyTreatsVisibleMenuBarPageAsDirtyEditing() {
+        #expect(BarController.isOrganizerEditingActive(
+            organizerBusy: true, hasPendingMoves: false,
+            settingsVisible: false, settingsMiniaturized: true, appHidden: true, page: .general
+        ))
+        #expect(BarController.isOrganizerEditingActive(
+            organizerBusy: false, hasPendingMoves: true,
+            settingsVisible: true, settingsMiniaturized: false, appHidden: false, page: .menuBar
+        ))
+        #expect(!BarController.isOrganizerEditingActive(
+            organizerBusy: false, hasPendingMoves: true,
+            settingsVisible: false, settingsMiniaturized: false, appHidden: false, page: .menuBar
+        ))
+        #expect(!BarController.isOrganizerEditingActive(
+            organizerBusy: false, hasPendingMoves: true,
+            settingsVisible: true, settingsMiniaturized: true, appHidden: false, page: .menuBar
+        ))
+        #expect(!BarController.isOrganizerEditingActive(
+            organizerBusy: false, hasPendingMoves: true,
+            settingsVisible: true, settingsMiniaturized: false, appHidden: true, page: .menuBar
+        ))
+        #expect(!BarController.isOrganizerEditingActive(
+            organizerBusy: false, hasPendingMoves: true,
+            settingsVisible: true, settingsMiniaturized: false, appHidden: false, page: .general
+        ))
     }
 
     @Test func testSpacerLimitDuringDocking() {

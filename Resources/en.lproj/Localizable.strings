@@ -320,6 +320,7 @@
 "正在同步布局（%ld / %ld）…" = "Syncing layout (%ld / %ld)…";
 "无法确认位置，请重试或撤销。" = "Couldn’t confirm the position. Retry or revert.";
 "暂时无法读取图标，请展开系统菜单栏后重试。" = "Couldn’t read icons. Show the menu bar and retry.";
+"无法定位当前屏幕的菜单栏分隔线，请稍候或将窗口移至主屏后重试。" = "Couldn’t locate the menu bar divider on this display. Wait a moment or move Settings to the main display and retry.";
 "右键调整顺序或取消收藏" = "Right-click to reorder or remove from Favorites";
 "拖动图标到此区域" = "Drag icons here";
 "当前配置显示器" = "Display";

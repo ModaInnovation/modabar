@@ -267,4 +267,383 @@ struct IconLayoutTests {
         let running: [String: pid_t] = ["a": getpid(), "b": getpid(), "c": getpid(), "d": getpid()]
         #expect(layout.completed([entry("", overflow: true), entry("b/"), entry("c/")], running: running).map(\.key) == ["a/", "b/", "c/", "d/"])
     }
+
+    private let externalLandscape = Display(
+        id: "ext-1", name: "External 1", builtIn: false,
+        frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+        visibleFrame: CGRect(x: 0, y: 0, width: 2502, height: 1415),
+        topInset: 0, rightArea: nil, leftArea: nil
+    )
+    private let externalPortrait = Display(
+        id: "ext-2", name: "External 2", builtIn: false,
+        frame: CGRect(x: 2560, y: -560, width: 1440, height: 2560),
+        visibleFrame: CGRect(x: 2560, y: -560, width: 1440, height: 2535),
+        topInset: 0, rightArea: nil, leftArea: nil
+    )
+    private let notchedBuiltIn = Display(
+        id: "builtin", name: "Built-in", builtIn: true,
+        frame: CGRect(x: -1512, y: 640, width: 1512, height: 982),
+        visibleFrame: CGRect(x: -1512, y: 640, width: 1512, height: 945),
+        topInset: 37, rightArea: CGRect(x: -666, y: 1585, width: 666, height: 37),
+        leftArea: CGRect(x: -1512, y: 1585, width: 666, height: 37)
+    )
+
+    @Test func dualDisplayGeometryProjectsCrossScreenFrames() throws {
+        let screens = [externalLandscape, externalPortrait]
+        let primaryTop = externalLandscape.frame.maxY // 1440
+        let anchorOnLandscape = CGRect(x: 2244, y: 1415, width: 16, height: 25)
+        let markerOnPortrait = CGRect(x: 3600, y: 1975, width: 5, height: 25) // offset from maxX(4000) is 397.5 -> landscape midX = 2162.5
+        let hiddenOnPortrait = CGRect(x: 3500, y: 1975, width: 9, height: 25) // offset 495.5 -> landscape midX = 2064.5
+        let hiddenRightOfMarker = CGRect(x: 3800, y: 1975, width: 9, height: 25)
+
+        let geom = try #require(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: markerOnPortrait,
+            hiddenFrame: hiddenOnPortrait,
+            allowCrossDisplay: true
+        ))
+        #expect(geom.region == CGRect(x: 0, y: 0, width: 2560, height: 25))
+        #expect(geom.divider.midX == 2162.5)
+        #expect(geom.divider.minY == 0)
+        #expect(geom.hidden?.midX == 2064.5)
+        #expect(geom.anchor.midX == anchorOnLandscape.midX)
+
+        // macOS 27 (allowCrossDisplay: false) must reject cross-screen markerFrame.
+        #expect(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: markerOnPortrait,
+            hiddenFrame: hiddenOnPortrait,
+            allowCrossDisplay: false
+        ) == nil)
+
+        // Anchor and marker both on portrait, projected to primary landscape.
+        let anchorOnPortrait = CGRect(x: 3700, y: 1975, width: 16, height: 25)
+        let projectedAll = try #require(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: markerOnPortrait,
+            hiddenFrame: hiddenRightOfMarker,
+            allowCrossDisplay: true
+        ))
+        #expect(projectedAll.anchor.midX == 2268)
+        #expect(projectedAll.divider.midX == 2162.5)
+        #expect(projectedAll.hidden == nil)
+
+        // Reject divider at or right of anchor (same-screen and cross-screen).
+        let reversedMarker = CGRect(x: 2300, y: 1415, width: 5, height: 25)
+        #expect(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: reversedMarker,
+            hiddenFrame: nil,
+            allowCrossDisplay: true
+        ) == nil)
+        let reversedCrossMarker = CGRect(x: 3900, y: 1975, width: 5, height: 25) // projects to 2457.5 > 2252
+        #expect(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: reversedCrossMarker,
+            hiddenFrame: nil,
+            allowCrossDisplay: true
+        ) == nil)
+
+        // Collapsed 10000pt marker must be rejected.
+        let collapsedMarker = CGRect(x: 2560, y: 1975, width: 10000, height: 25)
+        #expect(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: collapsedMarker,
+            hiddenFrame: nil,
+            allowCrossDisplay: true
+        ) == nil)
+
+        // Projection onto a notched display beyond statusWidth must fail.
+        let farLeftMarker = CGRect(x: 1500, y: 1415, width: 5, height: 25) // offset 1057.5 > statusWidth(666)
+        #expect(MenuGeometry(
+            display: notchedBuiltIn,
+            primaryTop: primaryTop,
+            displays: [externalLandscape, notchedBuiltIn],
+            anchorFrame: anchorOnLandscape,
+            markerFrame: farLeftMarker,
+            hiddenFrame: nil,
+            allowCrossDisplay: true
+        ) == nil)
+
+        // Projection from left of notch on a notched source display must fail; right of notch succeeds.
+        let notchLeftMarker = CGRect(x: -1000, y: 1585, width: 5, height: 37) // < -666
+        #expect(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: [externalLandscape, notchedBuiltIn],
+            anchorFrame: anchorOnLandscape,
+            markerFrame: notchLeftMarker,
+            hiddenFrame: nil,
+            allowCrossDisplay: true
+        ) == nil)
+        let notchRightMarker = CGRect(x: -500, y: 1585, width: 5, height: 37) // offset 497.5 -> 2062.5 < 2252
+        let fromNotchRight = try #require(MenuGeometry(
+            display: externalLandscape,
+            primaryTop: primaryTop,
+            displays: [externalLandscape, notchedBuiltIn],
+            anchorFrame: anchorOnLandscape,
+            markerFrame: notchRightMarker,
+            hiddenFrame: nil,
+            allowCrossDisplay: true
+        ))
+        #expect(fromNotchRight.divider.midX == 2062.5)
+    }
+
+    @Test @MainActor func waitForStabilizationIgnoresMissingAndCollapsedMarkers() async {
+        let screens = [externalLandscape, externalPortrait]
+        let anchorOnLandscape = CGRect(x: 2244, y: 1415, width: 16, height: 25)
+        let collapsedMarker = CGRect(x: 2000, y: 1415, width: 10000, height: 25)
+        let offscreenMarker = CGRect(x: 9000, y: 9000, width: 5, height: 25)
+        let validMarkerOnPortrait = CGRect(x: 3600, y: 1975, width: 5, height: 25)
+        let collapsedHidden = CGRect(x: 1900, y: 1415, width: 10000, height: 25)
+        let validHidden = CGRect(x: 1900, y: 1415, width: 9, height: 25)
+
+        let sequence: [(CGRect?, CGRect?, CGRect?)] = [
+            (anchorOnLandscape, nil, nil),
+            (anchorOnLandscape, nil, nil),
+            (anchorOnLandscape, collapsedMarker, nil),
+            (anchorOnLandscape, collapsedMarker, nil),
+            (anchorOnLandscape, offscreenMarker, nil),
+            (anchorOnLandscape, validMarkerOnPortrait, collapsedHidden),
+            (anchorOnLandscape, validMarkerOnPortrait, validHidden),
+            (anchorOnLandscape, validMarkerOnPortrait, validHidden),
+        ]
+        var polls = 0
+        let stable = await MenuOrganizer.waitForStabilization(
+            timeout: .milliseconds(500),
+            pollInterval: .milliseconds(5),
+            initialDelay: .zero,
+            isModern: false
+        ) {
+            let triple = sequence[min(polls, sequence.count - 1)]
+            polls += 1
+            return MenuOrganizer.StabilizationSnapshot(
+                anchor: triple.0, marker: triple.1, hidden: triple.2, displays: screens
+            )
+        }
+        #expect(stable != nil)
+        // Must wait past nil/10000pt/offscreen markers and 10000pt hidden divider (polls 7 and 8).
+        #expect(polls == 8)
+
+        let unstabilized = await MenuOrganizer.waitForStabilization(
+            timeout: .milliseconds(40),
+            pollInterval: .milliseconds(10),
+            initialDelay: .zero,
+            isModern: false
+        ) {
+            MenuOrganizer.StabilizationSnapshot(
+                anchor: nil, marker: validMarkerOnPortrait, hidden: nil, displays: screens
+            )
+        }
+        #expect(unstabilized == nil)
+
+        // macOS 27 requires marker to be visible and on the same screen as anchor; occluded hidden divider is allowed.
+        let sameScreenMarker = CGRect(x: 2100, y: 1415, width: 5, height: 25)
+        let occludedWideHidden = CGRect(x: 1200, y: 1415, width: 688, height: 25)
+        #expect(MenuOrganizer.stabilizationSample(
+            anchor: anchorOnLandscape, marker: sameScreenMarker, hidden: nil,
+            displays: screens, isModern: true, markerVisible: false
+        ) == nil)
+        #expect(MenuOrganizer.stabilizationSample(
+            anchor: anchorOnLandscape, marker: validMarkerOnPortrait, hidden: nil,
+            displays: screens, isModern: true, markerVisible: true
+        ) == nil)
+        #expect(MenuOrganizer.stabilizationSample(
+            anchor: anchorOnLandscape, marker: sameScreenMarker, hidden: occludedWideHidden,
+            displays: screens, isModern: true, markerVisible: true, hiddenVisible: false
+        ) == [2244, 1415, 2100, 1415, -1])
+    }
+
+    @Test func macOS15ExpandedScanFallsBackAcrossDisplaysAndReadOnlyMode() throws {
+        let screens = [externalLandscape, externalPortrait]
+        let anchorOnPortrait = CGRect(x: 3700, y: 1975, width: 16, height: 25)
+        let markerOnPortrait = CGRect(x: 3600, y: 1975, width: 5, height: 25)
+        let landscapeEntry = item("app/a", x: 2000, section: .visible)
+
+        // Anchor on portrait returns [], macOS 15 falls back to primary landscape with projected geometry.
+        var scannedRegions: [CGRect] = []
+        let fallback = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: markerOnPortrait,
+            hiddenFrame: nil,
+            isModern: false,
+            allowReadOnlyFallback: false,
+            hasOverflow: { _ in false },
+            readGeometry: { geom in
+                scannedRegions.append(geom.region)
+                return geom.region.origin == .zero ? [landscapeEntry] : []
+            },
+            readFallback: { _, _, _ in nil }
+        )
+        #expect(fallback.result?.display.id == externalLandscape.id)
+        #expect(fallback.result?.isDegraded == false)
+        #expect(fallback.result?.entries.map(\.key) == ["app/a"])
+        #expect(fallback.failureReason == nil)
+        #expect(scannedRegions.count == 2)
+        #expect(scannedRegions.first == externalPortrait.quartzBar(primaryTop: externalLandscape.frame.maxY))
+        #expect(scannedRegions.last == externalLandscape.quartzBar(primaryTop: externalLandscape.frame.maxY))
+
+        // Collapsed 10000pt marker MUST refuse even allowReadOnlyFallback and never call readFallback.
+        let collapsedMarker = CGRect(x: 3600, y: 1975, width: 10000, height: 25)
+        var calledFallbackForWide = false
+        let blockedWide = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: collapsedMarker,
+            hiddenFrame: nil,
+            isModern: false,
+            allowReadOnlyFallback: true,
+            hasOverflow: { _ in false },
+            readGeometry: { _ in nil },
+            readFallback: { _, _, _ in calledFallbackForWide = true; return [landscapeEntry] }
+        )
+        #expect(blockedWide.result == nil)
+        #expect(blockedWide.failureReason == "markerTooWide")
+        #expect(!calledFallbackForWide)
+
+        // Missing marker allows non-destructive degraded fallback on read-only paths only.
+        var fallbackDividerX: CGFloat?
+        let readOnlyMissing = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: nil,
+            hiddenFrame: nil,
+            isModern: false,
+            allowReadOnlyFallback: true,
+            hasOverflow: { _ in false },
+            readGeometry: { _ in nil },
+            readFallback: { region, dividerX, _ in
+                guard region.origin == .zero else { return nil }
+                fallbackDividerX = dividerX
+                return [landscapeEntry]
+            }
+        )
+        #expect(readOnlyMissing.result?.display.id == externalLandscape.id)
+        #expect(readOnlyMissing.result?.isDegraded == true)
+        #expect(fallbackDividerX == 2268)
+
+        var calledFallbackMissing = false
+        let dragMissing = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: nil,
+            hiddenFrame: nil,
+            isModern: false,
+            allowReadOnlyFallback: false,
+            hasOverflow: { _ in false },
+            readGeometry: { _ in nil },
+            readFallback: { _, _, _ in calledFallbackMissing = true; return [landscapeEntry] }
+        )
+        #expect(dragMissing.result == nil)
+        #expect(dragMissing.failureReason == "markerMissing")
+        #expect(!calledFallbackMissing)
+
+        // macOS 27 (isModern: true) keeps PR #24 overflow fallback on target display only and never projects cross-display.
+        var modernRegions: [CGRect] = []
+        let modernOverflow = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: collapsedMarker,
+            hiddenFrame: nil,
+            isModern: true,
+            allowReadOnlyFallback: false,
+            hasOverflow: { _ in true },
+            readGeometry: { _ in nil },
+            readFallback: { region, _, _ in
+                modernRegions.append(region)
+                return [landscapeEntry]
+            }
+        )
+        #expect(modernOverflow.result?.display.id == externalPortrait.id)
+        #expect(modernOverflow.result?.isDegraded == false)
+        #expect(modernRegions.count == 1)
+
+        let anchorOnLandscape = CGRect(x: 2244, y: 1415, width: 16, height: 25)
+        let modernCross = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: markerOnPortrait,
+            hiddenFrame: nil,
+            isModern: true,
+            allowReadOnlyFallback: true,
+            markerVisible: true,
+            hasOverflow: { _ in false },
+            readGeometry: { _ in [landscapeEntry] },
+            readFallback: { _, _, _ in [landscapeEntry] }
+        )
+        #expect(modernCross.result == nil)
+        #expect(modernCross.failureReason == "crossDisplay")
+
+        let sameScreenMarker = CGRect(x: 2100, y: 1415, width: 5, height: 25)
+        let modernOccluded = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnLandscape,
+            markerFrame: sameScreenMarker,
+            hiddenFrame: nil,
+            isModern: true,
+            allowReadOnlyFallback: true,
+            markerVisible: false,
+            hasOverflow: { _ in false },
+            readGeometry: { _ in [landscapeEntry] },
+            readFallback: { _, _, _ in [landscapeEntry] }
+        )
+        #expect(modernOccluded.result == nil)
+        #expect(modernOccluded.failureReason == "markerOffscreen")
+
+        let modernNoOverflow = MenuOrganizer.scanExpandedDisplays(
+            screens: screens,
+            anchorFrame: anchorOnPortrait,
+            markerFrame: collapsedMarker,
+            hiddenFrame: nil,
+            isModern: true,
+            allowReadOnlyFallback: true,
+            hasOverflow: { _ in false },
+            readGeometry: { _ in nil },
+            readFallback: { _, _, _ in [landscapeEntry] }
+        )
+        #expect(modernNoOverflow.result == nil)
+        #expect(modernNoOverflow.failureReason == "markerTooWide")
+
+        // Degraded read-only snapshots preserve existing drawer and always-hidden entries.
+        let existingDrawer = item("app/drawer", x: 1900, section: .drawer)
+        let existingHidden = item("app/hidden", x: 1800, section: .hidden)
+        let merged = MenuOrganizer.mergeDegradedEntries(
+            [landscapeEntry],
+            preserving: [existingHidden, existingDrawer, landscapeEntry]
+        )
+        #expect(merged.map(\.key) == ["app/a", "app/hidden", "app/drawer"])
+
+        // Preferred display favors lastScanDisplayID, then entries' screen, then anchorFrame screen, then primary.
+        #expect(MenuOrganizer.preferredDisplay(
+            screens: screens, lastScanDisplayID: externalLandscape.id, entries: [landscapeEntry], anchorFrame: anchorOnPortrait
+        )?.id == externalLandscape.id)
+        #expect(MenuOrganizer.preferredDisplay(
+            screens: screens, lastScanDisplayID: nil, entries: [landscapeEntry], anchorFrame: anchorOnPortrait
+        )?.id == externalLandscape.id)
+        #expect(MenuOrganizer.preferredDisplay(
+            screens: screens, lastScanDisplayID: nil, entries: [], anchorFrame: anchorOnPortrait
+        )?.id == externalPortrait.id)
+        #expect(MenuOrganizer.preferredDisplay(
+            screens: screens, lastScanDisplayID: nil, entries: [], anchorFrame: nil
+        )?.id == externalLandscape.id)
+    }
 }

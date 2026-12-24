@@ -92,13 +92,19 @@ struct MenuArtwork {
         return snapshot.artwork(for: entries)
     }
 
+    static func isFrameInBar(_ rect: CGRect, region: CGRect, tolerance: CGFloat = 2) -> Bool {
+        guard rect.width > 4, rect.height > 4 else { return false }
+        let expanded = region.insetBy(dx: -tolerance, dy: -tolerance)
+        return expanded.contains(rect) && region.contains(CGPoint(x: rect.midX, y: rect.midY))
+    }
+
     private static func positions(_ items: [MenuEntry], region: CGRect) async -> [UUID: CGRect] {
         await Task.detached(priority: .userInitiated) {
             var positions: [UUID: CGRect] = [:]
             let overflow = MenuReader.overflow(in: region)
             for item in items {
-                guard let rect = item.currentFrame, rect == item.frame, region.contains(rect),
-                      rect.width > 4, rect.height > 4 else { continue }
+                guard let rect = item.currentFrame, rect == item.frame,
+                      Self.isFrameInBar(rect, region: region) else { continue }
                 if let overflow, rect.intersects(overflow.frame) || (!overflow.overflowExpanded && rect.minX < overflow.frame.maxX) {
                     continue
                 }
@@ -123,12 +129,14 @@ struct MenuArtwork {
         else { return [:] }
         // 自动隐藏的外屏可能没有 visibleFrame 顶部保留区，按实际菜单栏窗口确定高度。
         let menu = content.windows.first {
-            $0.windowLayer == NSWindow.Level.mainMenu.rawValue && $0.frame.minY == region.minY &&
-                $0.frame.minX == display.frame.minX && $0.frame.width == display.frame.width && $0.frame.height <= 72
+            $0.windowLayer == NSWindow.Level.mainMenu.rawValue && abs($0.frame.minY - region.minY) <= 2 &&
+                abs($0.frame.minX - display.frame.minX) <= 1 && abs($0.frame.width - display.frame.width) <= 1 &&
+                $0.frame.height <= 72
         }
         let bar = menu?.frame ?? region
         let before = await positions(visible, region: bar)
-        let area = before.values.reduce(CGRect.null) { $0.union($1) }.integral.intersection(bar)
+        let captureBounds = bar.insetBy(dx: 0, dy: -2).intersection(display.frame)
+        let area = before.values.reduce(CGRect.null) { $0.union($1) }.integral.intersection(captureBounds)
         guard area.width > 1, area.height > 1, area.height <= 72, !Task.isCancelled else { return [:] }
         // 独立状态项窗口保留原生透明度。MenuBarAgent 将整栏合成到主菜单层时只取该层。
         let owners = Set(visible.map(\.pid))
@@ -157,8 +165,10 @@ struct MenuArtwork {
             var result: [UUID: MenuArtwork] = [:]
             for item in visible {
                 guard let rect = before[item.id], rect == after[item.id],
-                      !before.contains(where: { $0.key != item.id && $0.value.intersects(rect) }),
-                      let pixels = image.cropping(to: pixelRect(rect, in: area, scale: scale)) else { continue }
+                      !before.contains(where: { $0.key != item.id && $0.value.intersects(rect) }) else { continue }
+                let cropRect = pixelRect(rect, in: area, scale: scale)
+                    .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                guard !cropRect.isEmpty, let pixels = image.cropping(to: cropRect) else { continue }
                 result[item.id] = MenuArtwork(pixels: pixels, size: rect.size, composite: composite, tightEdges: item.isSystem)
             }
             return result

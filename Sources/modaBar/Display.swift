@@ -74,7 +74,8 @@ struct Display: Identifiable, Equatable {
 
     func anchorX(_ anchor: CGRect?, displays: [Display]) -> CGFloat? {
         guard let anchor, !anchor.isEmpty,
-              let source = displays.first(where: { $0.menuRegion.intersects(anchor) }) else { return nil }
+              let source = displays.first(where: { $0.menuRegion.intersects(anchor) }),
+              !source.hasCutout || anchor.midX >= source.frame.maxX - source.statusWidth else { return nil }
         let x = frame.maxX - (source.frame.maxX - anchor.midX)
         return x >= frame.maxX - statusWidth && x < frame.maxX ? x : nil
     }
