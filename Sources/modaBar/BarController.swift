@@ -1366,6 +1366,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private func checkFold() {
         let cursor = NSEvent.mouseLocation
         let busy = contextMenuVisible || floatingBar.model.mode == .guide
+            || organizer.busy || organizer.batchQueue.isDirty
             || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
             || displays.contains { $0.menuRegion.containsPointer(cursor) }
             || (floatingBar.isVisible && (floatingBar.frame.contains(cursor) || floatingBar.model.mode == .search))
@@ -1666,16 +1667,21 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
     func menuBarDiagnosticsSnapshot(now: Date = Date()) -> MenuBarDiagnosticsSnapshot {
         var externalIndex = 0
+        var displayLabels: [(display: Display, label: String)] = []
         let displaySummaries = displays.map { display -> DisplaySummary in
             if !display.builtIn { externalIndex += 1 }
+            let label = DiagnosticRedactor.displayLabel(builtIn: display.builtIn, externalIndex: externalIndex)
+            displayLabels.append((display, label))
             let layout = drawerLayout(for: display)
             return DisplaySummary(
-                label: DiagnosticRedactor.displayLabel(builtIn: display.builtIn, externalIndex: externalIndex),
+                label: label,
                 builtIn: display.builtIn,
                 width: Int(display.frame.width.rounded()),
                 height: Int(display.frame.height.rounded()),
                 visibleWidth: Int(display.visibleFrame.width.rounded()),
                 visibleHeight: Int(display.visibleFrame.height.rounded()),
+                originX: Int(display.frame.minX.rounded()),
+                originY: Int(display.frame.minY.rounded()),
                 topInset: Int(display.topInset.rounded()),
                 hasCutout: display.hasCutout,
                 barHeight: Int(display.barHeight.rounded()),
@@ -1686,6 +1692,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 drawerCompact: layout.compact
             )
         }
+        let stripAnchorDisplay = strip.anchorFrame.flatMap { frame in
+            displayLabels.first { $0.display.menuRegion.intersects(frame) }?.label
+        }
+        let stripMarkerDisplay = strip.markerFrame.flatMap { frame in
+            displayLabels.first { $0.display.menuRegion.intersects(frame) }?.label
+        }
+        let stripMarkerWidth = strip.markerFrame.map { Int($0.width.rounded()) }
         let failedActions = shortcuts.failed.map(\.diagnosticKind).sorted()
         let liveReadingCount = repository.entries.filter { $0.reading != nil || $0.metric != nil }.count
         return MenuBarDiagnosticsSnapshot(
@@ -1698,6 +1711,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             organizerConfigured: organizer.configured,
             organizerBusy: organizer.busy,
             organizerItemCount: organizer.items.count,
+            organizerSyncState: organizer.diagnosticSyncState,
+            organizerPendingCount: organizer.batchQueue.pendingCount,
+            organizerLastFailureReason: organizer.lastSnapshotFailureReason,
+            stripAnchorDisplay: stripAnchorDisplay,
+            stripMarkerDisplay: stripMarkerDisplay,
+            stripMarkerWidth: stripMarkerWidth,
             liveReadingCount: liveReadingCount,
             displays: displaySummaries,
             settings: SettingsSummary(

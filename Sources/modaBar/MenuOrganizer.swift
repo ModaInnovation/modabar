@@ -15,6 +15,7 @@ final class MenuOrganizer: ObservableObject {
     let preferences: PreferencesStore
     let repository: MenuBarRepository
     private let defaults: UserDefaults
+    private let diagnostics: DiagnosticsCenter
 
     var items: [MenuEntry] { repository.entries }
     // 第二菜单栏、搜索和整理页共用。去掉系统的「更多图标」，并补上系统略掉的图标。
@@ -43,6 +44,16 @@ final class MenuOrganizer: ObservableObject {
     @Published private(set) var canCapture = ScreenCaptureAccess.preflight()
     @Published private(set) var syncState: SyncState = .idle
     @Published private(set) var batchQueue = LayoutBatchQueue()
+    private(set) var lastSnapshotFailureReason: String?
+
+    var diagnosticSyncState: String {
+        switch syncState {
+        case .idle: "idle"
+        case .pending(let count): "pending(\(count))"
+        case .syncing(let completed, let total): "syncing(\(completed)/\(total))"
+        case .failed(_, let remaining): "failed(\(remaining))"
+        }
+    }
 
     var didChangeArtwork: (() -> Void)?
     @Published private(set) var layout: IconLayout {
@@ -67,6 +78,7 @@ final class MenuOrganizer: ObservableObject {
     private var restoreGeneration = 0
     private var expandedSnapshotReady = false
     private var lastCollapsedSignature: String?
+    private var lastScanDisplayID: String?
     private var stripRestoreTarget: (folded: Bool, showingAll: Bool)?
     private var repositoryCancellable: AnyCancellable?
     private var artworkTask: Task<Void, Never>?
@@ -76,13 +88,15 @@ final class MenuOrganizer: ObservableObject {
         preferences: PreferencesStore? = nil,
         repository: MenuBarRepository? = nil,
         defaults: UserDefaults = .standard,
-        batchSyncDelay: Duration = .milliseconds(600)
+        batchSyncDelay: Duration = .milliseconds(600),
+        diagnostics: DiagnosticsCenter = .shared
     ) {
         let resolvedPreferences = preferences ?? PreferencesStore(defaults: defaults)
         let resolvedRepository = repository ?? MenuBarRepository()
         self.preferences = resolvedPreferences
         self.repository = resolvedRepository
         self.defaults = defaults
+        self.diagnostics = diagnostics
         self.batchSyncDelay = batchSyncDelay
 
         func load(_ key: String) -> IconLayout? {
@@ -198,52 +212,353 @@ final class MenuOrganizer: ObservableObject {
         strip.setFolded(target.folded, revealHidden: target.showingAll)
     }
 
-    private func geometry() -> MenuGeometry? {
+    struct ExpandedSnapshotResult {
+        let entries: [MenuEntry]
+        let display: Display
+    }
+
+    nonisolated static func candidateDisplays(screens: [Display], anchorFrame: CGRect?) -> [Display] {
+        var result: [Display] = []
+        var seen = Set<String>()
+        func append(_ display: Display?) {
+            guard let display, seen.insert(display.id).inserted else { return }
+            result.append(display)
+        }
+        append(anchorFrame.flatMap { frame in screens.first { $0.menuRegion.intersects(frame) } })
+        append(screens.first)
+        for screen in screens { append(screen) }
+        return result
+    }
+
+    nonisolated static func preferredDisplay(
+        screens: [Display],
+        lastScanDisplayID: String?,
+        entries: [MenuEntry],
+        anchorFrame: CGRect?
+    ) -> Display? {
+        guard let primary = screens.first else { return nil }
+        let primaryTop = primary.frame.maxY
+        let measurable = entries.filter { !$0.omitted && !$0.frame.isEmpty }
+        if let lastScanDisplayID, let cached = screens.first(where: { $0.id == lastScanDisplayID }) {
+            let cachedBar = cached.quartzBar(primaryTop: primaryTop)
+            if measurable.isEmpty || measurable.contains(where: { cachedBar.intersects($0.frame) }) {
+                return cached
+            }
+        }
+        if !measurable.isEmpty {
+            let best = screens.map { screen -> (display: Display, count: Int) in
+                let bar = screen.quartzBar(primaryTop: primaryTop)
+                return (screen, measurable.filter { bar.intersects($0.frame) }.count)
+            }.max { $0.count < $1.count }
+            if let best, best.count > 0 { return best.display }
+        }
+        if let lastScanDisplayID, let cached = screens.first(where: { $0.id == lastScanDisplayID }) {
+            return cached
+        }
+        return anchorFrame.flatMap { frame in screens.first { $0.menuRegion.intersects(frame) } } ?? primary
+    }
+
+    nonisolated static func geometryFailureReason(screens: [Display], anchorFrame: CGRect?, markerFrame: CGRect?) -> String {
+        guard !screens.isEmpty else { return "noDisplays" }
+        guard let anchorFrame, !anchorFrame.isEmpty else { return "noAnchor" }
+        guard let anchorIndex = screens.firstIndex(where: { $0.menuRegion.intersects(anchorFrame) }) else {
+            return "anchorOffscreen"
+        }
+        guard let markerFrame, !markerFrame.isEmpty else { return "markerMissing" }
+        guard markerFrame.width < 80 else { return "markerTooWide" }
+        guard let markerIndex = screens.firstIndex(where: { $0.menuRegion.intersects(markerFrame) }) else {
+            return "markerOffscreen"
+        }
+        return anchorIndex == markerIndex ? "emptyEntries" : "crossDisplay"
+    }
+
+    nonisolated static func stabilizationSample(
+        anchor: CGRect?,
+        marker: CGRect?,
+        hidden: CGRect?,
+        displays: [Display]
+    ) -> [CGFloat]? {
+        guard let anchor, !anchor.isEmpty,
+              displays.contains(where: { $0.menuRegion.intersects(anchor) }),
+              let marker, !marker.isEmpty, marker.width < 80,
+              displays.contains(where: { $0.menuRegion.intersects(marker) }) else {
+            return nil
+        }
+        let hiddenX = hidden.flatMap { frame -> CGFloat? in
+            guard !frame.isEmpty, frame.width < 80,
+                  displays.contains(where: { $0.menuRegion.intersects(frame) }) else { return nil }
+            return frame.minX.rounded()
+        } ?? -1
+        return [anchor.minX.rounded(), anchor.minY.rounded(), marker.minX.rounded(), marker.minY.rounded(), hiddenX]
+    }
+
+    @MainActor
+    static func waitForStabilization(
+        timeout: Duration,
+        pollInterval: Duration = .milliseconds(35),
+        initialDelay: Duration = .milliseconds(40),
+        sample: () -> (anchor: CGRect?, marker: CGRect?, hidden: CGRect?, displays: [Display])
+    ) async -> [CGFloat]? {
+        await InteractionEngine.waitUntilStable(
+            timeout: timeout,
+            pollInterval: pollInterval,
+            initialDelay: initialDelay,
+            requiredMatches: 2
+        ) {
+            let current = sample()
+            return stabilizationSample(
+                anchor: current.anchor,
+                marker: current.marker,
+                hidden: current.hidden,
+                displays: current.displays
+            )
+        }
+    }
+
+    nonisolated static func scanExpandedDisplays(
+        screens: [Display],
+        anchorFrame: CGRect?,
+        markerFrame: CGRect?,
+        hiddenFrame: CGRect?,
+        isModern: Bool,
+        allowReadOnlyFallback: Bool,
+        hasOverflow: (CGRect) -> Bool,
+        readGeometry: (MenuGeometry) -> [MenuEntry]?,
+        readFallback: (_ region: CGRect, _ dividerX: CGFloat?, _ hiddenX: CGFloat?) -> [MenuEntry]?
+    ) -> (result: ExpandedSnapshotResult?, failureReason: String?) {
+        guard let primary = screens.first else {
+            return (nil, "noDisplays")
+        }
+        let primaryTop = primary.frame.maxY
+        let candidates = candidateDisplays(screens: screens, anchorFrame: anchorFrame)
+        if isModern {
+            guard let target = candidates.first else { return (nil, "noDisplays") }
+            if let geom = MenuGeometry(
+                display: target,
+                primaryTop: primaryTop,
+                displays: screens,
+                anchorFrame: anchorFrame,
+                markerFrame: markerFrame,
+                hiddenFrame: hiddenFrame
+            ) {
+                if let entries = readGeometry(geom), !entries.isEmpty {
+                    return (ExpandedSnapshotResult(entries: entries, display: target), nil)
+                }
+                return (nil, "emptyEntries")
+            }
+            let region = target.quartzBar(primaryTop: primaryTop)
+            if hasOverflow(region) {
+                if let entries = readFallback(region, nil, nil), !entries.isEmpty {
+                    return (ExpandedSnapshotResult(entries: entries, display: target), nil)
+                }
+                return (nil, "emptyEntries")
+            }
+            return (nil, geometryFailureReason(screens: screens, anchorFrame: anchorFrame, markerFrame: markerFrame))
+        }
+
+        var triedGeometry = false
+        for display in candidates {
+            guard let geom = MenuGeometry(
+                display: display,
+                primaryTop: primaryTop,
+                displays: screens,
+                anchorFrame: anchorFrame,
+                markerFrame: markerFrame,
+                hiddenFrame: hiddenFrame
+            ) else { continue }
+            triedGeometry = true
+            if let entries = readGeometry(geom), !entries.isEmpty {
+                return (ExpandedSnapshotResult(entries: entries, display: display), nil)
+            }
+        }
+        if allowReadOnlyFallback {
+            let validMarker = markerFrame.flatMap { !$0.isEmpty && $0.width < 80 ? $0 : nil }
+            let validHidden = hiddenFrame.flatMap { !$0.isEmpty && $0.width < 80 ? $0 : nil }
+            for display in candidates {
+                let region = display.quartzBar(primaryTop: primaryTop)
+                guard let dividerX = display.anchorX(validMarker, displays: screens)
+                    ?? display.anchorX(anchorFrame, displays: screens) else { continue }
+                let hiddenX = display.anchorX(validHidden, displays: screens).flatMap { $0 < dividerX ? $0 : nil }
+                if let entries = readFallback(region, dividerX, hiddenX), !entries.isEmpty {
+                    return (ExpandedSnapshotResult(entries: entries, display: display), nil)
+                }
+            }
+        }
+        let reason = triedGeometry
+            ? "emptyEntries"
+            : geometryFailureReason(screens: screens, anchorFrame: anchorFrame, markerFrame: markerFrame)
+        return (nil, reason)
+    }
+
+    private func geometry(for entries: [MenuEntry] = []) -> MenuGeometry? {
         strip.syncOrder()
         let displays = Display.current()
-        guard let top = displays.first?.frame.maxY, let frame = strip.anchorFrame,
-              let source = displays.first(where: { $0.menuRegion.intersects(frame) }) else { return nil }
-        return MenuGeometry(display: source, primaryTop: top, strip: strip)
+        guard let top = displays.first?.frame.maxY,
+              let target = Self.preferredDisplay(
+                  screens: displays,
+                  lastScanDisplayID: lastScanDisplayID,
+                  entries: entries,
+                  anchorFrame: strip.anchorFrame
+              ) else { return nil }
+        return MenuGeometry(display: target, primaryTop: top, displays: displays, strip: strip)
     }
 
     private func waitForBarStabilization(timeout: Duration, initialDelay: Duration = .milliseconds(40)) async {
-        _ = await InteractionEngine.waitUntilStable(
-            timeout: timeout,
-            pollInterval: .milliseconds(35),
-            initialDelay: initialDelay,
-            requiredMatches: 2
-        ) { [weak self] () -> [CGFloat]? in
-            guard let self else { return nil }
+        _ = await Self.waitForStabilization(timeout: timeout, initialDelay: initialDelay) { [weak self] in
+            guard let self else { return (nil, nil, nil, []) }
             self.strip.syncOrder()
-            guard let anchor = self.strip.anchorFrame else { return nil }
-            let marker = self.strip.markerFrame?.minX ?? -1
-            let hidden = self.strip.hiddenFrame?.minX ?? -1
-            return [anchor.minX.rounded(), marker.rounded(), hidden.rounded()]
+            return (self.strip.anchorFrame, self.strip.markerFrame, self.strip.hiddenFrame, Display.current())
         }
     }
 
-    private func snapshot(expanded: Bool = true, owners: Set<pid_t> = []) async -> [MenuEntry]? {
-        guard !Task.isCancelled, MenuAccess.current() == .full,
-              expanded ? strip.showingAll : !strip.showingAll else { return nil }
-        let screens = Display.current()
-        guard let primary = screens.first else { return nil }
-        let source = strip.anchorFrame.flatMap { rect in screens.first { $0.menuRegion.intersects(rect) } } ?? primary
-        let region = source.quartzBar(primaryTop: primary.frame.maxY)
-        let geometry = expanded ? geometry() : nil
-        let divider = expanded ? nil : source.anchorX(strip.anchorFrame, displays: screens)
-        let hidden = expanded ? nil : source.anchorX(strip.hiddenFrame, displays: screens)
-        let remembered = expanded ? [] : repository.entries
-        let entries = await Task.detached(priority: .userInitiated) { () -> [MenuEntry]? in
-            if let geometry { return try? geometry.read() }
-            if expanded, MenuReader.overflow(in: region) == nil { return nil }
-            return try? MenuReader.entries(in: region, dividerX: divider, hiddenX: hidden,
-                                           access: .full, remembered: remembered, probeOwners: owners)
-        }.value
-        guard !Task.isCancelled, let entries, !entries.isEmpty, MenuAccess.current() == .full else { return nil }
-        if expanded {
-            expandedSnapshotReady = true
+    private func recordSnapshotFailure(
+        reason: String,
+        source: String,
+        screens: [Display],
+        anchorFrame: CGRect?,
+        markerFrame: CGRect?
+    ) {
+        lastSnapshotFailureReason = reason
+        let anchorIndex = anchorFrame.flatMap { frame in screens.firstIndex { $0.menuRegion.intersects(frame) } } ?? -1
+        let markerIndex = markerFrame.flatMap { frame in screens.firstIndex { $0.menuRegion.intersects(frame) } } ?? -1
+        let anchorWidth = anchorFrame.map { Int($0.width.rounded()) } ?? -1
+        let markerWidth = markerFrame.map { Int($0.width.rounded()) } ?? -1
+        diagnostics.recordOrganizerSnapshotFailed(
+            reason: reason,
+            source: source,
+            anchorScreenIdx: anchorIndex,
+            markerScreenIdx: markerIndex,
+            anchorWidth: anchorWidth,
+            markerWidth: markerWidth,
+            folded: strip.folded,
+            showingAll: strip.showingAll,
+            displayCount: screens.count
+        )
+    }
+
+    private func dragSnapshotFailureMessage() -> String {
+        switch lastSnapshotFailureReason {
+        case "crossDisplay", "markerMissing", "markerTooWide", "markerOffscreen":
+            "无法定位当前屏幕的菜单栏分隔线，请稍候或将窗口移至主屏后重试。"
+        default:
+            "暂时无法读取图标，请展开系统菜单栏后重试。"
         }
-        return entries
+    }
+
+    private func snapshot(
+        expanded: Bool = true,
+        owners: Set<pid_t> = [],
+        source: String,
+        allowReadOnlyFallback: Bool = false
+    ) async -> [MenuEntry]? {
+        guard !Task.isCancelled else { return nil }
+        strip.syncOrder()
+        let screens = Display.current()
+        let anchorFrame = strip.anchorFrame
+        let markerFrame = strip.markerFrame
+        let hiddenFrame = strip.hiddenFrame
+        guard MenuAccess.current() == .full else {
+            recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
+                                  anchorFrame: anchorFrame, markerFrame: markerFrame)
+            return nil
+        }
+        guard expanded ? strip.showingAll : !strip.showingAll else {
+            recordSnapshotFailure(reason: "notShowingAll", source: source, screens: screens,
+                                  anchorFrame: anchorFrame, markerFrame: markerFrame)
+            return nil
+        }
+        guard let primary = screens.first else {
+            recordSnapshotFailure(reason: "noDisplays", source: source, screens: screens,
+                                  anchorFrame: anchorFrame, markerFrame: markerFrame)
+            return nil
+        }
+        let primaryTop = primary.frame.maxY
+        let isModern = StatusStrip.isModern
+        let diagnostics = self.diagnostics
+        let onStats: (MenuScanStats) -> Void = { stats in
+            diagnostics.recordScan(stats, source: source)
+        }
+        if expanded {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                Self.scanExpandedDisplays(
+                    screens: screens,
+                    anchorFrame: anchorFrame,
+                    markerFrame: markerFrame,
+                    hiddenFrame: hiddenFrame,
+                    isModern: isModern,
+                    allowReadOnlyFallback: allowReadOnlyFallback,
+                    hasOverflow: { MenuReader.overflow(in: $0) != nil },
+                    readGeometry: { try? $0.read(onStats: onStats) },
+                    readFallback: { region, dividerX, hiddenX in
+                        try? MenuReader.entries(
+                            in: region,
+                            dividerX: dividerX,
+                            hiddenX: hiddenX,
+                            access: .full,
+                            probeOwners: owners,
+                            onStats: onStats
+                        )
+                    }
+                )
+            }.value
+            guard !Task.isCancelled else { return nil }
+            guard MenuAccess.current() == .full else {
+                recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
+                                      anchorFrame: anchorFrame, markerFrame: markerFrame)
+                return nil
+            }
+            guard let result = outcome.result else {
+                recordSnapshotFailure(
+                    reason: outcome.failureReason ?? "emptyEntries",
+                    source: source,
+                    screens: screens,
+                    anchorFrame: anchorFrame,
+                    markerFrame: markerFrame
+                )
+                return nil
+            }
+            lastSnapshotFailureReason = nil
+            lastScanDisplayID = result.display.id
+            expandedSnapshotReady = true
+            return result.entries
+        }
+
+        let remembered = repository.entries
+        let candidates = Self.candidateDisplays(screens: screens, anchorFrame: anchorFrame)
+        let searchDisplays = isModern ? Array(candidates.prefix(1)) : candidates
+        let outcome = await Task.detached(priority: .userInitiated) { () -> ExpandedSnapshotResult? in
+            for display in searchDisplays {
+                let region = display.quartzBar(primaryTop: primaryTop)
+                let divider = display.anchorX(anchorFrame, displays: screens)
+                let hidden = display.anchorX(hiddenFrame, displays: screens)
+                if let entries = try? MenuReader.entries(
+                    in: region,
+                    dividerX: divider,
+                    hiddenX: hidden,
+                    access: .full,
+                    remembered: remembered,
+                    probeOwners: owners,
+                    onStats: onStats
+                ), !entries.isEmpty {
+                    return ExpandedSnapshotResult(entries: entries, display: display)
+                }
+            }
+            return nil
+        }.value
+        guard !Task.isCancelled else { return nil }
+        guard MenuAccess.current() == .full else {
+            recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
+                                  anchorFrame: anchorFrame, markerFrame: markerFrame)
+            return nil
+        }
+        guard let result = outcome else {
+            recordSnapshotFailure(reason: "emptyEntries", source: source, screens: screens,
+                                  anchorFrame: anchorFrame, markerFrame: markerFrame)
+            return nil
+        }
+        lastSnapshotFailureReason = nil
+        lastScanDisplayID = result.display.id
+        return result.entries
     }
 
     private func start(_ action: @escaping @MainActor (Int) async -> Void) {
@@ -288,7 +603,7 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(850), initialDelay: .milliseconds(60))
-            guard let entries = await self.snapshot() else {
+            guard let entries = await self.snapshot(source: "organizer.refresh", allowReadOnlyFallback: true) else {
                 if !Task.isCancelled { self.message = "暂时无法读取图标，请展开系统菜单栏后刷新。" }
                 return
             }
@@ -314,7 +629,7 @@ final class MenuOrganizer: ObservableObject {
         let resolved = layout.resolved(entries)
         var captured: [UUID: MenuArtwork] = [:]
         canCapture = ScreenCaptureAccess.preflight()
-        if usesOriginals, let region = artworkRegion() {
+        if usesOriginals, let region = artworkRegion(for: resolved) {
             if revealOverflow && entries.contains(where: \.obscured) {
                 captured = await MenuArtwork.recapture(entries, in: region, revealOverflow: true)
             } else {
@@ -341,17 +656,22 @@ final class MenuOrganizer: ObservableObject {
         defaults.set(data, forKey: Self.checkpointKey)
     }
 
-    private func artworkRegion() -> CGRect? {
+    private func artworkRegion(for entries: [MenuEntry] = []) -> CGRect? {
         let screens = Display.current()
-        guard let primary = screens.first else { return nil }
-        let source = strip.anchorFrame.flatMap { frame in screens.first { $0.menuRegion.intersects(frame) } } ?? primary
+        guard let primary = screens.first,
+              let source = Self.preferredDisplay(
+                  screens: screens,
+                  lastScanDisplayID: lastScanDisplayID,
+                  entries: entries,
+                  anchorFrame: strip.anchorFrame
+              ) else { return nil }
         return source.quartzBar(primaryTop: primary.frame.maxY)
     }
 
     // 打开面板时只读取当前可见的状态项。短时间重复悬停共用快照，不展开原生栏或轮询屏幕。
     func refreshVisibleArtwork(in region: CGRect? = nil) {
         guard usesOriginals, !busy, !items.isEmpty, MenuAccess.current() == .full,
-              let region = region ?? artworkRegion() else { return }
+              let region = region ?? artworkRegion(for: items) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let lastArtworkRequest, lastArtworkRequest.region == region, now - lastArtworkRequest.time < 5 { return }
         lastArtworkRequest = (region, now)
@@ -562,10 +882,15 @@ final class MenuOrganizer: ObservableObject {
                     self.restoreStripIfNeeded()
                 }
             }
-            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
-            guard var entries = await self.snapshot(), !Task.isCancelled else {
+            await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
+            var initialSnapshot = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false)
+            if initialSnapshot == nil && !Task.isCancelled {
+                await self.waitForBarStabilization(timeout: .milliseconds(250), initialDelay: .milliseconds(80))
+                initialSnapshot = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false)
+            }
+            guard var entries = initialSnapshot, !Task.isCancelled else {
                 if !Task.isCancelled {
-                    let msg = "暂时无法读取图标，请展开系统菜单栏后重试。"
+                    let msg = self.dragSnapshotFailureMessage()
                     self.message = msg
                     self.syncState = .failed(message: msg, remaining: total)
                 }
@@ -583,10 +908,10 @@ final class MenuOrganizer: ObservableObject {
                     self.syncState = .syncing(completed: completed, total: total)
                     continue
                 }
-                guard let updated = await self.apply(move), !Task.isCancelled else {
+                guard let updated = await self.apply(move, source: "organizer.flush"), !Task.isCancelled else {
                     if !Task.isCancelled {
                         // Refresh baseline and canvas to true physical state while keeping retry target in batchQueue.
-                        if let live = await self.snapshot() {
+                        if let live = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: true) {
                             entries = live
                         }
                         self.batchQueue.rebaseBaseline(entries)
@@ -658,8 +983,8 @@ final class MenuOrganizer: ObservableObject {
                     self.restoreStripIfNeeded()
                 }
             }
-            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
-            guard !Task.isCancelled, let live = await self.snapshot() else {
+            await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
+            guard !Task.isCancelled, let live = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false) else {
                 if !Task.isCancelled {
                     finished(false, tr("无法读取菜单栏，请展开系统菜单栏后重试。"))
                 }
@@ -676,7 +1001,7 @@ final class MenuOrganizer: ObservableObject {
             }
             let move = LayoutMove(key: key, section: section, before: nil)
             let before = self.layout
-            guard let updated = await self.apply(move), !Task.isCancelled else {
+            guard let updated = await self.apply(move, source: "organizer.flush"), !Task.isCancelled else {
                 if !Task.isCancelled {
                     finished(false, tr("无法确认位置，请刷新后重试。"))
                 }
@@ -696,19 +1021,19 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
-    private func apply(_ move: LayoutMove) async -> [MenuEntry]? {
-        guard var result = await snapshot() else { return nil }
+    private func apply(_ move: LayoutMove, source: String = "organizer.flush") async -> [MenuEntry]? {
+        guard var result = await snapshot(source: source, allowReadOnlyFallback: false) else { return nil }
         defer { overflow.restore() }
         if result.contains(where: { $0.isOverflow && !$0.overflowExpanded }),
            let control = result.first(where: \.isOverflow), let primary = Display.current().first,
            let display = Display.current().first(where: { $0.quartzBar(primaryTop: primary.frame.maxY).intersects(control.frame) }) {
             guard await overflow.reveal(in: display.quartzBar(primaryTop: primary.frame.maxY)),
-                  let expanded = await snapshot() else { return nil }
+                  let expanded = await snapshot(source: source, allowReadOnlyFallback: false) else { return nil }
             result = expanded
         }
         for _ in 0..<2 {
             if move.matches(result) { break }
-            guard let geometry = geometry(),
+            guard let geometry = geometry(for: result),
                   !result.contains(where: { $0.obscured && ($0.key == move.key || $0.key == move.before) }),
                   await MenuDrag.perform(move, entries: result, geometry: geometry) else { break }
             // Condition-poll until the move is reflected instead of always sleeping 540ms.
@@ -719,7 +1044,7 @@ final class MenuOrganizer: ObservableObject {
                 initialDelay: .milliseconds(80)
             ) {
                 // 图标跨过分隔线后，分隔线自己也会移动，必须用最新位置判断分区。
-                guard let current = try? self.geometry()?.read() else { return false }
+                guard let current = try? self.geometry(for: result)?.read() else { return false }
                 latest = current
                 return move.matches(current)
             }
@@ -731,7 +1056,7 @@ final class MenuOrganizer: ObservableObject {
             if let latest {
                 updated = latest
             } else {
-                updated = await snapshot()
+                updated = await snapshot(source: source, allowReadOnlyFallback: false)
             }
             guard let updated else { return nil }
             result = updated
@@ -751,8 +1076,8 @@ final class MenuOrganizer: ObservableObject {
                     self.restoreStripIfNeeded()
                 }
             }
-            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
-            guard var entries = await self.snapshot() else { return }
+            await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
+            guard var entries = await self.snapshot(source: "organizer.restore", allowReadOnlyFallback: false) else { return }
             let before = self.layout
             var target = saved
             target.migrateModules(entries)
@@ -762,7 +1087,7 @@ final class MenuOrganizer: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let available = Set(entries.filter(\.canMove).map(\.key))
                 guard available.contains(key), let move = target.placement(of: key, available: available) else { continue }
-                if !move.matches(entries), let actual = await self.apply(move) { entries = actual }
+                if !move.matches(entries), let actual = await self.apply(move, source: "organizer.restore") { entries = actual }
                 guard move.matches(entries) else {
                     self.message = "部分项目暂时无法归位，请展开菜单栏后重试。"
                     await self.show(entries)
@@ -806,7 +1131,7 @@ final class MenuOrganizer: ObservableObject {
             if silently {
                 self.strip.prepareHidden()
                 let probeOwners = self.probeOwners(owners: owners)
-                if let entries = await self.snapshot(expanded: false, owners: probeOwners) {
+                if let entries = await self.snapshot(expanded: false, owners: probeOwners, source: "organizer.collapsed") {
                     let signature = self.collapsedSignature(entries, probeOwners: probeOwners)
                     let stable = self.expandedSnapshotReady && self.lastCollapsedSignature == signature
                     self.lastCollapsedSignature = signature
@@ -819,9 +1144,9 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             self.beginTemporaryReveal()
-            await self.waitForBarStabilization(timeout: .milliseconds(350), initialDelay: .milliseconds(40))
+            await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
-                  var entries = await self.snapshot() else { return }
+                  var entries = await self.snapshot(source: "organizer.restore", allowReadOnlyFallback: true) else { return }
             if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
                 await self.cacheDrawer(entries, editing: editing)
                 if editing { await self.show(entries) }
@@ -844,7 +1169,7 @@ final class MenuOrganizer: ObservableObject {
                       let move = desired.placement(of: key, available: Set(entries.filter(\.canMove).map(\.key))) else { continue }
                 let classify = added && self.newItems != nil && !current.isSystem
                 if !added || (classify && current.section != move.section) {
-                    if !move.matches(entries), let updated = await self.apply(move) { entries = updated }
+                    if !move.matches(entries), let updated = await self.apply(move, source: "organizer.restore") { entries = updated }
                 }
                 if added, let actual = entries.first(where: { $0.key == key && $0.canMove }) {
                     let next = entries.first { $0.section == actual.section && $0.canMove && $0.frame.minX > actual.frame.minX }
@@ -939,7 +1264,7 @@ final class MenuOrganizer: ObservableObject {
     @discardableResult
     private func cacheDrawer(_ entries: [MenuEntry], editing: Bool) async -> [UUID: MenuArtwork] {
         var captured: [UUID: MenuArtwork] = [:]
-        if !editing, usesOriginals, let region = artworkRegion() {
+        if !editing, usesOriginals, let region = artworkRegion(for: entries) {
             captured = await MenuArtwork.capture(entries, in: region)
         }
         guard !Task.isCancelled, MenuAccess.current() == .full else { return [:] }

@@ -95,6 +95,8 @@ enum InteractionEngine {
                 if matchCount >= targetMatches {
                     return current
                 }
+            } else {
+                matchCount = 0
             }
             let now = clock.now
             guard now < deadline else { return lastValue }

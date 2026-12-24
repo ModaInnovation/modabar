@@ -8,8 +8,8 @@ struct MenuGeometry {
     let hidden: CGRect?
     let anchor: CGRect
 
-    func read() throws -> [MenuEntry] {
-        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden?.midX, access: .full)
+    func read(onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
+        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden?.midX, access: .full, onStats: onStats)
     }
 
     func destination(for move: LayoutMove, items: [MenuEntry]) -> CGPoint? {
@@ -42,17 +42,44 @@ extension MenuGeometry {
         frame.flatMap { $0.midX < divider.midX ? $0 : nil }
     }
 
-    @MainActor init?(display: Display, primaryTop: CGFloat, strip: StatusStrip) {
-        func convert(_ frame: CGRect?) -> CGRect? {
-            guard let frame, frame.intersects(display.menuRegion), !frame.isEmpty else { return nil }
-            return CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
+    init?(
+        display: Display,
+        primaryTop: CGFloat,
+        displays: [Display],
+        anchorFrame: CGRect?,
+        markerFrame: CGRect?,
+        hiddenFrame: CGRect?
+    ) {
+        let bar = display.quartzBar(primaryTop: primaryTop)
+        let pool = displays.isEmpty ? [display] : displays
+        func convert(_ frame: CGRect?, maxWidth: CGFloat? = nil) -> CGRect? {
+            guard let frame, !frame.isEmpty else { return nil }
+            if let maxWidth, frame.width >= maxWidth { return nil }
+            if frame.intersects(display.menuRegion) {
+                return CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
+            }
+            guard let projectedMidX = display.anchorX(frame, displays: pool) else { return nil }
+            let height = min(frame.height, bar.height)
+            return CGRect(x: projectedMidX - frame.width / 2, y: bar.minY, width: frame.width, height: height)
         }
-        guard let divider = convert(strip.markerFrame), let anchor = convert(strip.anchorFrame) else { return nil }
-        self.region = display.quartzBar(primaryTop: primaryTop)
+        guard let divider = convert(markerFrame, maxWidth: 80),
+              let anchor = convert(anchorFrame) else { return nil }
+        self.region = bar
         self.safeRegion = display.statusRegion(primaryTop: primaryTop)
         self.divider = divider
-        self.hidden = Self.hiddenDivider(convert(strip.hiddenFrame), leftOf: divider)
+        self.hidden = Self.hiddenDivider(convert(hiddenFrame, maxWidth: 80), leftOf: divider)
         self.anchor = anchor
+    }
+
+    @MainActor init?(display: Display, primaryTop: CGFloat, displays: [Display] = [], strip: StatusStrip) {
+        self.init(
+            display: display,
+            primaryTop: primaryTop,
+            displays: displays,
+            anchorFrame: strip.anchorFrame,
+            markerFrame: strip.markerFrame,
+            hiddenFrame: strip.hiddenFrame
+        )
     }
 }
 

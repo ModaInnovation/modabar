@@ -52,6 +52,12 @@ struct DiagnosticsTests {
             organizerConfigured: true,
             organizerBusy: false,
             organizerItemCount: 5,
+            organizerSyncState: "idle",
+            organizerPendingCount: 0,
+            organizerLastFailureReason: nil,
+            stripAnchorDisplay: "builtin",
+            stripMarkerDisplay: "builtin",
+            stripMarkerWidth: 5,
             liveReadingCount: 2,
             displays: [
                 DisplaySummary(
@@ -61,6 +67,8 @@ struct DiagnosticsTests {
                     height: 982,
                     visibleWidth: 1512,
                     visibleHeight: 945,
+                    originX: 0,
+                    originY: 0,
                     topInset: 37,
                     hasCutout: true,
                     barHeight: 37,
@@ -351,6 +359,9 @@ struct DiagnosticsTests {
         #expect(reportMarkdown.contains("0.6.3"))
         #expect(reportMarkdown.contains("builtin: 1512x982"))
         #expect(reportMarkdown.contains("display.builtin: 1512x982"))
+        #expect(reportMarkdown.contains("origin=(0,0)"))
+        #expect(reportMarkdown.contains("organizerSyncState: idle"))
+        #expect(reportMarkdown.contains("stripMarkerWidth: 5"))
         #expect(reportMarkdown.contains("regionDropped=2"))
         #expect(reportMarkdown.contains("liveReadingCount: 2"))
     }
@@ -544,5 +555,77 @@ struct DiagnosticsTests {
         #expect(mainSections.count == 4)
         let mainReads = await MainActor.run { box.readsOnMain }
         #expect(mainReads == 3)
+    }
+
+    @Test func organizerDiagnosticsLogScansAndRedactedSnapshotFailures() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let failureKeys = [
+            "reason", "source", "anchorScreenIdx", "markerScreenIdx",
+            "anchorWidth", "markerWidth", "folded", "showingAll", "displayCount",
+        ]
+        for key in failureKeys {
+            #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpectedly sensitive key: \(key)")
+        }
+
+        let center = DiagnosticsCenter(
+            center: DiagnosticCenter(directoryURL: dir, appName: "modaBar")
+        )
+        let sources = ["organizer.refresh", "organizer.flush", "organizer.restore", "organizer.collapsed"]
+        for (index, source) in sources.enumerated() {
+            let stats = MenuScanStats(
+                timestamp: "2026-12-24T07:00:0\(index)Z",
+                channel: .windowList,
+                durationMs: 12 + index,
+                candidateWindows: 40,
+                candidateApps: 12,
+                candidateItems: 18,
+                successCount: 16,
+                supportsPressDropped: 0,
+                regionDropped: 2,
+                axErrors: [:],
+                axTimeoutCount: 0,
+                overflowDetected: false,
+                obscuredCount: 0,
+                recoveredCount: 0,
+                accessDenied: false
+            )
+            center.recordScan(stats, source: source)
+        }
+        center.recordOrganizerSnapshotFailed(
+            reason: "crossDisplay",
+            source: "organizer.flush",
+            anchorScreenIdx: 1,
+            markerScreenIdx: 0,
+            anchorWidth: 16,
+            markerWidth: 5,
+            folded: false,
+            showingAll: true,
+            displayCount: 2
+        )
+
+        let entries = try center.center.recentLogs().split(separator: "\n").map {
+            try JSONDecoder().decode(DiagnosticLogEntry.self, from: Data($0.utf8))
+        }
+        let scans = entries.filter { $0.category == "scan" && $0.event == "menu_scan" }
+        #expect(scans.map { $0.fields["source"] } == sources)
+
+        let failure = try #require(entries.first { $0.category == "organizer" && $0.event == "snapshot_failed" })
+        #expect(failure.level == .warning)
+        #expect(failure.fields["reason"] == "crossDisplay")
+        #expect(failure.fields["source"] == "organizer.flush")
+        #expect(failure.fields["anchorScreenIdx"] == "1")
+        #expect(failure.fields["markerScreenIdx"] == "0")
+        #expect(failure.fields["anchorWidth"] == "16")
+        #expect(failure.fields["markerWidth"] == "5")
+        #expect(failure.fields["folded"] == "false")
+        #expect(failure.fields["showingAll"] == "true")
+        #expect(failure.fields["displayCount"] == "2")
+
+        #expect(
+            AppLocale.englishString("无法定位当前屏幕的菜单栏分隔线，请稍候或将窗口移至主屏后重试。")
+                == "Couldn’t locate the menu bar divider on this display. Wait a moment or move Settings to the main display and retry."
+        )
     }
 }

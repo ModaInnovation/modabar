@@ -137,7 +137,7 @@ final class StatusStrip: NSObject {
         }
     }
 
-    private static var isModern: Bool {
+    static var isModern: Bool {
         if #available(macOS 27, *) { true } else { false }
     }
 

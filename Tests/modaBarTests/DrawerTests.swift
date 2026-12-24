@@ -246,4 +246,18 @@ struct DrawerTests {
         #expect(!MenuTracking.isMenu(layer: 0, owner: owner, target: owner, frame: panel.offsetBy(dx: 0, dy: 300), region: region))
         #expect(!MenuTracking.isMenu(layer: 101, owner: getpid(), target: owner, frame: panel, region: region))
     }
+
+    @Test func artworkFrameToleranceAllowsMinorMenuBarHeightDrift() {
+        let bar = CGRect(x: 0, y: 0, width: 2560, height: 24)
+        #expect(MenuArtwork.isFrameInBar(CGRect(x: 2000, y: 0, width: 24, height: 24), region: bar))
+        #expect(MenuArtwork.isFrameInBar(CGRect(x: 2000, y: 0, width: 24, height: 25), region: bar))
+        #expect(MenuArtwork.isFrameInBar(CGRect(x: 2000, y: -1, width: 24, height: 25), region: bar))
+        #expect(!MenuArtwork.isFrameInBar(CGRect(x: 2000, y: -1, width: 24, height: 29), region: bar))
+        #expect(!MenuArtwork.isFrameInBar(CGRect(x: 2000, y: 23, width: 24, height: 20), region: bar))
+        #expect(!MenuArtwork.isFrameInBar(CGRect(x: 2000, y: 0, width: 4, height: 24), region: bar))
+
+        let portraitBar = CGRect(x: 2560, y: -560, width: 1440, height: 25)
+        #expect(MenuArtwork.isFrameInBar(CGRect(x: 3400, y: -561, width: 28, height: 27), region: portraitBar))
+        #expect(!MenuArtwork.isFrameInBar(CGRect(x: 2000, y: -560, width: 28, height: 25), region: portraitBar))
+    }
 }
