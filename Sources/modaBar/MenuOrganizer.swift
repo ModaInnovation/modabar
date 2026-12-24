@@ -1426,7 +1426,6 @@ final class MenuOrganizer: ObservableObject {
             self.beginTemporaryReveal()
             await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
             guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
-            guard !Task.isCancelled, self.restoreGeneration == restoreRevision,
                   let revealed = await self.snapshot(owners: owners ?? [], source: "organizer.restore", allowReadOnlyFallback: true) else { return }
             if revealed.isDegraded {
                 await self.applyDegradedReadOnly(revealed.entries)

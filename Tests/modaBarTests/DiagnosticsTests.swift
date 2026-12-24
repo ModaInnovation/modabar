@@ -557,7 +557,6 @@ struct DiagnosticsTests {
         #expect(mainReads == 3)
     }
 
-<<<<<<< HEAD
     @Test func organizerDiagnosticsLogScansAndRedactedSnapshotFailures() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
