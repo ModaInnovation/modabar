@@ -63,7 +63,51 @@ struct MenuEntry: Identifiable {
         return title
     }
 
-    func drawerTarget(in entries: [MenuEntry], section expected: MenuSection = .drawer) -> MenuEntry? {
+    enum TargetHitCheck: Equatable {
+        case matched
+        case obscured
+        case staleFrame
+        case processTerminated
+        case readingMismatch
+        case hitTestFailed(Int32)
+        case ownerMismatch
+        case roleMismatch
+        case boundsMismatch
+        case ambiguousOrIdentifierMismatch
+
+        var isTransientForOverflow: Bool {
+            switch self {
+            case .staleFrame, .hitTestFailed, .ownerMismatch, .roleMismatch, .boundsMismatch: true
+            default: false
+            }
+        }
+
+        var diagnosticReason: String {
+            switch self {
+            case .matched: "matched"
+            case .obscured: "obscured"
+            case .staleFrame: "containsTargetStaleFrame"
+            case .processTerminated: "containsTargetTerminated"
+            case .readingMismatch: "containsTargetReadingMismatch"
+            case .hitTestFailed: "containsTargetHitTestFailed"
+            case .ownerMismatch: "containsTargetOwnerMismatch"
+            case .roleMismatch: "containsTargetRoleMismatch"
+            case .boundsMismatch: "containsTargetBoundsMismatch"
+            case .ambiguousOrIdentifierMismatch: "containsTargetAmbiguousOrIdMismatch"
+            }
+        }
+    }
+
+    var bundlePrefix: String {
+        key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+    }
+
+    func drawerTarget(
+        in entries: [MenuEntry],
+        section expected: MenuSection = .drawer,
+        knownLayout: IconLayout? = nil,
+        appStatusItemCount: Int? = nil
+    ) -> MenuEntry? {
         let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow && $0.reading == reading }
         if let exact = matches.first(where: { CFEqual($0.element, element) }) {
             return exact.section == expected ? exact : nil
@@ -72,7 +116,28 @@ struct MenuEntry: Identifiable {
         guard !ambiguous, !key.isEmpty, matches.count == 1, let target = matches.first, !target.ambiguous,
               target.section == expected, target.isSystem == isSystem else { return nil }
         // 有些菜单项有稳定的 AX 标识，但不支持拖动或保存全局快捷键。
-        if key.hasSuffix("/") && (!canLink || !target.canLink || target.name != name) { return nil }
+        if key.hasSuffix("/") {
+            guard canLink && target.canLink else { return nil }
+            if target.name != name {
+                guard !isSystem, reading == nil, !bundlePrefix.isEmpty else { return nil }
+                // 溢出未展开时禁止跨名重绑定，必须先触发展开避免误绑多图标应用。
+                guard !entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) else { return nil }
+                let sameSection = entries.filter {
+                    !$0.isOverflow && $0.section == expected && ($0.pid == pid || $0.bundlePrefix == bundlePrefix)
+                }
+                let unnamedInBar = entries.filter {
+                    !$0.isOverflow && $0.key.hasSuffix("/") && ($0.pid == pid || $0.bundlePrefix == bundlePrefix)
+                }
+                guard sameSection.count == 1, unnamedInBar.count == 1 else { return nil }
+                if let knownLayout {
+                    let layoutKeys = Set(knownLayout.order.values.joined().filter { $0.hasPrefix(bundlePrefix + "/") })
+                    guard layoutKeys.count <= 1 else { return nil }
+                }
+                if entries.contains(where: { $0.isOverflow || $0.obscured }) {
+                    guard appStatusItemCount == 1 else { return nil }
+                }
+            }
+        }
         return target
     }
 
@@ -85,31 +150,122 @@ struct MenuEntry: Identifiable {
         return byPID.count == 1 ? byPID[0] : nil
     }
 
-    func containsTarget(at point: CGPoint) -> Bool {
-        guard !obscured, frame.contains(point), let current = AX.frame(element), current.contains(point),
-              NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return false }
+    static func framesMatchTarget(hitBounds: CGRect, targetFrame: CGRect, point: CGPoint) -> Bool {
+        guard hitBounds.contains(point), targetFrame.contains(point), hitBounds.intersects(targetFrame) else {
+            return false
+        }
+        if hitBounds == targetFrame { return true }
+        return abs(hitBounds.midX - targetFrame.midX) <= 4
+            && abs(hitBounds.width - targetFrame.width) <= 8
+            && abs(hitBounds.midY - targetFrame.midY) <= 4
+            && abs(hitBounds.height - targetFrame.height) <= 12
+            && hitBounds.minX >= targetFrame.minX - 6
+            && hitBounds.maxX <= targetFrame.maxX + 6
+    }
+
+    static func unwrapSingleChildGroup<Node>(
+        from root: Node,
+        maxDepth: Int = 2,
+        matchesRoot: (Node) -> Bool,
+        matchesElement: (Node) -> Bool,
+        roleOf: (Node) -> String?,
+        childrenOf: (Node) -> [Node]
+    ) -> (matched: Bool, leaf: Node) {
+        if matchesRoot(root) { return (true, root) }
+        var current = root
+        for _ in 0..<maxDepth {
+            guard roleOf(current) == kAXGroupRole else { break }
+            let children = childrenOf(current)
+            guard children.count == 1, let onlyChild = children.first else { break }
+            if matchesElement(onlyChild) { return (true, onlyChild) }
+            current = onlyChild
+        }
+        return (false, current)
+    }
+
+    static func evaluateHitProxy(
+        expectedPID: pid_t,
+        hitOwnerPID: pid_t?,
+        hitRole: String?,
+        hitBounds: CGRect?,
+        targetFrame: CGRect,
+        point: CGPoint,
+        ambiguous: Bool,
+        expectedReading: LiveReadingIdentity?,
+        hitReading: LiveReadingIdentity?,
+        expectedIdentifier: String,
+        hitIdentifier: String
+    ) -> TargetHitCheck {
+        guard hitOwnerPID == expectedPID else { return .ownerMismatch }
+        guard hitRole == kAXMenuBarItemRole else { return .roleMismatch }
+        guard let hitBounds, framesMatchTarget(hitBounds: hitBounds, targetFrame: targetFrame, point: point) else {
+            return .boundsMismatch
+        }
+        if expectedReading != nil {
+            return hitReading == expectedReading ? .matched : .readingMismatch
+        }
+        return !ambiguous && hitIdentifier == expectedIdentifier ? .matched : .ambiguousOrIdentifierMismatch
+    }
+
+    func verifyTarget(at point: CGPoint) -> TargetHitCheck {
+        guard !obscured else { return .obscured }
+        guard frame.contains(point), let current = currentFrame, current.contains(point) else { return .staleFrame }
+        guard NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return .processTerminated }
         if let reading {
             let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
             let id = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
             let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute) as? String ?? ""
-            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: id, title: title) == reading else { return false }
+            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: id, title: title) == reading else {
+                return .readingMismatch
+            }
         }
         var hit: AXUIElement?
         let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
-        guard result == .success, let hit else { return false }
-        if CFEqual(hit, element) || AX.children(hit).contains(where: { CFEqual($0, element) }) { return true }
-        // 27 上命中测试与 MenuBarAgent 枚举可能返回不同的辅助功能代理。
+        guard result == .success, let hit else { return .hitTestFailed(result.rawValue) }
+        // 27 上命中测试与 MenuBarAgent 枚举可能返回外层分组或不同的辅助功能代理；严禁穿透 AXWindow 或多子项容器。
+        let unwrapped = Self.unwrapSingleChildGroup(
+            from: hit,
+            maxDepth: 2,
+            matchesRoot: { node in
+                CFEqual(node, element) || artworkGroup.map { CFEqual(node, $0) } == true
+            },
+            matchesElement: { CFEqual($0, element) },
+            roleOf: { AX.read($0, kAXRoleAttribute) as? String },
+            childrenOf: { AX.children($0) }
+        )
+        if unwrapped.matched { return .matched }
+        let hitElement = unwrapped.leaf
         var owner: pid_t = 0
-        guard AXUIElementGetPid(hit, &owner) == .success, owner == pid,
-              AX.read(hit, kAXRoleAttribute) as? String == kAXMenuBarItemRole,
-              let bounds = AX.frame(hit), bounds.contains(point) else { return false }
-        let identifier = AX.read(hit, kAXIdentifierAttribute) as? String ?? ""
-        if let reading {
-            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            let title = AX.read(hit, kAXTitleAttribute) as? String ?? ""
-            return LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: identifier, title: title) == reading
+        let ownerStatus = AXUIElementGetPid(hitElement, &owner)
+        let hitRole = AX.read(hitElement, kAXRoleAttribute) as? String
+        let hitBounds = AX.frame(hit) ?? AX.frame(hitElement)
+        let hitIdentifier = AX.read(hitElement, kAXIdentifierAttribute) as? String ?? ""
+        let expectedIdentifier = AX.read(element, kAXIdentifierAttribute) as? String ?? ""
+        let hitReading: LiveReadingIdentity?
+        if reading != nil {
+            let bundle = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier ?? ""
+            let title = AX.read(hitElement, kAXTitleAttribute) as? String ?? ""
+            hitReading = LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: hitIdentifier, title: title)
+        } else {
+            hitReading = nil
         }
-        return !ambiguous && bounds == current && identifier == (AX.read(element, kAXIdentifierAttribute) as? String ?? "")
+        return Self.evaluateHitProxy(
+            expectedPID: pid,
+            hitOwnerPID: ownerStatus == .success ? owner : nil,
+            hitRole: hitRole,
+            hitBounds: hitBounds,
+            targetFrame: current,
+            point: point,
+            ambiguous: ambiguous,
+            expectedReading: reading,
+            hitReading: hitReading,
+            expectedIdentifier: expectedIdentifier,
+            hitIdentifier: hitIdentifier
+        )
+    }
+
+    func containsTarget(at point: CGPoint) -> Bool {
+        verifyTarget(at: point) == .matched
     }
 
     func isAXTargetValid() -> Bool {
@@ -266,6 +422,17 @@ enum MenuReader {
         let extrasBar = menu as! AXUIElement
         AXUIElementSetMessagingTimeout(extrasBar, 0.1)
         return !AX.children(extrasBar).isEmpty
+    }
+
+    static func extrasItemCount(of pid: pid_t) -> Int? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.07)
+        guard let extras = AX.read(app, kAXExtrasMenuBarAttribute), CFGetTypeID(extras) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let extrasBar = extras as! AXUIElement
+        AXUIElementSetMessagingTimeout(extrasBar, 0.07)
+        return AX.children(extrasBar).count
     }
 
     static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess,

@@ -1,20 +1,36 @@
 import AppKit
 
 enum RestoreDecision {
-    static func needsRestore(_ entries: [MenuEntry], knownEntries: [MenuEntry], layout: IconLayout,
-                             owners: Set<pid_t>?, runningBundles: Set<String> = [],
-                             stableCollapsed: Bool = false) -> Bool {
-        guard !entries.isEmpty else { return true }
-        guard !layout.order.isEmpty || owners != nil else { return true }
-        if !stableCollapsed, entries.contains(where: { $0.isOverflow || $0.obscured }) { return true }
+    private static func liveMissingKeys(in entries: [MenuEntry], knownEntries: [MenuEntry],
+                                        layout: IconLayout, runningBundles: Set<String>) -> Set<String> {
         let expected = Set(knownEntries.filter(\.canMove).map(\.key))
             .union(layout.order.values.joined())
         let current = Set(entries.filter(\.canMove).map(\.key))
         let missing = expected.subtracting(current)
-        let liveMissing = missing.filter { key in
+        return missing.filter { key in
             guard let bundle = key.split(separator: "/").first else { return false }
             return runningBundles.contains(String(bundle))
         }
+    }
+
+    static func canUpdateCacheFromCollapsed(_ entries: [MenuEntry], knownEntries: [MenuEntry],
+                                            layout: IconLayout, runningBundles: Set<String> = []) -> Bool {
+        guard !entries.isEmpty else { return false }
+        if knownEntries.isEmpty { return true }
+        if entries.contains(where: { $0.isOverflow || $0.obscured }) { return false }
+        return liveMissingKeys(in: entries, knownEntries: knownEntries, layout: layout,
+                               runningBundles: runningBundles).isEmpty
+    }
+
+    static func needsRestore(_ entries: [MenuEntry], knownEntries: [MenuEntry], layout: IconLayout,
+                             owners: Set<pid_t>?, runningBundles: Set<String> = [],
+                             stableCollapsed: Bool = false, forceExpand: Bool = false) -> Bool {
+        if forceExpand { return true }
+        guard !entries.isEmpty else { return true }
+        guard !layout.order.isEmpty || owners != nil else { return true }
+        if !stableCollapsed, entries.contains(where: { $0.isOverflow || $0.obscured }) { return true }
+        let liveMissing = liveMissingKeys(in: entries, knownEntries: knownEntries, layout: layout,
+                                          runningBundles: runningBundles)
         if !stableCollapsed, !liveMissing.isEmpty { return true }
         if stableCollapsed { return false }
 

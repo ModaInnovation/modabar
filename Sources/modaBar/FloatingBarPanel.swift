@@ -57,7 +57,19 @@ enum FloatingBarMetrics {
     static let searchWidth: CGFloat = 408
     static let guideEnglishWidth: CGFloat = 470
     static let guideChineseWidth: CGFloat = 408
-    static let noticeHeight: CGFloat = 36
+    static let noticeHeight: CGFloat = 56
+    static let noticeMinimumWidth: CGFloat = 260
+
+    static func noticeHeight(for message: String?, in panelWidth: CGFloat) -> CGFloat {
+        guard let message, !message.isEmpty else { return 0 }
+        let textWidth = max(40, panelWidth - 116)
+        let rect = (message as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .regular)]
+        )
+        return max(noticeHeight, ceil(rect.height) + 28)
+    }
 
     static let panelBorderColor = ModaTheme.dynamicColor(
         name: "modaBar.floatingPanelBorder",
@@ -97,11 +109,13 @@ enum FloatingBarMetrics {
         hovering: Bool,
         layout: DrawerLayout,
         bounds: CGSize,
-        hasNotice: Bool
+        hasNotice: Bool,
+        noticeMessage: String? = nil
     ) -> CGSize {
-        let noticeExtra = hasNotice ? noticeHeight : 0
         let total = rowWidth(entries: entries, images: images, favorites: favorites, recent: recent, message: message, hovering: hovering)
         let layout = layout.fitting(rowWidth: total, in: bounds.width)
+        var panelWidth: CGFloat
+        let baseHeight: CGFloat
         if let columns = layout.columns, !entries.isEmpty {
             let minGridWidth = minimumWidth(hovering: hovering)
             let grid = DrawerGrid(
@@ -111,15 +125,24 @@ enum FloatingBarMetrics {
                 bounds: bounds,
                 compact: layout.compact
             )
-            return CGSize(
-                width: max(grid.size.width, minGridWidth),
-                height: grid.size.height + noticeExtra
-            )
+            panelWidth = max(grid.size.width, minGridWidth)
+            baseHeight = grid.size.height
+        } else {
+            panelWidth = max(minimumWidth(hovering: hovering), total)
+            baseHeight = singleRowPanelHeight
         }
-        return CGSize(
-            width: max(minimumWidth(hovering: hovering), total),
-            height: singleRowPanelHeight + noticeExtra
-        )
+        let hasActiveNotice = hasNotice || (noticeMessage.map { !$0.isEmpty } ?? false)
+        if hasActiveNotice {
+            panelWidth = max(panelWidth, min(bounds.width, noticeMinimumWidth))
+        }
+        let noticeWidth = min(panelWidth, bounds.width)
+        let noticeExtra: CGFloat
+        if let noticeMessage, !noticeMessage.isEmpty {
+            noticeExtra = noticeHeight(for: noticeMessage, in: noticeWidth)
+        } else {
+            noticeExtra = hasNotice ? noticeHeight : 0
+        }
+        return CGSize(width: panelWidth, height: baseHeight + noticeExtra)
     }
 
     static func rowWidth(
@@ -224,10 +247,14 @@ final class FloatingBarModel: ObservableObject {
                 hovering: hovering,
                 layout: layout,
                 bounds: availableBounds,
-                hasNotice: notice != nil
+                hasNotice: notice != nil,
+                noticeMessage: notice?.message
             )
         case .search:
-            let extra = notice != nil ? FloatingBarMetrics.noticeHeight : 0
+            let extra = FloatingBarMetrics.noticeHeight(
+                for: notice?.message,
+                in: min(FloatingBarMetrics.searchWidth, availableBounds.width)
+            )
             return CGSize(width: FloatingBarMetrics.searchWidth, height: search.panelHeight + extra)
         case .guide:
             let width = AppLocale.shared.language == .english

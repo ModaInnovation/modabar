@@ -260,4 +260,179 @@ struct DrawerTests {
         #expect(MenuArtwork.isFrameInBar(CGRect(x: 3400, y: -561, width: 28, height: 27), region: portraitBar))
         #expect(!MenuArtwork.isFrameInBar(CGRect(x: 2000, y: -560, width: 28, height: 25), region: portraitBar))
     }
+
+    @Test func unnamedSingleIconRebindsAcrossNameChangeWithoutMisbindingMultiIconApps() {
+        func entry(_ key: String, name: String, pid: pid_t = 50, proxy: pid_t = 50,
+                   section: MenuSection = .drawer, isSystem: Bool = false, canMove: Bool = true) -> MenuEntry {
+            var item = MenuEntry(pid: pid, name: name, systemSymbol: nil, frame: .zero,
+                                 element: AXUIElementCreateApplication(proxy), isOverflow: false,
+                                 inDrawer: section != .visible, key: key, isSystem: isSystem, canMove: canMove)
+            item.alwaysHidden = section == .hidden
+            return item
+        }
+
+        let orca = entry("com.stablyai.orca.menu-bar/", name: "Orca", proxy: 50)
+        let orcaRebound = entry("com.stablyai.orca.menu-bar/", name: "Orca · 2", proxy: 51)
+        #expect(orca.drawerTarget(in: [orcaRebound])?.id == orcaRebound.id)
+
+        // Two unnamed icons in drawer must never rebind across name change.
+        let dupA = entry("com.stablyai.orca.menu-bar/", name: "Orca · A", proxy: 51)
+        let dupB = entry("com.stablyai.orca.menu-bar/", name: "Orca · B", proxy: 52)
+        #expect(orca.drawerTarget(in: [dupA, dupB]) == nil)
+
+        // One unnamed + one named sibling in the same section must not rebind on name mismatch.
+        let siblingNamed = entry("com.stablyai.orca.menu-bar/other", name: "Other", proxy: 52)
+        #expect(orca.drawerTarget(in: [orcaRebound, siblingNamed]) == nil)
+
+        // One unnamed in drawer + one unnamed in visible must not rebind on name mismatch.
+        let otherVisible = entry("com.stablyai.orca.menu-bar/", name: "Orca · V", proxy: 53, section: .visible)
+        #expect(orca.drawerTarget(in: [orcaRebound, otherVisible]) == nil)
+
+        // Empty bundle prefix, system item, and different key suffix must all reject.
+        let emptyBundle = entry("/", name: "Old", proxy: 50)
+        let emptyBundleRebound = entry("/", name: "New", proxy: 51)
+        #expect(emptyBundle.drawerTarget(in: [emptyBundleRebound]) == nil)
+
+        let systemUnnamed = entry("com.apple.system/", name: "Old", proxy: 50, isSystem: true, canMove: false)
+        let systemRebound = entry("com.apple.system/", name: "New", proxy: 51, isSystem: true, canMove: false)
+        #expect(systemUnnamed.drawerTarget(in: [systemRebound]) == nil)
+
+        #expect(orca.drawerTarget(in: [siblingNamed]) == nil)
+
+        let collapsedOverflow = MenuEntry(pid: 1, name: "更多图标", systemSymbol: "chevron.left.2",
+                                          frame: CGRect(x: 80, y: 0, width: 20, height: 24),
+                                          element: AXUIElementCreateApplication(1), isOverflow: true,
+                                          inDrawer: true, overflowExpanded: false)
+        var expandedOverflow = collapsedOverflow
+        expandedOverflow.overflowExpanded = true
+
+        // Collapsed overflow must block unnamed cross-name rebinding so overflow.reveal runs first.
+        #expect(orca.drawerTarget(in: [collapsedOverflow, orcaRebound], appStatusItemCount: 1) == nil)
+        // Expanded/truncated overflow requires reliable single-item evidence (appStatusItemCount == 1).
+        #expect(orca.drawerTarget(in: [expandedOverflow, orcaRebound], appStatusItemCount: nil) == nil)
+        #expect(orca.drawerTarget(in: [expandedOverflow, orcaRebound], appStatusItemCount: 2) == nil)
+
+        var singleKeyLayout = IconLayout()
+        singleKeyLayout.order = [.drawer: ["com.stablyai.orca.menu-bar/"]]
+        #expect(orca.drawerTarget(in: [expandedOverflow, orcaRebound], knownLayout: singleKeyLayout, appStatusItemCount: 1)?.id == orcaRebound.id)
+
+        var multiKeyLayout = IconLayout()
+        multiKeyLayout.order = [.drawer: ["com.stablyai.orca.menu-bar/", "com.stablyai.orca.menu-bar/secondary"]]
+        #expect(orca.drawerTarget(in: [orcaRebound], knownLayout: multiKeyLayout, appStatusItemCount: 1) == nil)
+        #expect(orca.drawerTarget(in: [expandedOverflow, orcaRebound], knownLayout: multiKeyLayout, appStatusItemCount: 1) == nil)
+    }
+
+    @Test func unwrapSingleChildGroupRejectsWindowsAndMultiChildContainers() {
+        final class Node {
+            let id: String
+            let role: String
+            let children: [Node]
+            init(_ id: String, role: String, children: [Node] = []) {
+                self.id = id
+                self.role = role
+                self.children = children
+            }
+        }
+
+        let target = Node("target", role: kAXMenuBarItemRole)
+        let other = Node("other", role: kAXMenuBarItemRole)
+        let artwork = Node("artwork", role: kAXGroupRole, children: [target, other])
+        let innerGroup = Node("inner", role: kAXGroupRole, children: [target])
+        let outerGroup = Node("outer", role: kAXGroupRole, children: [innerGroup])
+        let tooDeepRoot = Node("root", role: kAXGroupRole, children: [outerGroup])
+        let multiChildGroup = Node("multi", role: kAXGroupRole, children: [target, other])
+        let singleChildWindow = Node("window1", role: kAXWindowRole, children: [target])
+        let multiChildWindow = Node("window2", role: kAXWindowRole, children: [outerGroup, other])
+        let proxyItem = Node("proxy", role: kAXMenuBarItemRole)
+        let proxyWrapper = Node("proxyWrapper", role: kAXGroupRole, children: [proxyItem])
+
+        func run(_ root: Node, artworkNode: Node? = nil) -> (matched: Bool, leaf: Node) {
+            MenuEntry.unwrapSingleChildGroup(
+                from: root,
+                maxDepth: 2,
+                matchesRoot: { $0 === target || $0 === artworkNode },
+                matchesElement: { $0 === target },
+                roleOf: { $0.role },
+                childrenOf: { $0.children }
+            )
+        }
+
+        #expect(run(target).matched)
+        #expect(run(artwork, artworkNode: artwork).matched)
+        #expect(run(innerGroup).matched)
+        #expect(run(outerGroup).matched)
+        #expect(!run(tooDeepRoot).matched)
+        #expect(!run(multiChildGroup).matched)
+        #expect(run(multiChildGroup).leaf === multiChildGroup)
+        #expect(!run(singleChildWindow).matched)
+        #expect(run(singleChildWindow).leaf === singleChildWindow)
+        #expect(!run(multiChildWindow).matched)
+        #expect(run(multiChildWindow).leaf === multiChildWindow)
+        let proxyResult = run(proxyWrapper)
+        #expect(!proxyResult.matched)
+        #expect(proxyResult.leaf === proxyItem)
+    }
+
+    @Test func hitProxyVerificationAcceptsArtworkGroupInsetAndRejectsAdjacentOrMismatchedItems() {
+        let targetFrame = CGRect(x: 400, y: 0, width: 28, height: 32)
+        let insetBounds = CGRect(x: 402, y: 4, width: 24, height: 24)
+        let point = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        #expect(MenuEntry.framesMatchTarget(hitBounds: insetBounds, targetFrame: targetFrame, point: point))
+        #expect(MenuEntry.evaluateHitProxy(
+            expectedPID: 42,
+            hitOwnerPID: 42,
+            hitRole: kAXMenuBarItemRole,
+            hitBounds: insetBounds,
+            targetFrame: targetFrame,
+            point: point,
+            ambiguous: false,
+            expectedReading: nil,
+            hitReading: nil,
+            expectedIdentifier: "",
+            hitIdentifier: ""
+        ) == .matched)
+
+        // Adjacent sibling shifted by 24pt must fail bounds check.
+        let adjacent = CGRect(x: 424, y: 0, width: 28, height: 32)
+        #expect(!MenuEntry.framesMatchTarget(hitBounds: adjacent, targetFrame: targetFrame, point: point))
+        // Vertical center drift (>4pt) and height drift (>12pt) must also fail.
+        let driftedY = CGRect(x: 400, y: 5, width: 28, height: 32)
+        #expect(!MenuEntry.framesMatchTarget(hitBounds: driftedY, targetFrame: targetFrame, point: point))
+        let taller = CGRect(x: 400, y: -4, width: 28, height: 46)
+        #expect(!MenuEntry.framesMatchTarget(hitBounds: taller, targetFrame: targetFrame, point: point))
+        #expect(MenuEntry.evaluateHitProxy(
+            expectedPID: 42, hitOwnerPID: 42, hitRole: kAXMenuBarItemRole,
+            hitBounds: adjacent, targetFrame: targetFrame, point: point,
+            ambiguous: false, expectedReading: nil, hitReading: nil,
+            expectedIdentifier: "", hitIdentifier: ""
+        ) == .boundsMismatch)
+
+        #expect(MenuEntry.evaluateHitProxy(
+            expectedPID: 42, hitOwnerPID: 99, hitRole: kAXMenuBarItemRole,
+            hitBounds: insetBounds, targetFrame: targetFrame, point: point,
+            ambiguous: false, expectedReading: nil, hitReading: nil,
+            expectedIdentifier: "", hitIdentifier: ""
+        ) == .ownerMismatch)
+
+        #expect(MenuEntry.evaluateHitProxy(
+            expectedPID: 42, hitOwnerPID: 42, hitRole: kAXGroupRole,
+            hitBounds: insetBounds, targetFrame: targetFrame, point: point,
+            ambiguous: false, expectedReading: nil, hitReading: nil,
+            expectedIdentifier: "", hitIdentifier: ""
+        ) == .roleMismatch)
+
+        #expect(MenuEntry.evaluateHitProxy(
+            expectedPID: 42, hitOwnerPID: 42, hitRole: kAXMenuBarItemRole,
+            hitBounds: insetBounds, targetFrame: targetFrame, point: point,
+            ambiguous: true, expectedReading: nil, hitReading: nil,
+            expectedIdentifier: "", hitIdentifier: ""
+        ) == .ambiguousOrIdentifierMismatch)
+
+        #expect(MenuEntry.evaluateHitProxy(
+            expectedPID: 42, hitOwnerPID: 42, hitRole: kAXMenuBarItemRole,
+            hitBounds: insetBounds, targetFrame: targetFrame, point: point,
+            ambiguous: false, expectedReading: nil, hitReading: nil,
+            expectedIdentifier: "a", hitIdentifier: "b"
+        ) == .ambiguousOrIdentifierMismatch)
+    }
 }
