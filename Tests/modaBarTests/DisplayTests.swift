@@ -275,5 +275,11 @@ struct DisplayTests {
         // 实测坐标：刘海屏溢出时三项互相重叠。
         #expect(StatusStrip.rightToLeft([item(1020, 21), item(1009, 32), item(1023, 18)]) == nil)
         #expect(StatusStrip.rightToLeft([item(10, 5)]) == [0])
+        // 实测坐标：外接屏唤醒后第三项还停在旧位置，看起来比入口更靠右。
+        let woken = [item(1402, 18), item(662, 21), item(1469, 32), item(1180, 18)]
+        #expect(StatusStrip.rightToLeft(woken)?.first == 2)
+        #expect(StatusStrip.rightToLeft(woken, shown: [true, true, false, false]) == nil)
+        #expect(StatusStrip.rightToLeft([item(1508, 32), item(1490, 18), item(1472, 18), item(1451, 21)],
+                                        shown: [true, true, true, true]) == [0, 1, 2, 3])
     }
 }
