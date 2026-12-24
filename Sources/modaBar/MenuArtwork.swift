@@ -98,6 +98,42 @@ struct MenuArtwork {
         return expanded.contains(rect) && region.contains(CGPoint(x: rect.midX, y: rect.midY))
     }
 
+    @MainActor static func recaptureExpanded(
+        _ entries: [MenuEntry],
+        in region: CGRect,
+        boundaries: (@MainActor () -> (divider: CGFloat?, hidden: CGFloat?))? = nil,
+        probeUnrecorded: Bool = false,
+        captureArtwork: Bool = true,
+        onStats: (@Sendable (MenuScanStats) -> Void)? = nil
+    ) async -> (entries: [MenuEntry], images: [UUID: MenuArtwork]) {
+        guard !entries.isEmpty, !Task.isCancelled, MenuAccess.current() == .full else { return (entries, [:]) }
+        let overflow = SystemOverflow()
+        defer { overflow.restore() }
+        if entries.contains(where: { $0.isOverflow || $0.obscured }) {
+            _ = await overflow.reveal(in: region)
+        }
+        guard !Task.isCancelled else { return (entries, [:]) }
+        let (divider, hidden) = boundaries?() ?? (nil, nil)
+        let live = await Task.detached(priority: .userInitiated) {
+            try? MenuReader.entries(
+                in: region,
+                dividerX: divider,
+                hiddenX: hidden,
+                access: .full,
+                remembered: entries,
+                probeUnrecordedInOverflow: probeUnrecorded,
+                onStats: onStats
+            )
+        }.value
+        guard !Task.isCancelled else { return (entries, [:]) }
+        let merged = live.map { MenuReader.mergeExpandedEntries(expanded: $0, fallback: entries) } ?? entries
+        guard captureArtwork && ScreenCaptureAccess.preflight() && !Task.isCancelled else {
+            return (merged, [:])
+        }
+        let images = await capture(merged, in: region)
+        return (merged, images)
+    }
+
     private static func positions(_ items: [MenuEntry], region: CGRect) async -> [UUID: CGRect] {
         await Task.detached(priority: .userInitiated) {
             var positions: [UUID: CGRect] = [:]

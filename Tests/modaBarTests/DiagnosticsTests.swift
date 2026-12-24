@@ -557,6 +557,7 @@ struct DiagnosticsTests {
         #expect(mainReads == 3)
     }
 
+<<<<<<< HEAD
     @Test func organizerDiagnosticsLogScansAndRedactedSnapshotFailures() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -627,5 +628,14 @@ struct DiagnosticsTests {
             AppLocale.englishString("无法定位当前屏幕的菜单栏分隔线，请稍候或将窗口移至主屏后重试。")
                 == "Couldn’t locate the menu bar divider on this display. Wait a moment or move Settings to the main display and retry."
         )
+    }
+
+    @Test func applicationEntriesCountsProbedCandidateApps() {
+        let collector = MenuScanCollector()
+        collector.setChannel(.menuBarAgent)
+        let region = CGRect(x: 0, y: 0, width: 1440, height: 32)
+        _ = MenuReader.applicationEntries([getpid(), 999_999], region: region, dividerX: nil, hiddenX: nil, collector: collector)
+        let stats = collector.finish(entries: [])
+        #expect(stats.candidateApps == 1)
     }
 }

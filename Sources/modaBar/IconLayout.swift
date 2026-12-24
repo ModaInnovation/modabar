@@ -177,13 +177,30 @@ struct IconLayout: Codable, Equatable {
     }
 
     // 去掉系统溢出按钮，并把略掉的图标按保存的次序插回收纳区。已有项目的次序不变，避免覆盖尚未同步的拖动。
-    func completed(_ entries: [MenuEntry], running: [String: pid_t]) -> [MenuEntry] {
+    func completed(_ entries: [MenuEntry], running: [String: pid_t], unseenOmitted: [MenuEntry] = []) -> [MenuEntry] {
         var result = entries.filter { !$0.isOverflow }
         let saved = keys(in: .drawer)
         for item in omitted(from: entries, running: running).reversed() {
             let following = saved.drop { $0 != item.key }.dropFirst()
             let next = following.lazy.compactMap { key in result.firstIndex { $0.key == key && $0.section == .drawer } }.first
             result.insert(item, at: next ?? result.lastIndex { $0.section == .drawer }.map { $0 + 1 } ?? 0)
+        }
+        if entries.contains(where: { $0.isOverflow || $0.obscured }), newItems != .hidden, !unseenOmitted.isEmpty {
+            let presentKeys = Set(result.map(\.key))
+            let presentBundles = Set(result.compactMap { $0.key.split(separator: "/").first.map(String.init) })
+            let presentPIDs = Set(result.map(\.pid))
+            let layoutBundles = Set(order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
+            let extras = unseenOmitted.filter { item in
+                let bundle = item.key.split(separator: "/").first.map(String.init) ?? ""
+                return !presentKeys.contains(item.key)
+                    && !presentBundles.contains(bundle)
+                    && !layoutBundles.contains(bundle)
+                    && !presentPIDs.contains(item.pid)
+            }
+            if !extras.isEmpty {
+                let insertAt = result.lastIndex { $0.section == .drawer }.map { $0 + 1 } ?? 0
+                result.insert(contentsOf: extras, at: insertAt)
+            }
         }
         return result
     }

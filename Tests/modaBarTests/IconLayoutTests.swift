@@ -105,7 +105,8 @@ struct IconLayoutTests {
         layout.order = [.drawer: bundles + ["t/live"], .visible: ["t/new"]]
         defaults.set(try JSONEncoder().encode(layout), forKey: "iconLayout.v1")
         let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
-                                      defaults: defaults, batchSyncDelay: .seconds(10))
+                                      defaults: defaults, batchSyncDelay: .seconds(10),
+                                      unseenOmittedProvider: { _, _, _ in [] })
         organizer.repository.update(entries: [overflowControl, item("t/live", x: 80, section: .drawer), item("t/new", x: 200, section: .visible)])
         #expect(organizer.displayItems.map(\.key) == bundles + ["t/live", "t/new"])
 
@@ -218,7 +219,8 @@ struct IconLayoutTests {
         layout.order = [.drawer: ["t/a", "t/b", "t/c"]]
         defaults.set(try JSONEncoder().encode(layout), forKey: "iconLayout.v1")
         let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
-                                      defaults: defaults, batchSyncDelay: .seconds(10))
+                                      defaults: defaults, batchSyncDelay: .seconds(10),
+                                      unseenOmittedProvider: { _, _, _ in [] })
         organizer.repository.update(entries: [entry("", overflow: true), entry("t/a"), entry("t/b"), entry("t/c")])
 
         organizer.enqueueMove(LayoutMove(key: "t/c", section: .drawer, before: "t/a"))

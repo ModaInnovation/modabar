@@ -423,12 +423,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         checkConflict()
         let live = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let added = live.subtracting(knownProcesses)
-        if !knownProcesses.isSubset(of: live), floatingBar.isVisible && floatingBar.model.mode == .search {
+        let exited = !knownProcesses.isSubset(of: live)
+        if exited, floatingBar.isVisible && floatingBar.model.mode == .search {
             floatingBar.model.search.removeExitedProcesses(live)
         }
         knownProcesses = live
-        if repository.removeExitedProcesses(live), floatingBar.isVisible, usingDrawer, let display = panelDisplay {
+        let removed = repository.removeExitedProcesses(live)
+        if removed, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
             showDrawer(on: display, hoverTarget: activeHover)
+        } else if exited, floatingBar.isVisible, usingDrawer, let display = panelDisplay {
+            refreshFloatingBarInPlace(on: display)
         }
         guard conflict == nil, access == .full else { return }
         if page == .menuBar && organizer.items.contains(where: { !live.contains($0.pid) }) {
@@ -448,14 +452,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 Set(candidates.filter { MenuReader.hasMenu(in: $0) })
             }.value
             guard !Task.isCancelled, MenuAccess.current() == .full else { return }
-            // 折叠时系统可能省略状态项。已整理过的应用重启后也要重新发现，即使关闭了新图标预览。
+            // 折叠时系统可能省略状态项。已整理过的应用重启以及原生 LSUIElement 应用新启动时也要重新发现。
             if #available(macOS 27, *) {
                 let known = Set(self.organizer.layout.order.values.joined().compactMap { $0.split(separator: "/").first.map(String.init) })
                 let menuApps = candidates.filter { pid in
-                    guard let app = NSRunningApplication(processIdentifier: pid), let id = app.bundleIdentifier else { return false }
-                    if known.contains(id) { return true }
-                    return self.quick.previewNew && app.activationPolicy == .accessory && app.bundleURL?.pathExtension == "app"
-                        && !id.hasPrefix("com.apple.") && !id.hasSuffix(".helper")
+                    guard let app = NSRunningApplication(processIdentifier: pid),
+                          let info = RunningAppInfo(app) else { return false }
+                    return OverflowAppDiscovery.shouldProbeLaunchedApp(info, knownBundles: known)
                 }
                 owners.formUnion(menuApps)
             }
@@ -1016,8 +1019,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                            self.shortcuts.bindings[.item(resolved.key)] != nil { break }
                         match = resolved
                     } else if let entry, entry.omitted {
-                        let matches = result.entries.filter { $0.key == entry.key }
-                        match = matches.count == 1 ? matches[0] : nil
+                        match = entry.resolveOmittedTarget(in: result.entries)
                     } else {
                         match = entry.flatMap { $0.drawerTarget(in: result.entries, section: $0.section) }
                     }
@@ -1291,19 +1293,53 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let region = display.quartzBar(primaryTop: primary.frame.maxY)
             let prior = self.repository.entries
             let result = await Task.detached(priority: .userInitiated) {
-                try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: scope, remembered: prior) { stats in
+                try? MenuReader.entries(
+                    in: region,
+                    dividerX: boundary,
+                    hiddenX: hidden,
+                    access: scope,
+                    remembered: prior,
+                    probeUnrecordedInOverflow: refresh && scope == .full
+                ) { stats in
                     DiagnosticsCenter.shared.recordScan(stats, source: refresh ? "readPanel.refresh" : "readPanel")
                 }
             }.value
             guard !Task.isCancelled, self.readGeneration == generation else { return }
             var images: [UUID: MenuArtwork] = [:]
-            if refresh, scope == .full, self.organizer.usesOriginals, let result {
-                images = await MenuArtwork.recapture(result, in: region, revealOverflow: true)
-                guard !Task.isCancelled, self.readGeneration == generation else { return }
+            var finalResult = result
+            if refresh, scope == .full, let entries = result, !entries.isEmpty {
+                if entries.contains(where: { $0.isOverflow || $0.obscured }) {
+                    let expanded = await MenuArtwork.recaptureExpanded(
+                        entries,
+                        in: region,
+                        boundaries: { [weak self] in
+                            guard let self else { return (nil, nil) }
+                            self.strip.syncOrder()
+                            return (
+                                display.anchorX(self.strip.markerFrame, displays: self.displays),
+                                display.anchorX(self.strip.hiddenFrame, displays: self.displays)
+                            )
+                        },
+                        probeUnrecorded: true,
+                        captureArtwork: self.organizer.usesOriginals,
+                        onStats: { stats in
+                            DiagnosticsCenter.shared.recordScan(stats, source: "readPanel.refresh.expanded")
+                        }
+                    )
+                    guard !Task.isCancelled, self.readGeneration == generation else { return }
+                    finalResult = await self.organizer.supplementFromWidestDisplay(expanded.entries, source: display)
+                    images = expanded.images
+                } else if self.organizer.usesOriginals {
+                    images = await MenuArtwork.capture(entries, in: region)
+                    guard !Task.isCancelled, self.readGeneration == generation else { return }
+                }
             }
             if refresh { self.strip.setFolded(true) }
             guard scope == MenuAccess.current() else { self.refreshAccess(); return }
-            if let result, !result.isEmpty {
+            if let result = finalResult, !result.isEmpty {
+                if scope == .full && refresh && self.organizer.configured {
+                    self.organizer.persistDiscoveredInOverflow(result, applyDefault: true)
+                }
                 let items = self.organizer.layout.resolved(result)
                 if scope == .full && refresh {
                     self.repository.update(entries: items, images: self.organizer.usesOriginals ? images : [:], includesHidden: true)
