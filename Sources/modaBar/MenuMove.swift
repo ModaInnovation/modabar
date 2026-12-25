@@ -133,14 +133,18 @@ extension LayoutMove {
         guard region.contains(start), region.contains(end),
               !item.obscured,
               // 溢出区刚展开时，图标还在移动，按坐标暂时查不到它。
-              await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(700), pollInterval: .milliseconds(60),
-                                                      condition: { item.containsTarget(at: start) }),
+              await InteractionEngine.waitUntil(timeout: .milliseconds(700), pollInterval: .milliseconds(60),
+                                                condition: { await item.containsTargetOffMain(at: start, timeout: .milliseconds(250)) }),
               // 等待期间用户可能已开始操作鼠标。
               !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
               let source = CGEventSource(stateID: .combinedSessionState) else { return false }
-        var owner: pid_t = 0
-        guard AXUIElementGetPid(item.element, &owner) == .success, owner == item.pid,
-              let app = NSRunningApplication(processIdentifier: owner), !app.isTerminated else { return false }
+        let owner = await AX.runOffMain(timeout: .milliseconds(200)) { () -> pid_t? in
+            AX.setTimeout(item.element, seconds: 0.15)
+            var pid: pid_t = 0
+            return AXUIElementGetPid(item.element, &pid) == .success ? pid : nil
+        } ?? nil
+        guard owner == item.pid, !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
+              let app = NSRunningApplication(processIdentifier: item.pid), !app.isTerminated else { return false }
         let pointer = CGEvent(source: nil)?.location
         func send(_ type: CGEventType, _ point: CGPoint) {
             let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)

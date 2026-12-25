@@ -68,23 +68,78 @@ struct MenuClickIntent {
 @MainActor
 final class SystemOverflow {
     private var opened: CGRect?
+    private var restoreTask: Task<Void, Never>?
+    private var generation: UInt64 = 0
+    private let accessProvider: () -> MenuAccess
+    private let isExpandedProbe: @Sendable (CGRect) async -> Bool?
+    private let toggleControl: @Sendable (CGRect) async -> Bool
+    private let settleDelay: Duration
+
+    var hasPendingRestoreForTesting: Bool { restoreTask != nil }
+
+    init(
+        accessProvider: @escaping () -> MenuAccess = { MenuAccess.current() },
+        isExpandedProbe: @escaping @Sendable (CGRect) async -> Bool? = { region in
+            await AX.runOffMain(timeout: .milliseconds(500)) {
+                MenuReader.overflow(in: region)?.overflowExpanded
+            } ?? nil
+        },
+        toggleControl: @escaping @Sendable (CGRect) async -> Bool = { region in
+            await AX.runOffMain(timeout: .milliseconds(700)) {
+                guard let control = MenuReader.overflow(in: region) else { return false }
+                return control.activate(timeout: 0.45)
+            } == true
+        },
+        settleDelay: Duration = .milliseconds(230)
+    ) {
+        self.accessProvider = accessProvider
+        self.isExpandedProbe = isExpandedProbe
+        self.toggleControl = toggleControl
+        self.settleDelay = settleDelay
+    }
 
     func reveal(in region: CGRect) async -> Bool {
-        guard !Task.isCancelled, MenuAccess.current() == .full,
-              let control = MenuReader.overflow(in: region) else { return false }
-        if control.overflowExpanded { return true }
-        guard control.activate() else { return false }
+        generation &+= 1
+        let activeGeneration = generation
+        if let pending = restoreTask {
+            pending.cancel()
+            restoreTask = nil
+            await pending.value
+        }
+        guard !Task.isCancelled, generation == activeGeneration, accessProvider() == .full else { return false }
+        guard let expanded = await isExpandedProbe(region) else { return false }
+        guard !Task.isCancelled, generation == activeGeneration, accessProvider() == .full else { return false }
+        if expanded { return true }
+        let activated = await toggleControl(region)
+        guard !Task.isCancelled, generation == activeGeneration, activated else { return false }
         opened = region
-        try? await Task.sleep(for: .milliseconds(230))
-        return !Task.isCancelled && MenuReader.overflow(in: region)?.overflowExpanded == true
+        try? await Task.sleep(for: settleDelay)
+        guard !Task.isCancelled, generation == activeGeneration, accessProvider() == .full else { return false }
+        return await isExpandedProbe(region) == true
     }
 
     func restore() {
         guard let region = opened else { return }
         opened = nil
-        guard MenuAccess.current() == .full, let control = MenuReader.overflow(in: region),
-              control.overflowExpanded else { return }
-        _ = control.activate()
+        generation &+= 1
+        let restoreGeneration = generation
+        restoreTask?.cancel()
+        restoreTask = nil
+        guard accessProvider() == .full else { return }
+        let access = accessProvider
+        let probe = isExpandedProbe
+        let toggle = toggleControl
+        restoreTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.generation == restoreGeneration {
+                    self.restoreTask = nil
+                }
+            }
+            guard !Task.isCancelled, (self.map { $0.generation == restoreGeneration } ?? true), access() == .full else { return }
+            guard await probe(region) == true else { return }
+            guard !Task.isCancelled, (self.map { $0.generation == restoreGeneration } ?? true), access() == .full else { return }
+            _ = await toggle(region)
+        }
     }
 }
 
@@ -230,7 +285,7 @@ enum MenuClick {
         guard region.contains(point) else { return MenuClickOutcome(sent: false, failureReason: "outsideRegion") }
         guard MenuAccess.current() == .full else { return MenuClickOutcome(sent: false, failureReason: "accessDenied") }
         let tracking = MenuTracking(pid: item.pid, region: region)
-        var check = await Task.detached(priority: .userInitiated) { item.verifyTarget(at: point) }.value
+        var check = await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) ?? .hitTestFailed(AXError.cannotComplete.rawValue)
         if waitForTarget, check != .matched, check.isTransientForOverflow {
             let deadline = ProcessInfo.processInfo.systemUptime + 0.36
             while !Task.isCancelled
@@ -246,7 +301,7 @@ enum MenuClick {
                 guard NSEvent.pressedMouseButtons == 0, !NSEvent.modifierFlags.contains(.command) else {
                     return MenuClickOutcome(sent: false, failureReason: "cgEventRejected")
                 }
-                check = await Task.detached(priority: .userInitiated) { item.verifyTarget(at: point) }.value
+                check = await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) ?? .hitTestFailed(AXError.cannotComplete.rawValue)
                 if check == .matched || !check.isTransientForOverflow { break }
             }
         }

@@ -62,17 +62,15 @@ final class MenuOrganizer: ObservableObject {
 
     var didChangeArtwork: (() -> Void)?
     var didChangeUnseenOmitted: (() -> Void)?
+    var onAccessRevoked: (() -> Void)?
+    @Published private(set) var activeTopology: DisplayTopology
     @Published private(set) var layout: IconLayout {
         didSet {
             updateHiddenDivider()
             refreshUnseenOmitted()
         }
     }
-    private static let storageKey = "iconLayout.v1"
-    private static let previousKey = "previousLayout.v1"
-    private static let originalKey = "originalLayout.v1"
     private static let manualHiddenKey = "manualHidden.v1"
-    private static let checkpointKey = "confirmedLayout.v1"
     @Published private(set) var previous: IconLayout?
     @Published private(set) var original: IconLayout?
     @Published private(set) var checkpoint: IconLayout?
@@ -104,6 +102,7 @@ final class MenuOrganizer: ObservableObject {
         defaults: UserDefaults = .standard,
         batchSyncDelay: Duration = .milliseconds(600),
         diagnostics: DiagnosticsCenter = .shared,
+        initialTopology: DisplayTopology? = nil,
         unseenOmittedProvider: @escaping @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
             OverflowAppDiscovery.unseenOmitted(entries: $0, layout: $1, runningApps: $2)
         },
@@ -112,27 +111,22 @@ final class MenuOrganizer: ObservableObject {
         self.unseenOmittedProvider = unseenOmittedProvider
         let resolvedPreferences = preferences ?? PreferencesStore(defaults: defaults)
         let resolvedRepository = repository ?? MenuBarRepository()
+        let topology = initialTopology ?? DisplayTopology.current(for: Display.current())
         self.preferences = resolvedPreferences
         self.repository = resolvedRepository
         self.defaults = defaults
         self.diagnostics = diagnostics
         self.batchSyncDelay = batchSyncDelay
         self.accessProvider = accessProvider
+        self.activeTopology = topology
 
-        func load(_ key: String) -> IconLayout? {
-            guard let data = defaults.data(forKey: key),
-                  let saved = try? JSONDecoder().decode(IconLayout.self, from: data) else { return nil }
-            var layout = saved
-            layout.removeTransientItems()
-            if layout != saved, let cleaned = try? JSONEncoder().encode(layout) { defaults.set(cleaned, forKey: key) }
-            return layout
-        }
-        let last = load(Self.previousKey)
-        let first = load(Self.originalKey)
+        resolvedPreferences.migrateLegacyLayoutsIfNeeded()
+        let last = resolvedPreferences.iconLayout(for: topology, slot: .previous)
+        let first = resolvedPreferences.iconLayout(for: topology, slot: .original)
         previous = last
         original = first
-        checkpoint = load(Self.checkpointKey)
-        layout = load(Self.storageKey) ?? last ?? first ?? IconLayout()
+        checkpoint = resolvedPreferences.iconLayout(for: topology, slot: .checkpoint)
+        layout = resolvedPreferences.iconLayout(for: topology, slot: .current) ?? last ?? first ?? IconLayout()
 
         repositoryCancellable = resolvedRepository.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -159,7 +153,10 @@ final class MenuOrganizer: ObservableObject {
     var configured: Bool { !layout.order.isEmpty }
     var canUndo: Bool { canUndoOrder || batchQueue.canUndoLocally || previous != nil }
     // 拖到被系统略掉的图标前面时，同步队列里没有那个图标，先记下位置，拖动成功后再存进布局。
-    private var omittedTargets: [String: String] = [:]
+    private(set) var omittedTargets: [String: String] = [:]
+    private var omittedTargetsUndo: [[String: String]] = []
+    private(set) var pendingTopologyRestoreKeys: Set<String> = []
+    var needsTopologyRestore: Bool { !pendingTopologyRestoreKeys.isEmpty }
     private var orderUndo: [(before: IconLayout, after: IconLayout)] = []
     var canUndoOrder: Bool { orderUndo.last.map { $0.after.order == layout.order } ?? false }
     var isSyncing: Bool {
@@ -172,16 +169,60 @@ final class MenuOrganizer: ObservableObject {
     }
 
     private func save(before: IconLayout? = nil) {
-        guard let data = try? JSONEncoder().encode(layout) else { return }
-        if let before, before != layout, let backup = try? JSONEncoder().encode(before) {
+        if let before, before != layout {
             previous = before
-            defaults.set(backup, forKey: Self.previousKey)
+            preferences.saveIconLayout(before, for: activeTopology, slot: .previous, mirrorLegacy: true)
         }
         if original == nil, configured {
             original = layout
-            defaults.set(data, forKey: Self.originalKey)
+            preferences.saveIconLayout(layout, for: activeTopology, slot: .original, mirrorLegacy: true)
         }
-        defaults.set(data, forKey: Self.storageKey)
+        preferences.saveIconLayout(layout, for: activeTopology, slot: .current, mirrorLegacy: true)
+    }
+
+    nonisolated static func topologyDiffKeys(from prior: IconLayout, to next: IconLayout) -> Set<String> {
+        guard prior != next else { return [] }
+        var keys = prior.arranged.union(next.arranged)
+        let allKeys = Set(prior.order.values.joined()).union(next.order.values.joined())
+        for key in allKeys where prior.section(of: key) != next.section(of: key) {
+            keys.insert(key)
+        }
+        for section in MenuSection.allCases where prior.keys(in: section) != next.keys(in: section) {
+            let shared = Set(prior.keys(in: section)).intersection(next.keys(in: section))
+            keys.formUnion(shared)
+        }
+        return keys
+    }
+
+    @discardableResult
+    func switchTopology(to next: DisplayTopology) -> Bool {
+        guard next != activeTopology else { return false }
+        discardAndCancel()
+        omittedTargets.removeAll()
+        omittedTargetsUndo.removeAll()
+        orderUndo.removeAll()
+        lastCollapsedSignature = nil
+        expandedSnapshotReady = false
+        let priorLayout = layout
+        activeTopology = next
+        previous = preferences.iconLayout(for: next, slot: .previous)
+        original = preferences.iconLayout(for: next, slot: .original)
+        checkpoint = preferences.iconLayout(for: next, slot: .checkpoint)
+        if let saved = preferences.iconLayout(for: next, slot: .current) {
+            layout = saved
+            preferences.saveIconLayout(saved, for: next, slot: .current, mirrorLegacy: true)
+        } else if !priorLayout.order.isEmpty {
+            layout = priorLayout
+            original = priorLayout
+            preferences.saveIconLayout(priorLayout, for: next, slot: .original, mirrorLegacy: true)
+            preferences.saveIconLayout(priorLayout, for: next, slot: .current, mirrorLegacy: true)
+        } else {
+            layout = IconLayout()
+        }
+        pendingTopologyRestoreKeys.formUnion(Self.topologyDiffKeys(from: priorLayout, to: layout))
+        updateHiddenDivider()
+        refreshUnseenOmitted()
+        return true
     }
 
     func cancel() {
@@ -197,6 +238,8 @@ final class MenuOrganizer: ObservableObject {
         busy = false
         message = ""
         syncState = .idle
+        omittedTargets.removeAll()
+        omittedTargetsUndo.removeAll()
         restoreStripIfNeeded()
         batchQueue.syncBaseline(repository.entries)
     }
@@ -220,6 +263,25 @@ final class MenuOrganizer: ObservableObject {
         unseenDiscoveryGeneration += 1
         cachedUnseenOmitted = []
         expandedSnapshotReady = false
+        omittedTargets.removeAll()
+        omittedTargetsUndo.removeAll()
+        pendingTopologyRestoreKeys.removeAll()
+        orderUndo.removeAll()
+        repository.clear()
+        batchQueue.syncBaseline([])
+    }
+
+    func clearOnAccessRevoked() {
+        discardAndCancel()
+        unseenDiscoveryTask?.cancel()
+        unseenDiscoveryTask = nil
+        unseenDiscoveryGeneration += 1
+        cachedUnseenOmitted = []
+        expandedSnapshotReady = false
+        omittedTargets.removeAll()
+        omittedTargetsUndo.removeAll()
+        pendingTopologyRestoreKeys.removeAll()
+        orderUndo.removeAll()
         repository.clear()
         batchQueue.syncBaseline([])
     }
@@ -618,9 +680,9 @@ final class MenuOrganizer: ObservableObject {
         let usesAgent = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").isEmpty
         let wideDivider = usesAgent ? nil : wider.anchorX(strip.markerFrame ?? strip.anchorFrame, displays: screens)
         let wideHidden = usesAgent ? nil : MenuSection.validHidden(wider.anchorX(strip.hiddenFrame, displays: screens), leftOf: wideDivider)
-        let wideEntries = await Task.detached(priority: .userInitiated) {
+        let wideEntries = await AX.runOffMain(timeout: .seconds(4)) {
             try? MenuReader.entries(in: wideRegion, dividerX: wideDivider, hiddenX: wideHidden, access: .full)
-        }.value
+        } ?? nil
         guard !Task.isCancelled, let wideEntries, !wideEntries.isEmpty else { return entries }
         return MenuReader.mergeSupplementaryEntries(primary: entries, supplementary: wideEntries)
     }
@@ -641,9 +703,10 @@ final class MenuOrganizer: ObservableObject {
         let hiddenFrame = strip.hiddenFrame
         let markerVisible = strip.markerVisible
         let hiddenVisible = strip.hiddenVisible
-        guard MenuAccess.current() == .full else {
+        guard accessProvider() == .full else {
             recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
                                   anchorFrame: anchorFrame, markerFrame: markerFrame)
+            onAccessRevoked?()
             return nil
         }
         guard expanded ? strip.showingAll : !strip.showingAll else {
@@ -680,7 +743,7 @@ final class MenuOrganizer: ObservableObject {
         }
         if expanded {
             let remembered = probeUnrecorded ? repository.entries : []
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await AX.runOffMain(timeout: .seconds(4)) {
                 Self.scanExpandedDisplays(
                     screens: screens,
                     anchorFrame: anchorFrame,
@@ -719,10 +782,16 @@ final class MenuOrganizer: ObservableObject {
                         )
                     }
                 )
-            }.value
+            }
             guard !Task.isCancelled else { return nil }
-            guard MenuAccess.current() == .full else {
+            guard accessProvider() == .full else {
                 recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
+                                      anchorFrame: anchorFrame, markerFrame: markerFrame)
+                onAccessRevoked?()
+                return nil
+            }
+            guard let outcome else {
+                recordSnapshotFailure(reason: "axTimeout", source: source, screens: screens,
                                       anchorFrame: anchorFrame, markerFrame: markerFrame)
                 return nil
             }
@@ -798,7 +867,7 @@ final class MenuOrganizer: ObservableObject {
         let remembered = repository.entries
         let candidates = Self.candidateDisplays(screens: screens, anchorFrame: anchorFrame)
         let searchDisplays = isModern ? Array(candidates.prefix(1)) : candidates
-        let outcome = await Task.detached(priority: .userInitiated) { () -> ExpandedSnapshotResult? in
+        let outcome = await AX.runOffMain(timeout: .seconds(4)) { () -> ExpandedSnapshotResult? in
             for display in searchDisplays {
                 let region = display.quartzBar(primaryTop: primaryTop)
                 let divider = display.anchorX(anchorFrame, displays: screens)
@@ -817,11 +886,12 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             return nil
-        }.value
+        } ?? nil
         guard !Task.isCancelled else { return nil }
-        guard MenuAccess.current() == .full else {
+        guard accessProvider() == .full else {
             recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
                                   anchorFrame: anchorFrame, markerFrame: markerFrame)
+            onAccessRevoked?()
             return nil
         }
         guard let result = outcome else {
@@ -852,7 +922,7 @@ final class MenuOrganizer: ObservableObject {
     /// Ensures the organizer canvas has live items when first shown.
     /// If the repository already holds cached entries, displays them immediately at 0ms.
     func prepareCanvas() {
-        guard MenuAccess.current() == .full else { return }
+        guard accessProvider() == .full else { onAccessRevoked?(); return }
         if !repository.entries.isEmpty && !batchQueue.isDirty {
             batchQueue.syncBaseline(repository.entries)
         }
@@ -914,6 +984,11 @@ final class MenuOrganizer: ObservableObject {
                 self.layout.merge(entries, applyDefault: false)
             }
             self.save(before: adopt ? before : nil)
+            self.omittedTargets.removeAll()
+            self.omittedTargetsUndo.removeAll()
+            if adopt && !entries.contains(where: \.isOverflow) {
+                self.pendingTopologyRestoreKeys.removeAll()
+            }
             if adopt || self.checkpoint == nil { self.confirm(entries) }
             self.syncState = .idle
             await self.show(entries, revealOverflow: revealOverflow, precaptured: precaptured)
@@ -975,9 +1050,8 @@ final class MenuOrganizer: ObservableObject {
         var snapshot = layout
         snapshot.adopt(entries)
         snapshot.arranged.formUnion(entries.filter(\.canMove).map(\.key))
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
         checkpoint = snapshot
-        defaults.set(data, forKey: Self.checkpointKey)
+        preferences.saveIconLayout(snapshot, for: activeTopology, slot: .checkpoint, mirrorLegacy: true)
     }
 
     private func artworkRegion(for entries: [MenuEntry] = []) -> CGRect? {
@@ -994,8 +1068,9 @@ final class MenuOrganizer: ObservableObject {
 
     // 打开面板时只读取当前可见的状态项。短时间重复悬停共用快照，不展开原生栏或轮询屏幕。
     func refreshVisibleArtwork(in region: CGRect? = nil) {
-        guard usesOriginals, !busy, !items.isEmpty, MenuAccess.current() == .full,
-              let region = region ?? artworkRegion(for: items) else { return }
+        guard usesOriginals, !busy, !items.isEmpty else { return }
+        guard accessProvider() == .full else { onAccessRevoked?(); return }
+        guard let region = region ?? artworkRegion(for: items) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let lastArtworkRequest, lastArtworkRequest.region == region, now - lastArtworkRequest.time < 5 { return }
         lastArtworkRequest = (region, now)
@@ -1005,8 +1080,9 @@ final class MenuOrganizer: ObservableObject {
         artworkTask = Task { [weak self] in
             let fresh = await MenuArtwork.recapture(entries, in: region)
             guard let self, !Task.isCancelled, self.usesOriginals, !self.busy,
-                  self.repository.snapshotVersion == version, MenuAccess.current() == .full,
-                  ScreenCaptureAccess.preflight(), !fresh.isEmpty else { return }
+                  self.repository.snapshotVersion == version else { return }
+            guard self.accessProvider() == .full else { self.onAccessRevoked?(); return }
+            guard ScreenCaptureAccess.preflight(), !fresh.isEmpty else { return }
             self.repository.mergeArtwork(fresh)
             self.didChangeArtwork?()
         }
@@ -1046,9 +1122,9 @@ final class MenuOrganizer: ObservableObject {
             return
         }
         var move = move
-        omittedTargets[move.key] = nil
+        var nextOmittedTarget: String?
         if let before = move.before, let index = displayItems.firstIndex(where: { $0.key == before && $0.omitted }) {
-            omittedTargets[move.key] = before
+            nextOmittedTarget = before
             let next = displayItems[index...].first { !$0.omitted && $0.canMove && $0.section == move.section }
             move = LayoutMove(key: move.key, section: move.section, before: next?.key)
         }
@@ -1059,6 +1135,8 @@ final class MenuOrganizer: ObservableObject {
             batchQueue.syncBaseline(repository.entries)
         }
         guard let updated = batchQueue.enqueue(move) else { return }
+        omittedTargetsUndo.append(omittedTargets)
+        omittedTargets[move.key] = nextOmittedTarget
         message = ""
         repository.applyOptimisticEntries(updated)
         let count = batchQueue.pendingCount
@@ -1068,6 +1146,8 @@ final class MenuOrganizer: ObservableObject {
         } else {
             batchSyncTask?.cancel()
             batchSyncTask = nil
+            omittedTargets.removeAll()
+            omittedTargetsUndo.removeAll()
             syncState = .idle
         }
     }
@@ -1134,9 +1214,12 @@ final class MenuOrganizer: ObservableObject {
             }
             let count = batchQueue.pendingCount
             if count > 0 {
+                omittedTargets = omittedTargetsUndo.popLast() ?? [:]
                 syncState = .pending(count: count)
                 scheduleBatchSync()
             } else {
+                omittedTargets.removeAll()
+                omittedTargetsUndo.removeAll()
                 syncState = .idle
                 message = ""
             }
@@ -1155,6 +1238,8 @@ final class MenuOrganizer: ObservableObject {
         if !restored.isEmpty {
             repository.applyOptimisticEntries(restored)
         }
+        omittedTargets.removeAll()
+        omittedTargetsUndo.removeAll()
         syncState = .idle
         message = ""
     }
@@ -1229,6 +1314,7 @@ final class MenuOrganizer: ObservableObject {
             for move in diff {
                 guard !Task.isCancelled else { return }
                 if move.matches(entries) {
+                    self.omittedTargets[move.key] = nil
                     completed += 1
                     self.syncState = .syncing(completed: completed, total: total)
                     continue
@@ -1279,6 +1365,8 @@ final class MenuOrganizer: ObservableObject {
             self.batchQueue.rebaseBaseline(entries)
             let remainingDiff = self.batchQueue.pendingDiffMoves()
             if remainingDiff.isEmpty {
+                self.omittedTargets.removeAll()
+                self.omittedTargetsUndo.removeAll()
                 self.syncState = .idle
                 await self.show(entries)
             } else {
@@ -1297,7 +1385,12 @@ final class MenuOrganizer: ObservableObject {
         to section: MenuSection,
         finished: @escaping @MainActor (Bool, String?) -> Void
     ) {
-        guard !busy, MenuAccess.current() == .full else {
+        guard !busy else {
+            finished(false, tr("当前正在整理或未授权，请稍后重试。"))
+            return
+        }
+        guard accessProvider() == .full else {
+            onAccessRevoked?()
             finished(false, tr("当前正在整理或未授权，请稍后重试。"))
             return
         }
@@ -1364,17 +1457,29 @@ final class MenuOrganizer: ObservableObject {
             guard let geometry = geometry(for: result),
                   !result.contains(where: { $0.obscured && ($0.key == move.key || $0.key == move.before) }),
                   await MenuDrag.perform(move, entries: result, geometry: geometry) else { break }
-            // Condition-poll until the move is reflected instead of always sleeping 540ms.
+            // Condition-poll off main until the move is reflected instead of blocking MainActor or sleeping 540ms.
             var latest: [MenuEntry]?
-            let matched = await InteractionEngine.waitUntilOnMain(
-                timeout: .milliseconds(560),
-                pollInterval: .milliseconds(60),
-                initialDelay: .milliseconds(80)
-            ) {
-                // 图标跨过分隔线后，分隔线自己也会移动，必须用最新位置判断分区。
-                guard let current = try? self.geometry(for: result)?.read() else { return false }
-                latest = current
-                return move.matches(current)
+            var matched = false
+            if !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(80))
+                let clock = ContinuousClock()
+                let deadline = clock.now.advanced(by: .milliseconds(560))
+                while !Task.isCancelled {
+                    // 图标跨过分隔线后，分隔线自己也会移动，必须用最新位置判断分区。
+                    if let geom = self.geometry(for: result),
+                       let current = await AX.runOffMain(timeout: .milliseconds(450), { try? geom.read() }) ?? nil {
+                        latest = current
+                        if move.matches(current) {
+                            matched = true
+                            break
+                        }
+                    }
+                    let now = clock.now
+                    guard now < deadline else { break }
+                    let step = min(.milliseconds(60), now.duration(to: deadline))
+                    guard step > .zero else { break }
+                    try? await Task.sleep(for: step)
+                }
             }
             if matched, let latest {
                 result = latest
@@ -1432,6 +1537,9 @@ final class MenuOrganizer: ObservableObject {
             target.merge(entries, applyDefault: false)
             target.newItems = before.newItems
             self.layout = target
+            self.omittedTargets.removeAll()
+            self.omittedTargetsUndo.removeAll()
+            self.pendingTopologyRestoreKeys.removeAll()
             self.save(before: before)
             self.confirm(entries)
             self.syncState = .idle
@@ -1464,13 +1572,16 @@ final class MenuOrganizer: ObservableObject {
 
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
     func restore(owners: Set<pid_t>?, editing: Bool = false, forceExpand: Bool = false, finished: @escaping @MainActor () -> Void) {
-        guard !busy, MenuAccess.current() == .full else { finished(); return }
+        guard !busy else { finished(); return }
+        guard accessProvider() == .full else { onAccessRevoked?(); finished(); return }
         restoreGeneration += 1
         let restoreRevision = restoreGeneration
         start { [weak self] revision in
             guard let self else { return }
-            if forceExpand { self.lastCollapsedSignature = nil }
-            let silently = Self.shouldAttemptSilentRestore(folded: self.strip.folded, editing: editing, forceExpand: forceExpand)
+            let forcedKeys = self.pendingTopologyRestoreKeys
+            let shouldForceExpand = forceExpand || !forcedKeys.isEmpty
+            if shouldForceExpand { self.lastCollapsedSignature = nil }
+            let silently = Self.shouldAttemptSilentRestore(folded: self.strip.folded, editing: editing, forceExpand: shouldForceExpand)
             defer {
                 if self.generation == revision {
                     self.restoreStripIfNeeded()
@@ -1526,7 +1637,7 @@ final class MenuOrganizer: ObservableObject {
             let ordered = MenuSection.allCases.flatMap { desired.keys(in: $0).reversed() }
             for key in ordered where keys.contains(key) && !Task.isCancelled {
                 let added = self.layout.section(of: key) == nil
-                guard added || desired.arranged.contains(key),
+                guard added || desired.arranged.contains(key) || forcedKeys.contains(key),
                       let current = entries.first(where: { $0.key == key && $0.canMove }),
                       let move = desired.placement(of: key, available: Set(entries.filter(\.canMove).map(\.key))) else { continue }
                 let classify = added && self.newItems != nil && !current.isSystem
@@ -1540,9 +1651,11 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             guard !Task.isCancelled else { return }
+            self.pendingTopologyRestoreKeys.subtract(forcedKeys)
             self.save()
             let images = await self.cacheDrawer(entries, editing: editing)
-            guard !Task.isCancelled, MenuAccess.current() == .full else { return }
+            guard !Task.isCancelled else { return }
+            guard self.accessProvider() == .full else { self.onAccessRevoked?(); return }
             if !editing && !fresh.isEmpty {
                 let added = entries.filter { fresh.contains($0.key) && $0.section == .drawer }
                 let ids = Set(added.map(\.id))
@@ -1587,7 +1700,8 @@ final class MenuOrganizer: ObservableObject {
 
     private func needsRestore(_ entries: [MenuEntry], owners: Set<pid_t>?, runningBundles: Set<String>, stable: Bool) -> Bool {
         RestoreDecision.needsRestore(entries, knownEntries: repository.entries, layout: layout, owners: owners,
-                                     runningBundles: runningBundles, stableCollapsed: stable)
+                                     runningBundles: runningBundles, stableCollapsed: stable,
+                                     forcedKeys: pendingTopologyRestoreKeys)
     }
 
     private func collapsedSignature(_ entries: [MenuEntry], probeOwners: Set<pid_t>) -> String {
@@ -1606,7 +1720,7 @@ final class MenuOrganizer: ObservableObject {
         let items = entries.map {
             "\($0.pid):\($0.key):\($0.section.rawValue):\($0.alwaysHidden):\($0.obscured):\(Int($0.frame.minX.rounded()))"
         }.joined(separator: ",")
-        return "\(displays)|\(processes)|\(savedLayout)|\(items)"
+        return "\(activeTopology.rawValue)|\(displays)|\(processes)|\(savedLayout)|\(items)"
     }
 
     private func runningBundles(probeOwners: Set<pid_t>) -> Set<String> {

@@ -102,6 +102,44 @@ enum StatModule: String, CaseIterable {
     }
 }
 
+enum DisplayTopology: String, CaseIterable, Codable, Hashable, Sendable {
+    case builtIn
+    case external
+
+    var title: String {
+        switch self {
+        case .builtIn: tr("内建屏布局")
+        case .external: tr("外接屏布局")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .builtIn: "laptopcomputer"
+        case .external: "display"
+        }
+    }
+
+    static func current(for displays: [Display]) -> DisplayTopology {
+        displays.contains(where: { !$0.builtIn }) ? .external : .builtIn
+    }
+}
+
+struct TopologyLayouts: Codable, Equatable {
+    var layouts: [DisplayTopology: IconLayout] = [:]
+
+    subscript(_ topology: DisplayTopology) -> IconLayout? {
+        get { layouts[topology] }
+        set { layouts[topology] = newValue }
+    }
+
+    mutating func removeTransientItems() {
+        for topology in DisplayTopology.allCases {
+            layouts[topology]?.removeTransientItems()
+        }
+    }
+}
+
 struct LayoutMove: Equatable {
     let key: String
     let section: MenuSection

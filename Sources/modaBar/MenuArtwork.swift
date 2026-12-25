@@ -83,9 +83,9 @@ struct MenuArtwork {
         if revealOverflow && entries.contains(where: \.obscured) {
             _ = await overflow.reveal(in: region)
         }
-        guard !Task.isCancelled, let live = await Task.detached(priority: .userInitiated, operation: {
+        guard !Task.isCancelled, let live = await AX.runOffMain(timeout: .seconds(4), {
             try? MenuReader.entries(in: region, dividerX: nil, access: .full)
-        }).value, !Task.isCancelled else { return [:] }
+        }) ?? nil, !Task.isCancelled else { return [:] }
         let images = await capture(live, in: region)
         var snapshot = DrawerSnapshot()
         snapshot.update(live, images: images)
@@ -114,7 +114,7 @@ struct MenuArtwork {
         }
         guard !Task.isCancelled else { return (entries, [:]) }
         let (divider, hidden) = boundaries?() ?? (nil, nil)
-        let live = await Task.detached(priority: .userInitiated) {
+        let live = await AX.runOffMain(timeout: .seconds(4)) {
             try? MenuReader.entries(
                 in: region,
                 dividerX: divider,
@@ -124,7 +124,7 @@ struct MenuArtwork {
                 probeUnrecordedInOverflow: probeUnrecorded,
                 onStats: onStats
             )
-        }.value
+        } ?? nil
         guard !Task.isCancelled else { return (entries, [:]) }
         let merged = live.map { MenuReader.mergeExpandedEntries(expanded: $0, fallback: entries) } ?? entries
         guard captureArtwork && ScreenCaptureAccess.preflight() && !Task.isCancelled else {
@@ -135,7 +135,7 @@ struct MenuArtwork {
     }
 
     private static func positions(_ items: [MenuEntry], region: CGRect) async -> [UUID: CGRect] {
-        await Task.detached(priority: .userInitiated) {
+        await AX.runOffMain(timeout: .seconds(2)) {
             var positions: [UUID: CGRect] = [:]
             let overflow = MenuReader.overflow(in: region)
             for item in items {
@@ -147,7 +147,7 @@ struct MenuArtwork {
                 positions[item.id] = rect
             }
             return positions
-        }.value
+        } ?? [:]
     }
 
     static func pixelRect(_ rect: CGRect, in area: CGRect, scale: CGFloat) -> CGRect {
