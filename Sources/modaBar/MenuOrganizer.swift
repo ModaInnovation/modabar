@@ -630,7 +630,8 @@ final class MenuOrganizer: ObservableObject {
         owners: Set<pid_t> = [],
         source: String,
         allowReadOnlyFallback: Bool = false,
-        probeUnrecorded: Bool = false
+        probeUnrecorded: Bool = false,
+        allowRecompact: Bool = true
     ) async -> SnapshotOutcome? {
         guard !Task.isCancelled else { return nil }
         strip.syncOrder()
@@ -721,6 +722,41 @@ final class MenuOrganizer: ObservableObject {
             }
             lastSnapshotFailureReason = nil
             lastScanDisplayID = result.display.id
+            if !result.isDegraded && !result.entries.contains(where: \.isOverflow) {
+                let markerX = result.display.anchorX(strip.markerFrame, displays: screens)
+                let anchorX = result.display.anchorX(strip.anchorFrame, displays: screens)
+                let trapped = StatusStrip.trappedItemCount(entries: result.entries, markerX: markerX, anchorX: anchorX)
+                let split = trapped > 0 || strip.hasTrappedGap()
+                strip.recordObservedSplit(trappedCount: trapped, split: split)
+                if split && allowRecompact {
+                    if strip.recompactIfNeeded(
+                        around: .anchor,
+                        displays: screens,
+                        now: ProcessInfo.processInfo.systemUptime
+                    ) {
+                        diagnostics.log(
+                            category: "strip",
+                            event: "strip_recompacted",
+                            fields: [
+                                "reference": RecompactReference.anchor.rawValue,
+                                "source": source,
+                                "trappedCount": String(trapped),
+                            ]
+                        )
+                        await waitForBarStabilization(timeout: .milliseconds(500), initialDelay: .milliseconds(60))
+                        return await snapshot(
+                            expanded: true,
+                            owners: owners,
+                            source: source,
+                            allowReadOnlyFallback: allowReadOnlyFallback,
+                            probeUnrecorded: probeUnrecorded,
+                            allowRecompact: false
+                        )
+                    }
+                } else if !split {
+                    strip.resetRecompactGuard()
+                }
+            }
             let merged = (!result.isDegraded && result.entries.contains(where: { $0.isOverflow || $0.obscured }))
                 ? await supplementFromWidestDisplay(result.entries, source: result.display)
                 : result.entries

@@ -58,6 +58,10 @@ struct DiagnosticsTests {
             stripAnchorDisplay: "builtin",
             stripMarkerDisplay: "builtin",
             stripMarkerWidth: 5,
+            stripAnchorX: 1220,
+            stripMarkerX: 420,
+            stripTrappedCount: 25,
+            stripSplit: true,
             liveReadingCount: 2,
             displays: [
                 DisplaySummary(
@@ -362,6 +366,12 @@ struct DiagnosticsTests {
         #expect(reportMarkdown.contains("origin=(0,0)"))
         #expect(reportMarkdown.contains("organizerSyncState: idle"))
         #expect(reportMarkdown.contains("stripMarkerWidth: 5"))
+        #expect(reportMarkdown.contains("stripAnchorX: 1220"))
+        #expect(reportMarkdown.contains("stripMarkerX: 420"))
+        #expect(reportMarkdown.contains("stripTrappedCount: 25"))
+        #expect(reportMarkdown.contains("stripSplit: true"))
+        #expect(!DiagnosticRedactor.isSensitiveKey("reference"))
+        #expect(!DiagnosticRedactor.isSensitiveKey("trappedCount"))
         #expect(reportMarkdown.contains("regionDropped=2"))
         #expect(reportMarkdown.contains("liveReadingCount: 2"))
     }

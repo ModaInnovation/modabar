@@ -69,10 +69,17 @@ enum HoverZone: Equatable {
     case arrow, top
 }
 
+struct HoverZoneKey: Equatable {
+    let displayID: String
+    let zone: HoverZone
+}
+
 struct HoverTarget: Equatable {
     let displayID: String
     let zone: HoverZone
     let region: CGRect
+
+    var zoneKey: HoverZoneKey { HoverZoneKey(displayID: displayID, zone: zone) }
 
     func contains(_ point: CGPoint, drawer: CGRect) -> Bool {
         if region.containsPointer(point) || drawer.containsPointer(point) { return true }
@@ -130,13 +137,14 @@ extension Display {
 }
 
 struct HoverTracker {
-    private var candidate: HoverTarget?
+    private var candidate: HoverZoneKey?
     private var enteredAt: TimeInterval?
     private var leftAt: TimeInterval?
 
     mutating func shouldOpen(_ target: HoverTarget?, now: TimeInterval, delay: Int) -> Bool {
-        if candidate != target {
-            candidate = target
+        let key = target?.zoneKey
+        if candidate != key {
+            candidate = key
             enteredAt = target == nil ? nil : now
         }
         guard let enteredAt, now - enteredAt >= Double(delay) / 1000 else { return false }
@@ -145,7 +153,7 @@ struct HoverTracker {
     }
 
     mutating func suppress(_ target: HoverTarget?) {
-        candidate = target
+        candidate = target?.zoneKey
         enteredAt = nil
         leftAt = nil
     }

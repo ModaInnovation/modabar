@@ -10,11 +10,51 @@ struct StatusStripVisibility: Equatable {
     }
 }
 
+enum RecompactReference: String, Equatable {
+    case anchor
+    case marker
+}
+
+struct StatusStripDragSnapshot: Equatable {
+    let positions: [String: CGFloat]
+    let preferredPositions: [String: Double]
+}
+
+struct RecompactGuard: Equatable {
+    let cooldown: TimeInterval
+    let maxAttempts: Int
+    private(set) var attempts = 0
+    private(set) var lastAttemptAt: TimeInterval?
+
+    init(cooldown: TimeInterval = 5, maxAttempts: Int = 3) {
+        self.cooldown = cooldown
+        self.maxAttempts = maxAttempts
+    }
+
+    mutating func canAttempt(now: TimeInterval) -> Bool {
+        if attempts >= maxAttempts { return false }
+        if let lastAttemptAt, now - lastAttemptAt < cooldown { return false }
+        attempts += 1
+        lastAttemptAt = now
+        return true
+    }
+
+    mutating func reset() {
+        attempts = 0
+        lastAttemptAt = nil
+    }
+}
+
 @MainActor
 final class StatusStrip: NSObject {
     private var items: [NSStatusItem] = []
     private var hiddenItems: [NSStatusItem] = []
     private var hiddenPrepared = false
+    private var defaultHighlightsBy: NSCell.StyleMask?
+    private var recompactGuard = RecompactGuard()
+    private var retiredNames = Set<String>()
+    private(set) var lastObservedTrappedCount = 0
+    private(set) var lastObservedSplit = false
     var hiddenSectionEmpty = false {
         didSet { if hiddenSectionEmpty != oldValue { draw() } }
     }
@@ -25,7 +65,7 @@ final class StatusStrip: NSObject {
         didSet { if panelCloseTitle != oldValue { drawAnchor() } }
     }
     private(set) var anchor: NSStatusItem?
-    private var marker: NSStatusItem?
+    private(set) var marker: NSStatusItem?
     var onClick: ((NSEvent?) -> Void)?
 
     var anchorFrame: CGRect? { anchor?.button?.window?.frame }
@@ -78,9 +118,10 @@ final class StatusStrip: NSObject {
         }
         if items.count < count {
             let existingNames = Set(items.compactMap(\.autosaveName))
+            let occupiedNames = existingNames.union(retiredNames)
             let newNames = Self.nextAvailableNames(
-                existingNames: existingNames,
-                targetCount: existingNames.count + (count - items.count)
+                existingNames: occupiedNames,
+                targetCount: occupiedNames.count + (count - items.count)
             )
             let anchorName = anchor?.autosaveName
             let markerName = (marker !== anchor ? marker?.autosaveName : nil)
@@ -112,9 +153,9 @@ final class StatusStrip: NSObject {
                 item.autosaveName = name
                 item.isVisible = true
                 if let button = item.button {
-                    button.target = self
-                    button.action = #selector(click)
-                    button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+                    if defaultHighlightsBy == nil, let cell = button.cell as? NSButtonCell {
+                        defaultHighlightsBy = cell.highlightsBy
+                    }
                     button.setAccessibilityIdentifier(name)
                 }
                 items.append(item)
@@ -205,24 +246,20 @@ final class StatusStrip: NSObject {
             return updates
         }
         // 已初始化状态栏增项时以当前 anchor/marker 为基准；Preferred Position 越小越靠右，
-        // 填充槽位必须严格落在 (anchorPos, markerPos) 内，否则会顶出 < 或被 syncOrder() 劫持。
+        // 新增填充槽位必须紧密贴靠 anchor 且严格落在 (anchorPos, markerPos) 内，避免散落在第三方图标之间。
         let anchorPos = anchorName.flatMap { existingPositions[$0] } ?? defaultBase
         let rawMarkerPos = (markerName != nil && markerName != anchorName)
             ? markerName.flatMap { existingPositions[$0] }
             : nil
         let validMarkerPos = rawMarkerPos.flatMap { $0 > anchorPos ? $0 : nil }
-        let total = newNames.count
+        let step: Double
+        if let markerPos = validMarkerPos {
+            step = min(1.0, (markerPos - anchorPos) / Double(newNames.count + 1))
+        } else {
+            step = 1.0
+        }
         for (index, name) in newNames.enumerated() {
-            if let existing = existingPositions[name] {
-                let insideLower = existing > anchorPos
-                let insideUpper = validMarkerPos.map { existing < $0 } ?? true
-                if insideLower && insideUpper { continue }
-            }
-            if let markerPos = validMarkerPos {
-                updates[name] = anchorPos + (markerPos - anchorPos) * Double(index + 1) / Double(total + 1)
-            } else {
-                updates[name] = anchorPos + Double(index + 1)
-            }
+            updates[name] = anchorPos + step * Double(index + 1)
         }
         return updates
     }
@@ -293,9 +330,12 @@ final class StatusStrip: NSObject {
             let item = NSStatusBar.system.statusItem(withLength: 4)
             item.autosaveName = name
             item.isVisible = true
-            item.button?.setAccessibilityIdentifier(name)
-            item.button?.target = self
-            item.button?.action = #selector(click)
+            if let button = item.button {
+                if defaultHighlightsBy == nil, let cell = button.cell as? NSButtonCell {
+                    defaultHighlightsBy = cell.highlightsBy
+                }
+                button.setAccessibilityIdentifier(name)
+            }
             hiddenItems.append(item)
         }
     }
@@ -310,6 +350,282 @@ final class StatusStrip: NSObject {
         marker = nil
         folded = false
         plan = nil
+        recompactGuard.reset()
+        lastObservedTrappedCount = 0
+        lastObservedSplit = false
+    }
+
+    func recordObservedSplit(trappedCount: Int, split: Bool) {
+        lastObservedTrappedCount = trappedCount
+        lastObservedSplit = split
+    }
+
+    func resetRecompactGuard() {
+        recompactGuard.reset()
+    }
+
+    func captureDragSnapshot(defaults: UserDefaults = .standard) -> StatusStripDragSnapshot {
+        var positions: [String: CGFloat] = [:]
+        var preferredPositions: [String: Double] = [:]
+        for item in items {
+            guard let name = item.autosaveName, !name.isEmpty else { continue }
+            if let window = item.button?.window, window.screen != nil, !window.frame.isEmpty {
+                positions[name] = window.frame.midX
+            }
+            let key = "NSStatusItem Preferred Position " + name
+            if let number = defaults.object(forKey: key) as? NSNumber {
+                preferredPositions[name] = number.doubleValue
+            }
+        }
+        return StatusStripDragSnapshot(positions: positions, preferredPositions: preferredPositions)
+    }
+
+    static func configureButtonInteraction(
+        _ button: NSButton,
+        clickable: Bool,
+        target: AnyObject?,
+        action: Selector?,
+        defaultHighlightsBy: NSCell.StyleMask? = nil
+    ) {
+        button.isEnabled = true
+        if clickable {
+            button.target = target
+            button.action = action
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            if let cell = button.cell as? NSButtonCell {
+                cell.highlightsBy = defaultHighlightsBy ?? [.contentsCellMask, .changeBackgroundCellMask]
+            }
+        } else {
+            button.target = nil
+            button.action = nil
+            if let cell = button.cell as? NSButtonCell {
+                cell.highlightsBy = []
+            }
+        }
+    }
+
+    static func shouldHandleClick(sender: Any?, anchorButton: NSButton?) -> Bool {
+        guard let anchorButton, let button = sender as? NSButton else { return false }
+        return button === anchorButton
+    }
+
+    nonisolated static func hasTrappedGap(
+        frames: [CGRect],
+        anchorIndex: Int,
+        markerIndex: Int,
+        shown: [Bool] = [],
+        perGapTolerance: CGFloat = 5
+    ) -> Bool {
+        guard frames.count >= 2,
+              frames.indices.contains(anchorIndex),
+              frames.indices.contains(markerIndex),
+              anchorIndex != markerIndex else { return false }
+        if !shown.isEmpty {
+            guard shown.count == frames.count, shown.allSatisfy({ $0 }) else { return false }
+        }
+        guard frames.allSatisfy({ !$0.isEmpty && $0.width < 80 }),
+              let first = frames.first,
+              frames.allSatisfy({ abs($0.midY - first.midY) < 3 }) else { return false }
+        let anchor = frames[anchorIndex]
+        let marker = frames[markerIndex]
+        guard marker.maxX <= anchor.minX + 1 else { return false }
+        let betweenFillers = frames.indices.filter {
+            $0 != anchorIndex && $0 != markerIndex
+                && frames[$0].midX > marker.midX && frames[$0].midX < anchor.midX
+        }
+        let fillerWidth = betweenFillers.reduce(CGFloat.zero) { $0 + frames[$1].width }
+        let tolerance = max(14, CGFloat(betweenFillers.count + 1) * perGapTolerance)
+        return anchor.minX - marker.maxX > fillerWidth + tolerance
+    }
+
+    func hasTrappedGap() -> Bool {
+        guard !folded, items.count >= 2,
+              let anchorIndex = items.firstIndex(where: { $0 === anchor }),
+              let markerIndex = items.firstIndex(where: { $0 === marker }) else { return false }
+        var frames: [CGRect] = []
+        var shown: [Bool] = []
+        for item in items {
+            guard let window = item.button?.window, window.screen != nil, !window.frame.isEmpty else { return false }
+            frames.append(window.frame)
+            shown.append(!Self.isModern || window.occlusionState.contains(.visible))
+        }
+        return Self.hasTrappedGap(frames: frames, anchorIndex: anchorIndex, markerIndex: markerIndex, shown: shown)
+    }
+
+    nonisolated static func trappedItemCount(entries: [MenuEntry], markerX: CGFloat?, anchorX: CGFloat?) -> Int {
+        guard let markerX, let anchorX, markerX < anchorX else { return 0 }
+        return entries.filter { entry in
+            !entry.isOverflow && !entry.omitted && !entry.frame.isEmpty
+                && entry.frame.midX > markerX + 1 && entry.frame.midX < anchorX - 1
+        }.count
+    }
+
+    nonisolated static func recompactedPositions(
+        names: [String],
+        anchorName: String,
+        markerName: String,
+        reference: RecompactReference,
+        existingPositions: [String: Double],
+        defaultBase: Double
+    ) -> [String: Double] {
+        guard anchorName != markerName else { return [:] }
+        let fillers = names.filter { $0 != anchorName && $0 != markerName }
+        let ordered = [anchorName] + fillers + [markerName]
+        let step = 0.1
+        let base = existingPositions[reference == .anchor ? anchorName : markerName] ?? defaultBase
+        let anchorBase = reference == .anchor
+            ? max(0, base)
+            : max(0, base - step * Double(ordered.count - 1))
+        var updates: [String: Double] = [:]
+        for (index, name) in ordered.enumerated() {
+            updates[name] = anchorBase + step * Double(index)
+        }
+        return updates
+    }
+
+    nonisolated static func recompactReferenceAfterDrag(
+        prePositions: [String: CGFloat],
+        anchorName: String?,
+        anchorX: CGFloat?,
+        markerName: String?,
+        markerX: CGFloat?,
+        threshold: CGFloat = 6
+    ) -> RecompactReference {
+        let anchorMove = anchorName.flatMap { name in
+            guard let before = prePositions[name], let after = anchorX else { return nil }
+            return abs(after - before)
+        } ?? 0
+        let markerMove = markerName.flatMap { name in
+            guard let before = prePositions[name], let after = markerX else { return nil }
+            return abs(after - before)
+        } ?? 0
+        if markerMove > threshold && markerMove > anchorMove { return .marker }
+        return .anchor
+    }
+
+    nonisolated static func calibratedPreferredPosition(
+        currentPref: Double?,
+        preDragPref: Double?,
+        preDragX: CGFloat?,
+        liveFrame: CGRect?,
+        display: Display?,
+        fallbackBase: Double
+    ) -> Double {
+        if let currentPref, let preDragPref, abs(currentPref - preDragPref) > 1 {
+            return max(0, currentPref)
+        }
+        if let basePref = preDragPref ?? currentPref, let preDragX, let liveFrame, !liveFrame.isEmpty {
+            return max(0, basePref + Double(preDragX - liveFrame.midX))
+        }
+        if let currentPref { return max(0, currentPref) }
+        if let liveFrame, !liveFrame.isEmpty, let display {
+            return max(0, Double(display.frame.maxX - liveFrame.midX))
+        }
+        return fallbackBase
+    }
+
+    @discardableResult
+    func recompactIfNeeded(
+        around reference: RecompactReference,
+        displays: [Display],
+        now: TimeInterval,
+        preDrag: StatusStripDragSnapshot? = nil,
+        bypassGuard: Bool = false,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        if !bypassGuard, !recompactGuard.canAttempt(now: now) { return false }
+        return recompact(around: reference, displays: displays, preDrag: preDrag, defaults: defaults)
+    }
+
+    @discardableResult
+    func recompact(
+        around reference: RecompactReference,
+        displays: [Display],
+        preDrag: StatusStripDragSnapshot? = nil,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard items.count >= 2,
+              let anchor,
+              let marker,
+              anchor !== marker,
+              let anchorName = anchor.autosaveName, !anchorName.isEmpty,
+              let markerName = marker.autosaveName, !markerName.isEmpty else { return false }
+        let names = items.compactMap(\.autosaveName).filter { !$0.isEmpty }
+        guard names.count == items.count else { return false }
+        var existingPositions: [String: Double] = [:]
+        for name in names {
+            let key = "NSStatusItem Preferred Position " + name
+            if let number = defaults.object(forKey: key) as? NSNumber {
+                existingPositions[name] = number.doubleValue
+            }
+        }
+        let refItem = reference == .anchor ? anchor : marker
+        let refName = reference == .anchor ? anchorName : markerName
+        let refFrame = refItem.button?.window?.frame
+        let refDisplay = refFrame.flatMap { frame in displays.first { $0.menuRegion.intersects(frame) } }
+        let defaultBase = Double(displays.contains(where: \.hasCutout) ? 278 : 405)
+        let refPos = Self.calibratedPreferredPosition(
+            currentPref: existingPositions[refName],
+            preDragPref: preDrag?.preferredPositions[refName],
+            preDragX: preDrag?.positions[refName],
+            liveFrame: refFrame,
+            display: refDisplay,
+            fallbackBase: defaultBase
+        )
+        // macOS 27 MenuBarAgent caches positions for previously dragged autosaveNames within a session
+        // and does not flush dragged sort keys to UserDefaults; recreate all items with fresh slot names
+        // so updated Preferred Positions take effect live without stranding icons against a cached item.
+        let occupied = Set(names).union(retiredNames)
+        let freshNames = Self.nextAvailableNames(
+            existingNames: occupied,
+            targetCount: occupied.count + names.count
+        )
+        guard freshNames.count == names.count else { return false }
+        let newAnchorName = freshNames[0]
+        let newMarkerName = freshNames[freshNames.count - 1]
+        let updates = Self.recompactedPositions(
+            names: freshNames,
+            anchorName: newAnchorName,
+            markerName: newMarkerName,
+            reference: reference,
+            existingPositions: [reference == .anchor ? newAnchorName : newMarkerName: refPos],
+            defaultBase: defaultBase
+        )
+        guard updates.count == freshNames.count else { return false }
+        for item in items {
+            if let oldName = item.autosaveName, !oldName.isEmpty {
+                retiredNames.insert(oldName)
+                defaults.removeObject(forKey: "NSStatusItem Preferred Position " + oldName)
+            }
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        // Persist contiguous canonical slots so the next launch boots directly at the healed strip.
+        for (index, name) in freshNames.enumerated() {
+            if let pos = updates[name] {
+                defaults.set(pos, forKey: "NSStatusItem Preferred Position modaBar.\(index)")
+                defaults.set(pos, forKey: "NSStatusItem Preferred Position " + name)
+            }
+        }
+        var nextItems: [NSStatusItem] = []
+        for name in freshNames {
+            let item = NSStatusBar.system.statusItem(withLength: name == newAnchorName ? 16 : 2)
+            item.autosaveName = name
+            item.isVisible = true
+            if let button = item.button {
+                if defaultHighlightsBy == nil, let cell = button.cell as? NSButtonCell {
+                    defaultHighlightsBy = cell.highlightsBy
+                }
+                button.setAccessibilityIdentifier(name)
+            }
+            nextItems.append(item)
+        }
+        items = nextItems
+        self.anchor = nextItems.first { $0.autosaveName == newAnchorName }
+        self.marker = nextItems.first { $0.autosaveName == newMarkerName }
+        lastObservedSplit = false
+        lastObservedTrappedCount = 0
+        draw()
+        return true
     }
 
     // 所有分隔项都可以 ⌘ 拖动，始终保留最右一项作为重新展开的入口。
@@ -358,6 +674,15 @@ final class StatusStrip: NSObject {
         guard let plan else { return }
         syncHidden(plan)
         for (index, item) in hiddenItems.enumerated() {
+            if let button = item.button {
+                Self.configureButtonInteraction(
+                    button,
+                    clickable: false,
+                    target: nil,
+                    action: nil,
+                    defaultHighlightsBy: defaultHighlightsBy
+                )
+            }
             item.button?.setAccessibilityLabel(tr("始终隐藏分隔线"))
             item.button?.toolTip = tr("始终隐藏区在双竖线左侧")
             if showingAll {
@@ -373,9 +698,24 @@ final class StatusStrip: NSObject {
             let title: String
             if item === anchor {
                 item.length = 16
+                Self.configureButtonInteraction(
+                    button,
+                    clickable: true,
+                    target: self,
+                    action: #selector(click(_:)),
+                    defaultHighlightsBy: defaultHighlightsBy
+                )
                 drawAnchor()
                 continue
-            } else if folded {
+            }
+            Self.configureButtonInteraction(
+                button,
+                clickable: false,
+                target: nil,
+                action: nil,
+                defaultHighlightsBy: defaultHighlightsBy
+            )
+            if folded {
                 title = tr("展开收纳区")
                 button.image = nil
                 button.toolTip = nil
@@ -412,7 +752,9 @@ final class StatusStrip: NSObject {
         return image
     }
 
-    @objc private func click() {
+    @objc private func click(_ sender: Any?) {
+        guard let button = sender as? NSStatusBarButton,
+              Self.shouldHandleClick(sender: button, anchorButton: anchor?.button) else { return }
         let event = NSApp.currentEvent
         if event?.modifierFlags.contains(.command) == true { return }
         onClick?(event)

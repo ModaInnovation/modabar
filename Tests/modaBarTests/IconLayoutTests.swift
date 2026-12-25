@@ -65,7 +65,7 @@ struct IconLayoutTests {
                                     hidden: nil, anchor: CGRect(x: 120, y: 0, width: 16, height: 24))
         let items = [overflowControl, item("a", x: 10, section: .drawer), item("b", x: 200, section: .visible)]
         // 次序只保存在布局里，系统栏一律放到分隔线左侧。
-        #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: items)?.x == 102)
+        #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: items)?.x == 98)
         #expect(geometry.destination(for: LayoutMove(key: "a", section: .visible, before: nil), items: items)?.x == 226)
         #expect(geometry.destination(for: LayoutMove(key: "b", section: .hidden, before: nil), items: items) == nil)
         // 外接屏上被略掉的分隔线会报告最右端的坐标。
@@ -73,6 +73,32 @@ struct IconLayoutTests {
         #expect(MenuGeometry.hiddenDivider(CGRect(x: 40, y: 0, width: 9, height: 24), leftOf: geometry.divider)?.minX == 40)
         // 没有溢出时仍按相邻图标定位。
         #expect(geometry.destination(for: LayoutMove(key: "b", section: .drawer, before: "a"), items: Array(items.dropFirst()))?.x == 1)
+    }
+
+    @Test func destinationClampsVisibleAndDrawerMovesOutOfStripGap() {
+        let bar = CGRect(x: 0, y: 0, width: 500, height: 24)
+        let geometry = MenuGeometry(
+            region: bar,
+            safeRegion: bar,
+            divider: CGRect(x: 100, y: 0, width: 5, height: 24),
+            hidden: nil,
+            anchor: CGRect(x: 120, y: 0, width: 16, height: 24)
+        )
+        let items = [
+            item("d1", x: 60, section: .drawer),
+            item("d2", x: 103, section: .drawer),
+            item("v1", x: 138, section: .visible),
+            item("v2", x: 180, section: .visible),
+        ]
+        // Moving v2 left before v1 (target.minX - 12 = 126 < anchor.maxX = 136) must clamp to anchor.maxX + 2.
+        #expect(geometry.destination(for: LayoutMove(key: "v2", section: .visible, before: "v1"), items: items)?.x == 138)
+        // Moving to empty .visible section clamps right of anchor.maxX.
+        let drawerOnly = [item("d1", x: 60, section: .drawer)]
+        #expect(geometry.destination(for: LayoutMove(key: "d1", section: .visible, before: nil), items: drawerOnly)?.x == 138)
+        // Moving into .drawer never exceeds divider.minX - 2 (leftward 103 - 12 = 91 stays 91; rightward 103 + 2 = 105 clamps to 98).
+        #expect(geometry.destination(for: LayoutMove(key: "v1", section: .drawer, before: "d2"), items: items)?.x == 91)
+        #expect(geometry.destination(for: LayoutMove(key: "d1", section: .drawer, before: "d2"), items: items)?.x == 98)
+        #expect(geometry.destination(for: LayoutMove(key: "v1", section: .drawer, before: nil), items: items)?.x == 98)
     }
 
     @Test func drawerOrderIsNotComparedWithTheSystemBarInOverflow() {

@@ -100,6 +100,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var pendingScan: Task<Void, Never>?
     private var dragMonitor: Any?
     private var commandDragMouseDownLocation: CGPoint?
+    private var commandDragPreDrag: StatusStripDragSnapshot?
     private var runningApps: NSKeyValueObservation?
     private var launching: Task<Void, Never>?
     private var contextMenuVisible: Bool {
@@ -321,9 +322,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard let self else { return }
             let location = NSEvent.mouseLocation
             if event.type == .leftMouseDown {
-                self.commandDragMouseDownLocation = (self.conflict == nil && event.modifierFlags.contains(.command))
-                    ? location
-                    : nil
+                let isCommandDown = self.conflict == nil && event.modifierFlags.contains(.command)
+                self.commandDragMouseDownLocation = isCommandDown ? location : nil
+                self.commandDragPreDrag = isCommandDown ? self.strip.captureDragSnapshot() : nil
                 guard self.folded, self.conflict == nil,
                       event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
                       let display = self.targetDisplay,
@@ -334,7 +335,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 return
             }
             let mouseDownLocation = self.commandDragMouseDownLocation
+            let preDrag = self.commandDragPreDrag
             self.commandDragMouseDownLocation = nil
+            self.commandDragPreDrag = nil
             guard Self.shouldHandleCommandMouseUp(
                 commandPressed: event.modifierFlags.contains(.command),
                 conflict: self.conflict,
@@ -359,11 +362,14 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     return
                 case .syncOrderOnly:
                     self.strip.syncOrder()
+                    self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
                 case .refreshOrganizerAdopt:
                     self.strip.syncOrder()
+                    self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
                     self.organizer.refresh(adopt: true)
                 case .evaluateInlineSpace:
                     self.strip.syncOrder()
+                    self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
                     if let display = self.inlineDisplay {
                         self.evaluateSpace(on: display, refresh: true)
                     }
@@ -567,6 +573,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         processCheck?.cancel()
         pendingProcesses.removeAll()
         commandDragMouseDownLocation = nil
+        commandDragPreDrag = nil
         organizer.clearForStop()
         launching?.cancel()
         transition(to: .inline(nil))
@@ -618,6 +625,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @objc private func screenChanged(_ notification: Notification) {
         shortcutWait?.cancel()
         commandDragMouseDownLocation = nil
+        commandDragPreDrag = nil
         let updated = Display.current()
         guard !updated.isEmpty else { return }
         inlineReveal.cancel()
@@ -716,6 +724,29 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }.value
             guard !Task.isCancelled, self.inlineDisplay == display, let items, !items.isEmpty, MenuAccess.current() == .full,
                   !self.folded, self.panelDisplay == nil, !self.organizer.busy, !self.menuIsOpen() else { return }
+            if !items.contains(where: \.isOverflow) {
+                let anchorX = display.anchorX(self.strip.anchorFrame, displays: self.displays)
+                let trapped = StatusStrip.trappedItemCount(entries: items, markerX: boundary, anchorX: anchorX)
+                let split = trapped > 0 || self.strip.hasTrappedGap()
+                self.strip.recordObservedSplit(trappedCount: trapped, split: split)
+                if split {
+                    if self.strip.recompactIfNeeded(around: .anchor, displays: self.displays, now: self.now) {
+                        self.diagnostics.log(
+                            category: "strip",
+                            event: "strip_recompacted",
+                            fields: [
+                                "reference": RecompactReference.anchor.rawValue,
+                                "source": "evaluateSpace",
+                                "trappedCount": String(trapped),
+                            ]
+                        )
+                        self.evaluateSpace(on: display, refresh: true)
+                        return
+                    }
+                } else {
+                    self.strip.resetRecompactGuard()
+                }
+            }
             let resolved = self.organizer.layout.resolved(items)
             let priorEntries = self.repository.entries
             if RestoreDecision.canUpdateCacheFromInlineScan(
@@ -1677,6 +1708,30 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private var foldDelay: Int { presentation.showsAll ? 15 : delay }
 
+    private func recompactAfterCommandDragIfNeeded(preDrag: StatusStripDragSnapshot?) {
+        guard !strip.folded, strip.hasTrappedGap() else { return }
+        let ref = StatusStrip.recompactReferenceAfterDrag(
+            prePositions: preDrag?.positions ?? [:],
+            anchorName: strip.anchor?.autosaveName,
+            anchorX: strip.anchorFrame?.midX,
+            markerName: strip.marker?.autosaveName,
+            markerX: strip.markerFrame?.midX
+        )
+        if strip.recompactIfNeeded(
+            around: ref,
+            displays: displays,
+            now: now,
+            preDrag: preDrag,
+            bypassGuard: true
+        ) {
+            diagnostics.log(
+                category: "strip",
+                event: "strip_recompacted",
+                fields: ["reference": ref.rawValue, "source": "commandDrag"]
+            )
+        }
+    }
+
     private func scheduleFold() {
         foldTimer?.invalidate()
         guard !folded, foldDelay > 0, conflict == nil, activeHover == nil else { return }
@@ -2150,6 +2205,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             displayLabels.first { $0.display.menuRegion.intersects(frame) }?.label
         }
         let stripMarkerWidth = strip.markerFrame.map { Int($0.width.rounded()) }
+        let stripAnchorX = strip.anchorFrame.map { Int($0.midX.rounded()) }
+        let stripMarkerX = strip.markerFrame.map { Int($0.midX.rounded()) }
+        let stripSplit = strip.folded ? strip.lastObservedSplit : (strip.lastObservedSplit || strip.hasTrappedGap())
+        let stripTrappedCount = strip.lastObservedTrappedCount
         let failedActions = shortcuts.failed.map(\.diagnosticKind).sorted()
         let liveReadingCount = repository.entries.filter { $0.reading != nil || $0.metric != nil }.count
         return MenuBarDiagnosticsSnapshot(
@@ -2168,6 +2227,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             stripAnchorDisplay: stripAnchorDisplay,
             stripMarkerDisplay: stripMarkerDisplay,
             stripMarkerWidth: stripMarkerWidth,
+            stripAnchorX: stripAnchorX,
+            stripMarkerX: stripMarkerX,
+            stripTrappedCount: stripTrappedCount,
+            stripSplit: stripSplit,
             liveReadingCount: liveReadingCount,
             displays: displaySummaries,
             settings: SettingsSummary(

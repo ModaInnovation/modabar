@@ -200,9 +200,61 @@ struct MenuBarDiagnosticsSnapshot: Codable, Equatable, Sendable {
     let stripAnchorDisplay: String?
     let stripMarkerDisplay: String?
     let stripMarkerWidth: Int?
+    let stripAnchorX: Int?
+    let stripMarkerX: Int?
+    let stripTrappedCount: Int
+    let stripSplit: Bool
     let liveReadingCount: Int
     let displays: [DisplaySummary]
     let settings: SettingsSummary
+
+    init(
+        generatedAt: String,
+        menuAccess: String,
+        screenCaptureAccess: Bool,
+        loginItemStatus: String,
+        conflictManager: String?,
+        hasNotchApp: Bool,
+        organizerConfigured: Bool,
+        organizerBusy: Bool,
+        organizerItemCount: Int,
+        organizerSyncState: String,
+        organizerPendingCount: Int,
+        organizerLastFailureReason: String?,
+        stripAnchorDisplay: String?,
+        stripMarkerDisplay: String?,
+        stripMarkerWidth: Int?,
+        stripAnchorX: Int? = nil,
+        stripMarkerX: Int? = nil,
+        stripTrappedCount: Int = 0,
+        stripSplit: Bool = false,
+        liveReadingCount: Int,
+        displays: [DisplaySummary],
+        settings: SettingsSummary
+    ) {
+        self.generatedAt = generatedAt
+        self.menuAccess = menuAccess
+        self.screenCaptureAccess = screenCaptureAccess
+        self.loginItemStatus = loginItemStatus
+        self.conflictManager = conflictManager
+        self.hasNotchApp = hasNotchApp
+        self.organizerConfigured = organizerConfigured
+        self.organizerBusy = organizerBusy
+        self.organizerItemCount = organizerItemCount
+        self.organizerSyncState = organizerSyncState
+        self.organizerPendingCount = organizerPendingCount
+        self.organizerLastFailureReason = organizerLastFailureReason
+        self.stripAnchorDisplay = stripAnchorDisplay
+        self.stripMarkerDisplay = stripMarkerDisplay
+        self.stripMarkerWidth = stripMarkerWidth
+        self.stripAnchorX = stripAnchorX
+        self.stripMarkerX = stripMarkerX
+        self.stripTrappedCount = stripTrappedCount
+        self.stripSplit = stripSplit
+        self.liveReadingCount = liveReadingCount
+        self.displays = displays
+        self.settings = settings
+    }
 }
 
 struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
@@ -289,6 +341,10 @@ struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
                     ("stripAnchorDisplay", state.stripAnchorDisplay ?? "none"),
                     ("stripMarkerDisplay", state.stripMarkerDisplay ?? "none"),
                     ("stripMarkerWidth", state.stripMarkerWidth.map(String.init) ?? "none"),
+                    ("stripAnchorX", state.stripAnchorX.map(String.init) ?? "none"),
+                    ("stripMarkerX", state.stripMarkerX.map(String.init) ?? "none"),
+                    ("stripTrappedCount", String(state.stripTrappedCount)),
+                    ("stripSplit", String(state.stripSplit)),
                     ("liveReadingCount", String(state.liveReadingCount)),
                     ("failedShortcuts", failedShortcuts),
                 ]

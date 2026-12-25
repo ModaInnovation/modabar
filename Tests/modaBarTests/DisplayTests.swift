@@ -413,6 +413,32 @@ struct DisplayTests {
         #expect(!closes(inside: false, at: 8, delay: 0))
     }
 
+    @Test func hoverSuppressionSurvivesSmallArrowRegionJitter() {
+        var tracker = HoverTracker()
+        func opens(_ target: HoverTarget?, at now: Double) -> Bool {
+            tracker.shouldOpen(target, now: now, delay: 250)
+        }
+        let arrowA = HoverTarget(displayID: desktop.id, zone: .arrow, region: CGRect(x: 2240, y: 1410, width: 32, height: 30))
+        let arrowShifted = HoverTarget(displayID: desktop.id, zone: .arrow, region: CGRect(x: 2244, y: 1410, width: 32, height: 30))
+        let topZone = HoverTarget(displayID: desktop.id, zone: .top, region: desktop.notchRegion)
+        let otherDisplayArrow = HoverTarget(displayID: notebook.id, zone: .arrow, region: CGRect(x: -300, y: 1585, width: 32, height: 37))
+
+        tracker.suppress(arrowA)
+        #expect(!opens(arrowShifted, at: 1.0))
+        #expect(!opens(arrowShifted, at: 5.0))
+        // Moving to a different zone or display still starts a fresh dwell timer.
+        #expect(!opens(topZone, at: 5.1))
+        #expect(opens(topZone, at: 5.4))
+        tracker.suppress(arrowA)
+        #expect(!opens(otherDisplayArrow, at: 6.0))
+        #expect(opens(otherDisplayArrow, at: 6.3))
+        // Leaving and re-entering re-arms normally.
+        tracker.suppress(arrowA)
+        #expect(!opens(nil, at: 7.0))
+        #expect(!opens(arrowShifted, at: 7.1))
+        #expect(opens(arrowShifted, at: 7.4))
+    }
+
     @Test func fullScreenScopeUsesQuartzCoordinates() {
         let bounds = CGRect(x: -1512, y: -182, width: 1512, height: 982)
         var window: [String: Any] = [kCGWindowLayer as String: 0, kCGWindowBounds as String: bounds.dictionaryRepresentation]

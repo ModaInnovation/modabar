@@ -18,19 +18,32 @@ struct MenuGeometry {
         if let next = move.before, !(move.section == .drawer && items.contains(where: \.isOverflow)) {
             guard let target = group.first(where: { $0.key == next }) else { return nil }
             guard let source = items.first(where: { $0.key == move.key }) else { return nil }
-            // 向左跨过相邻图标时需越过系统的吸附范围。
+            // 向左跨过相邻图标时需越过系统的吸附范围，但不得越过分隔线或锚点落入夹缝。
             let left = source.frame.midX > target.frame.midX
-            return CGPoint(x: max(region.minX + 1, target.frame.minX + (left ? -12 : 2)), y: region.midY)
+            var x = max(region.minX + 1, target.frame.minX + (left ? -12 : 2))
+            switch move.section {
+            case .visible:
+                x = min(region.maxX - 1, max(x, anchor.maxX + 2))
+            case .drawer:
+                x = min(x, max(region.minX + 1, divider.minX - 2))
+            case .hidden:
+                break
+            }
+            return CGPoint(x: x, y: region.midY)
         }
         let x: CGFloat
         switch move.section {
         case .hidden:
             guard let hidden else { return nil }
             x = hidden.minX + 2
-        case .drawer: x = divider.minX + 2
+        case .drawer:
+            x = max(region.minX + 1, divider.minX - 2)
         case .visible:
-            if let last = group.last(where: \.canMove) { x = last.frame.maxX - 2 }
-            else { x = anchor.maxX - 2 }
+            if let last = group.last(where: \.canMove) {
+                x = min(region.maxX - 1, max(last.frame.maxX - 2, anchor.maxX + 2))
+            } else {
+                x = min(region.maxX - 1, anchor.maxX + 2)
+            }
         }
         return CGPoint(x: x, y: region.midY)
     }
