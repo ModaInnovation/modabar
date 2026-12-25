@@ -135,9 +135,9 @@ final class SystemOverflow {
                     self.restoreTask = nil
                 }
             }
-            guard !Task.isCancelled, self?.generation == restoreGeneration, access() == .full else { return }
+            guard !Task.isCancelled, (self.map { $0.generation == restoreGeneration } ?? true), access() == .full else { return }
             guard await probe(region) == true else { return }
-            guard !Task.isCancelled, self?.generation == restoreGeneration, access() == .full else { return }
+            guard !Task.isCancelled, (self.map { $0.generation == restoreGeneration } ?? true), access() == .full else { return }
             _ = await toggle(region)
         }
     }

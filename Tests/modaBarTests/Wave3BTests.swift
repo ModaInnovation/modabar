@@ -608,6 +608,52 @@ struct Wave3BTests {
         #expect(!overflow.hasPendingRestoreForTesting)
     }
 
+    @Test @MainActor func ephemeralSystemOverflowStillCollapsesAfterDeallocation() async {
+        final class State {
+            var expanded = false
+            var toggleCount = 0
+            var probeCount = 0
+        }
+        let state = State()
+        let region = CGRect(x: 0, y: 0, width: 1440, height: 30)
+        weak var weakOverflow: SystemOverflow?
+
+        func runEphemeral() async -> Bool {
+            let overflow = SystemOverflow(
+                accessProvider: { .full },
+                isExpandedProbe: { _ in
+                    await MainActor.run {
+                        state.probeCount += 1
+                        return state.expanded
+                    }
+                },
+                toggleControl: { _ in
+                    await MainActor.run {
+                        state.toggleCount += 1
+                        state.expanded.toggle()
+                        return true
+                    }
+                },
+                settleDelay: .milliseconds(5)
+            )
+            weakOverflow = overflow
+            defer { overflow.restore() }
+            return await overflow.reveal(in: region)
+        }
+
+        let revealed = await runEphemeral()
+        #expect(revealed)
+        #expect(weakOverflow == nil)
+        #expect(state.expanded)
+        #expect(state.toggleCount == 1)
+
+        let collapsed = await InteractionEngine.waitUntilOnMain(timeout: .seconds(1), pollInterval: .milliseconds(5)) {
+            !state.expanded && state.toggleCount == 2
+        }
+        #expect(collapsed)
+        #expect(state.probeCount >= 3)
+    }
+
     @Test @MainActor func transitionWithHoverTargetRestartsHoverTimer() throws {
         let suite = "modabar.wave3b.hovertransition." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
