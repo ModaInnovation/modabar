@@ -254,4 +254,65 @@ struct RestoreDecisionTests {
         #expect(updated)
         #expect(repository.entries.map(\.key) == [alpha.key])
     }
+
+    @Test
+    func inlineScanCacheGuardRespectsChannelAndOverflowAcrossMacOSVersions() {
+        let clean = [item(10, "com.example/one", .visible, x: 200)]
+        let obscured = [item(10, "com.example/one", .drawer, x: 100, obscured: true)]
+        let overflow = MenuEntry(
+            pid: 1, name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 80, y: 0, width: 20, height: 24),
+            element: AXUIElementCreateApplication(1), isOverflow: true, inDrawer: true
+        )
+
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan([], channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .denied, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .applicationFallback, isModern: true))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .applicationFallback, isModern: false))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .windowList, isModern: false))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan([overflow] + clean, channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(obscured, channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan([overflow] + clean, channel: .windowList, isModern: false))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(obscured, channel: .applicationFallback, isModern: false))
+    }
+
+    @Test
+    func expectedNonHiddenKeysHandlesCompleteEmptyAndOverflowCaches() {
+        var layout = IconLayout()
+        layout.order = [
+            .visible: ["com.example.vis/", "com.example.disabled/"],
+            .drawer: ["com.example.drw/", "com.apple.controlcenter/BentoBox"],
+            .hidden: ["com.example.hid/"],
+        ]
+        let vis = item(10, "com.example.vis/", .visible, x: 500)
+        let drw = item(11, "com.example.drw/", .drawer, x: 400)
+        let hid = item(12, "com.example.hid/", .hidden, x: 300)
+        let sys = MenuEntry(
+            pid: 13, name: "控制中心", systemSymbol: "switch.2",
+            frame: CGRect(x: 600, y: 0, width: 24, height: 24),
+            element: AXUIElementCreateApplication(13), isOverflow: false, inDrawer: false,
+            key: "com.apple.controlcenter/BentoBox", isSystem: true, canMove: false
+        )
+        let running: Set<String> = [
+            "com.example.vis", "com.example.drw", "com.example.hid",
+            "com.example.disabled", "com.apple.controlcenter", "com.apple.MenuBarAgent",
+        ]
+
+        // Complete snapshot ignores stale disabled-icon app still running in layout.
+        #expect(RestoreDecision.expectedNonHiddenKeys(
+            knownEntries: [vis, drw, hid, sys], layout: layout, runningBundles: running
+        ) == ["com.example.vis/", "com.example.drw/"])
+
+        // Empty cache falls back to running .visible/.drawer keys from layout while excluding .hidden and system agents.
+        #expect(RestoreDecision.expectedNonHiddenKeys(
+            knownEntries: [], layout: layout, runningBundles: running
+        ) == ["com.example.vis/", "com.example.drw/", "com.example.disabled/"])
+
+        // Overflow-truncated cache also unions running .visible/.drawer keys from layout and subtracts .hidden.
+        let truncated = [item(10, "com.example.vis/", .visible, x: 500, obscured: true)]
+        #expect(RestoreDecision.expectedNonHiddenKeys(
+            knownEntries: truncated, layout: layout, runningBundles: running
+        ) == ["com.example.vis/", "com.example.drw/", "com.example.disabled/"])
+    }
 }

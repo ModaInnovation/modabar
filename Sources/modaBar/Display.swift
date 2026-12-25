@@ -62,12 +62,34 @@ struct Display: Identifiable, Equatable {
         return width > 0 && arrow.minX - max(frame.maxX - statusWidth, menuEnd) < width + 30
     }
 
-    func needsPanel(primaryTop: CGFloat, menuEnd: CGFloat?, entries: [MenuEntry]) -> Bool {
-        if entries.contains(where: { $0.isOverflow || $0.obscured }) { return true }
+    func needsPanel(
+        primaryTop: CGFloat,
+        menuEnd: CGFloat?,
+        entries: [MenuEntry],
+        hasHiddenDivider: Bool = false,
+        knownNonHiddenKeys: Set<String> = []
+    ) -> Bool {
+        let hasOverflow = entries.contains(where: \.isOverflow)
+        let hasVisibleObscured = entries.contains { !$0.isOverflow && !$0.alwaysHidden && $0.obscured }
+        let hasAnyObscured = entries.contains(where: \.obscured)
+
+        if hasHiddenDivider {
+            if hasVisibleObscured { return true }
+            if hasOverflow && !knownNonHiddenKeys.isEmpty {
+                let present = Set(entries.compactMap { entry -> String? in
+                    guard !entry.isOverflow && !entry.alwaysHidden && !entry.key.isEmpty else { return nil }
+                    return entry.key
+                })
+                if !knownNonHiddenKeys.isSubset(of: present) { return true }
+            }
+        } else if hasOverflow || hasAnyObscured {
+            return true
+        }
+
         let safe = statusRegion(primaryTop: primaryTop)
         let left = max(safe.minX, menuEnd ?? safe.minX)
-        let items = entries.filter { !$0.alwaysHidden }
-        guard let first = items.map(\.frame.minX).min() else { return false }
+        let items = entries.filter { !$0.alwaysHidden && !$0.isOverflow }
+        guard let first = items.map(\.frame.minX).min() else { return hasOverflow }
         let required = items.reduce(CGFloat.zero) { $0 + $1.frame.width }
         return first < left + 8 || required + 8 > safe.maxX - left
     }

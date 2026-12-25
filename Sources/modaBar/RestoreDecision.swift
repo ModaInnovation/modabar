@@ -22,6 +22,41 @@ enum RestoreDecision {
                                runningBundles: runningBundles).isEmpty
     }
 
+    static func expectedNonHiddenKeys(
+        knownEntries: [MenuEntry],
+        layout: IconLayout,
+        runningBundles: Set<String>
+    ) -> Set<String> {
+        var keys = Set(knownEntries.compactMap { entry -> String? in
+            guard !entry.isOverflow, !entry.alwaysHidden, !entry.isSystem, !entry.key.isEmpty else { return nil }
+            return entry.key
+        })
+        if knownEntries.isEmpty || knownEntries.contains(where: { $0.isOverflow || $0.obscured }) {
+            keys.formUnion(layout.keys(in: .visible))
+            keys.formUnion(layout.keys(in: .drawer))
+        }
+        keys.subtract(layout.keys(in: .hidden))
+        let systemAgents: Set<String> = ["com.apple.MenuBarAgent", "com.apple.controlcenter"]
+        return keys.filter { key in
+            guard let bundle = key.split(separator: "/").first.map(String.init),
+                  !bundle.isEmpty,
+                  !systemAgents.contains(bundle) else { return false }
+            return runningBundles.contains(bundle)
+        }
+    }
+
+    static func canUpdateCacheFromInlineScan(
+        _ entries: [MenuEntry],
+        channel: MenuScanChannel?,
+        isModern: Bool
+    ) -> Bool {
+        guard !entries.isEmpty, channel != .denied else { return false }
+        // macOS 27 正常走 MenuBarAgent，applicationFallback 会漏掉全部系统项；macOS 15 则依赖它读取图标。
+        if isModern && channel == .applicationFallback { return false }
+        if entries.contains(where: { $0.isOverflow || $0.obscured }) { return false }
+        return true
+    }
+
     static func needsRestore(_ entries: [MenuEntry], knownEntries: [MenuEntry], layout: IconLayout,
                              owners: Set<pid_t>?, runningBundles: Set<String> = [],
                              stableCollapsed: Bool = false, forceExpand: Bool = false) -> Bool {
