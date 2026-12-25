@@ -341,4 +341,122 @@ struct RestoreDecisionTests {
             knownEntries: [], layout: layout, runningBundles: running
         ) == ["com.example.vis/": 1, "com.example.drw/": 1, "com.example.disabled/": 1])
     }
+
+    @Test
+    @MainActor
+    func emptyRepositoryFallsBackToLayoutAndLSUIElementOwnersForPopovers() {
+        let selfPID: pid_t = 900
+        let controlCenter = RunningAppInfo(pid: 10, bundleIdentifier: "com.apple.controlcenter",
+                                           bundleURL: URL(fileURLWithPath: "/System/Library/CoreServices/ControlCenter.app"),
+                                           activationPolicy: .accessory)
+        let systemUI = RunningAppInfo(pid: 11, bundleIdentifier: "com.apple.systemuiserver",
+                                      bundleURL: URL(fileURLWithPath: "/System/Library/CoreServices/SystemUIServer.app"),
+                                      activationPolicy: .accessory)
+        let menuBarAgent = RunningAppInfo(pid: 12, bundleIdentifier: "com.apple.MenuBarAgent",
+                                          bundleURL: URL(fileURLWithPath: "/System/Library/CoreServices/MenuBarAgent.app"),
+                                          activationPolicy: .accessory)
+        let dock = RunningAppInfo(pid: 13, bundleIdentifier: "com.apple.dock",
+                                  bundleURL: URL(fileURLWithPath: "/System/Library/CoreServices/Dock.app"),
+                                  activationPolicy: .accessory)
+        let windowManager = RunningAppInfo(pid: 14, bundleIdentifier: "com.apple.WindowManager",
+                                           bundleURL: URL(fileURLWithPath: "/System/Library/CoreServices/WindowManager.app"),
+                                           activationPolicy: .accessory)
+        let layoutRegular = RunningAppInfo(pid: 20, bundleIdentifier: "com.example.layoutregular",
+                                           bundleURL: URL(fileURLWithPath: "/Applications/LayoutRegular.app"),
+                                           activationPolicy: .regular)
+        let lsuiApp = RunningAppInfo(pid: 21, bundleIdentifier: "com.example.tailscale",
+                                     bundleURL: URL(fileURLWithPath: "/Applications/Tailscale.app"),
+                                     activationPolicy: .regular)
+        let accessoryApp = RunningAppInfo(pid: 22, bundleIdentifier: "com.example.raycast",
+                                          bundleURL: URL(fileURLWithPath: "/Applications/Raycast.app"),
+                                          activationPolicy: .accessory)
+        let backgroundApp = RunningAppInfo(pid: 23, bundleIdentifier: "com.example.bg",
+                                           bundleURL: URL(fileURLWithPath: "/Applications/BG.app"),
+                                           activationPolicy: .accessory)
+        let xpcHelper = RunningAppInfo(pid: 24, bundleIdentifier: "com.example.helper",
+                                       bundleURL: URL(fileURLWithPath: "/Applications/App.app/Contents/XPCServices/Helper.xpc"),
+                                       activationPolicy: .accessory)
+        let unrelatedRegular = RunningAppInfo(pid: 25, bundleIdentifier: "com.example.editor",
+                                              bundleURL: URL(fileURLWithPath: "/Applications/Editor.app"),
+                                              activationPolicy: .regular)
+        let terminatedLSUI = RunningAppInfo(pid: 26, bundleIdentifier: "com.example.exited",
+                                            bundleURL: URL(fileURLWithPath: "/Applications/Exited.app"),
+                                            activationPolicy: .accessory, isTerminated: true)
+        let selfApp = RunningAppInfo(pid: selfPID, bundleIdentifier: "com.modainnovation.modabar",
+                                     bundleURL: URL(fileURLWithPath: "/Applications/modaBar.app"),
+                                     activationPolicy: .accessory)
+        let running = [
+            controlCenter, systemUI, menuBarAgent, dock, windowManager,
+            layoutRegular, lsuiApp, accessoryApp, backgroundApp, xpcHelper,
+            unrelatedRegular, terminatedLSUI, selfApp,
+        ]
+        var layout = IconLayout()
+        layout.order = [.drawer: ["com.example.layoutregular/item"]]
+
+        let lsuiURLs: Set<URL> = [URL(fileURLWithPath: "/Applications/Tailscale.app"), URL(fileURLWithPath: "/Applications/Exited.app")]
+        let bgURLs: Set<URL> = [URL(fileURLWithPath: "/Applications/BG.app")]
+
+        let fallbackOwners = RestoreDecision.menuItemOwners(
+            entries: [],
+            layout: layout,
+            runningApps: running,
+            selfPID: selfPID,
+            isLSUIElement: { url in url.map(lsuiURLs.contains) ?? false },
+            isLSBackgroundOnly: { url in url.map(bgURLs.contains) ?? false }
+        )
+        #expect(fallbackOwners == [10, 11, 12, 20, 21, 22])
+
+        // Non-empty repository uses scanned entry PIDs + system menu owners without pulling unrelated layout/LSUIElement apps.
+        let scanned = [item(30, "com.example.scanned/icon", .drawer, x: 500)]
+        let liveOwners = RestoreDecision.menuItemOwners(
+            entries: scanned,
+            layout: layout,
+            runningApps: running,
+            selfPID: selfPID,
+            isLSUIElement: { url in url.map(lsuiURLs.contains) ?? false },
+            isLSBackgroundOnly: { url in url.map(bgURLs.contains) ?? false }
+        )
+        #expect(liveOwners == [10, 11, 12, 30])
+
+        // End-to-end inline collapse decision with empty repository.
+        let display = Display(
+            id: "primary",
+            name: "Primary",
+            builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            topInset: 0,
+            rightArea: nil,
+            leftArea: nil
+        )
+        let anchor = CGRect(x: 1000, y: 876, width: 24, height: 24)
+        let popoverFrame = CGRect(x: 250, y: 24, width: 180, height: 120)
+        let popoverClick = CGPoint(x: 300, y: 840)
+        let desktopClick = CGPoint(x: 800, y: 400)
+
+        func collapses(at point: CGPoint, windows: [[String: Any]]) -> Bool {
+            BarController.shouldCollapse(
+                onClickAt: point,
+                displays: [display],
+                anchor: anchor,
+                panelVisible: false,
+                onItemMenu: {
+                    MenuTracking.menuContains(pointer: point, displays: [display], windows: windows, owners: fallbackOwners)
+                }
+            )
+        }
+        func layer25(_ owner: pid_t) -> [String: Any] {
+            [
+                kCGWindowLayer as String: 25,
+                kCGWindowOwnerPID as String: owner,
+                kCGWindowBounds as String: popoverFrame.dictionaryRepresentation,
+            ]
+        }
+
+        #expect(!collapses(at: popoverClick, windows: [layer25(layoutRegular.pid)]))
+        #expect(!collapses(at: popoverClick, windows: [layer25(lsuiApp.pid)]))
+        #expect(!collapses(at: popoverClick, windows: [layer25(controlCenter.pid)]))
+        #expect(collapses(at: popoverClick, windows: [layer25(unrelatedRegular.pid)]))
+        #expect(collapses(at: desktopClick, windows: [layer25(lsuiApp.pid)]))
+    }
 }

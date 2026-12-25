@@ -99,6 +99,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var autoFold = AutoFold()
     private var pendingScan: Task<Void, Never>?
     private var dragMonitor: Any?
+    private var commandDragMouseDownLocation: CGPoint?
     private var runningApps: NSKeyValueObservation?
     private var launching: Task<Void, Never>?
     private var contextMenuVisible: Bool {
@@ -317,23 +318,52 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         NotificationCenter.default.addObserver(self, selector: #selector(refreshLanguage),
             name: AppLocale.changed, object: AppLocale.shared)
         dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            guard let self else { return }
+            let location = NSEvent.mouseLocation
             if event.type == .leftMouseDown {
-                guard let self, self.folded, self.conflict == nil,
+                self.commandDragMouseDownLocation = (self.conflict == nil && event.modifierFlags.contains(.command))
+                    ? location
+                    : nil
+                guard self.folded, self.conflict == nil,
                       event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
                       let display = self.targetDisplay,
-                      display.arrowRegion(anchor: self.strip.anchorFrame, displays: self.displays)?.containsPointer(NSEvent.mouseLocation) == true,
+                      display.arrowRegion(anchor: self.strip.anchorFrame, displays: self.displays)?.containsPointer(location) == true,
                       self.resolvedMode(for: display) == .inline,
                       let region = self.revealRegion(on: display), let top = self.displays.first?.frame.maxY else { return }
                 self.inlineReveal.prepare(region: region, primaryTop: top)
                 return
             }
-            guard event.modifierFlags.contains(.command) else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            let mouseDownLocation = self.commandDragMouseDownLocation
+            self.commandDragMouseDownLocation = nil
+            guard Self.shouldHandleCommandMouseUp(
+                commandPressed: event.modifierFlags.contains(.command),
+                conflict: self.conflict,
+                mouseDownLocation: mouseDownLocation,
+                mouseUpLocation: location,
+                displays: self.displays
+            ) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self else { return }
-                self.strip.syncOrder()
-                if self.page == .menuBar && self.access == .full { self.organizer.refresh(adopt: true) }
-                else if !self.strip.folded, let display = self.inlineDisplay ?? self.targetDisplay {
-                    self.evaluateSpace(on: display, refresh: true)
+                switch Self.commandMouseUpAction(
+                    conflict: self.conflict,
+                    page: self.page,
+                    access: self.access,
+                    settingsVisible: self.settings?.isVisible == true,
+                    settingsMiniaturized: self.settings?.isMiniaturized == true,
+                    stripFolded: self.strip.folded
+                ) {
+                case .ignore:
+                    return
+                case .syncOrderOnly:
+                    self.strip.syncOrder()
+                case .refreshOrganizerAdopt:
+                    self.strip.syncOrder()
+                    self.organizer.refresh(adopt: true)
+                case .evaluateInlineSpace:
+                    self.strip.syncOrder()
+                    if let display = self.inlineDisplay ?? self.targetDisplay {
+                        self.evaluateSpace(on: display, refresh: true)
+                    }
                 }
             }
         }
@@ -444,7 +474,15 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             organizer.objectWillChange.send()
         }
         guard conflict == nil, access == .full else { return }
-        if page == .menuBar && organizer.items.contains(where: { !live.contains($0.pid) }) {
+        if Self.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: conflict,
+            access: access,
+            page: page,
+            settingsVisible: settings?.isVisible == true,
+            settingsMiniaturized: settings?.isMiniaturized == true,
+            itemPIDs: organizer.items.map(\.pid),
+            livePIDs: live
+        ) {
             organizer.refresh()
         }
         let launched = NSWorkspace.shared.runningApplications.filter {
@@ -610,7 +648,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let self, self.displays == updated, self.conflict == nil,
                   self.panelDisplay == nil, !self.organizer.busy, MenuAccess.current() == .full else { return }
-            if self.page == .menuBar && self.settings?.isVisible == true { self.organizer.refresh(); return }
+            if Self.canRefreshOrganizerInSettings(
+                page: self.page,
+                settingsVisible: self.settings?.isVisible == true,
+                settingsMiniaturized: self.settings?.isMiniaturized == true,
+                access: .full
+            ) { self.organizer.refresh(); return }
             let finish = { @MainActor [weak self] in
                 guard let self else { return }
                 self.strip.setFolded(self.folded)
@@ -1450,7 +1493,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 guard Self.shouldCollapse(onClickAt: point, displays: self.displays, anchor: self.strip.anchorFrame,
                                           panelVisible: self.panelDisplay != nil,
                                           onItemMenu: { self.clickedItemMenu(at: point) }) else {
-                    self.autoFold.reset(now: self.now, delay: self.foldDelay)
+                    if self.displays.contains(where: { $0.menuRegion.containsPointer(point) }) {
+                        self.autoFold.reset(now: self.now, delay: self.foldDelay)
+                    } else {
+                        self.autoFold.refreshIfPending(now: self.now, delay: self.foldDelay)
+                    }
                     return false
                 }
                 self.dismissPanel()
@@ -1633,6 +1680,79 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         foldTimer = timer
     }
 
+    enum CommandDragAction: Equatable {
+        case ignore
+        case syncOrderOnly
+        case refreshOrganizerAdopt
+        case evaluateInlineSpace
+    }
+
+    static func canRefreshOrganizerInSettings(
+        page: SettingsPage,
+        settingsVisible: Bool,
+        settingsMiniaturized: Bool,
+        access: MenuAccess = .full
+    ) -> Bool {
+        page == .menuBar && access == .full && settingsVisible && !settingsMiniaturized
+    }
+
+    static func shouldHandleCommandMouseUp(
+        commandPressed: Bool,
+        conflict: String?,
+        mouseDownLocation: CGPoint?,
+        mouseUpLocation: CGPoint,
+        displays: [Display]
+    ) -> Bool {
+        guard commandPressed, conflict == nil else { return false }
+        let downInMenuBar = mouseDownLocation.map { down in
+            displays.contains { $0.menuRegion.containsPointer(down) }
+        } ?? false
+        let upInMenuBar = displays.contains { $0.menuRegion.containsPointer(mouseUpLocation) }
+        return downInMenuBar || upInMenuBar
+    }
+
+    static func commandMouseUpAction(
+        conflict: String?,
+        page: SettingsPage,
+        access: MenuAccess,
+        settingsVisible: Bool,
+        settingsMiniaturized: Bool,
+        stripFolded: Bool
+    ) -> CommandDragAction {
+        guard conflict == nil else { return .ignore }
+        if canRefreshOrganizerInSettings(
+            page: page,
+            settingsVisible: settingsVisible,
+            settingsMiniaturized: settingsMiniaturized,
+            access: access
+        ) {
+            return .refreshOrganizerAdopt
+        }
+        if !stripFolded {
+            return .evaluateInlineSpace
+        }
+        return .syncOrderOnly
+    }
+
+    static func shouldRefreshOrganizerOnApplicationsChanged(
+        conflict: String?,
+        access: MenuAccess,
+        page: SettingsPage,
+        settingsVisible: Bool,
+        settingsMiniaturized: Bool,
+        itemPIDs: [pid_t],
+        livePIDs: Set<pid_t>
+    ) -> Bool {
+        conflict == nil
+            && canRefreshOrganizerInSettings(
+                page: page,
+                settingsVisible: settingsVisible,
+                settingsMiniaturized: settingsMiniaturized,
+                access: access
+            )
+            && itemPIDs.contains(where: { !livePIDs.contains($0) })
+    }
+
     static func isOrganizerEditingActive(
         organizerBusy: Bool,
         hasPendingMoves: Bool,
@@ -1660,23 +1780,28 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
             || displays.contains { $0.menuRegion.containsPointer(cursor) }
             || (floatingBar.isVisible && (floatingBar.frame.contains(cursor) || floatingBar.model.mode == .search))
-        if autoFold.isDue(now: now, delay: foldDelay, busy: busy) {
-            if menuIsOpen() { autoFold.reset(now: now, delay: foldDelay) } else { collapse() }
+        if autoFold.isDue(now: now, delay: foldDelay, busy: busy, menuOpen: menuIsOpen()) {
+            collapse()
         }
+    }
+
+    private func menuItemOwners() -> Set<pid_t> {
+        let running = NSWorkspace.shared.runningApplications.compactMap(RunningAppInfo.init)
+        return RestoreDecision.menuItemOwners(
+            entries: repository.entries,
+            layout: organizer.layout,
+            runningApps: running
+        )
     }
 
     private func menuIsOpen() -> Bool {
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains { window in
-            guard let layer = window[kCGWindowLayer as String] as? Int else { return false }
-            return layer == NSWindow.Level.popUpMenu.rawValue && window[kCGWindowOwnerPID as String] as? pid_t != getpid()
-        }
+        return MenuTracking.hasOpenMenu(displays: displays, windows: windows, owners: menuItemOwners())
     }
 
     private func clickedItemMenu(at point: CGPoint) -> Bool {
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return MenuTracking.menuContains(pointer: point, displays: displays, windows: windows,
-                                         owners: Set(repository.entries.map(\.pid)))
+        return MenuTracking.menuContains(pointer: point, displays: displays, windows: windows, owners: menuItemOwners())
     }
 
     private func stopHover() {

@@ -107,6 +107,24 @@ struct MenuTracking {
         return frame.height > region.height && abs(frame.minY - region.maxY) < 80
     }
 
+    private static func isOpenMenuWindow(
+        _ window: [String: Any],
+        owners: Set<pid_t>,
+        region: CGRect,
+        containing point: CGPoint? = nil
+    ) -> Bool {
+        guard let owner = window[kCGWindowOwnerPID as String] as? pid_t,
+              let layer = window[kCGWindowLayer as String] as? Int, layer > 0,
+              let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds),
+              frame.minY > region.midY else { return false }
+        if let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 {
+            return false
+        }
+        if let point, !frame.contains(point) { return false }
+        return isMenu(layer: layer, owner: owner, target: owners.contains(owner) ? owner : 0, frame: frame, region: region)
+    }
+
     // 指针使用 AppKit 坐标，窗口列表使用 Quartz 坐标，换算以主屏顶部为准。
     static func menuContains(pointer: CGPoint, displays: [Display], windows: [[String: Any]], owners: Set<pid_t>) -> Bool {
         guard let top = displays.first?.frame.maxY,
@@ -118,13 +136,24 @@ struct MenuTracking {
     // 判断点击是否落在菜单栏图标打开的菜单或弹窗里，坐标均为 Quartz 坐标。
     // 普通窗口（层级 0）以及从屏幕顶部盖住菜单栏的透明浮层不算，否则在菜单栏外点击会无法收起。
     static func menuContains(_ point: CGPoint, windows: [[String: Any]], owners: Set<pid_t>, region: CGRect) -> Bool {
-        windows.contains { window in
-            guard let owner = window[kCGWindowOwnerPID as String] as? pid_t,
-                  let layer = window[kCGWindowLayer as String] as? Int, layer > 0,
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds),
-                  frame.contains(point), frame.minY > region.midY else { return false }
-            return isMenu(layer: layer, owner: owner, target: owners.contains(owner) ? owner : 0, frame: frame, region: region)
+        windows.contains { isOpenMenuWindow($0, owners: owners, region: region, containing: point) }
+    }
+
+    static func hasOpenMenu(windows: [[String: Any]], owners: Set<pid_t>, region: CGRect) -> Bool {
+        windows.contains { isOpenMenuWindow($0, owners: owners, region: region) }
+    }
+
+    static func hasOpenMenu(displays: [Display], windows: [[String: Any]], owners: Set<pid_t>) -> Bool {
+        guard let top = displays.first?.frame.maxY else { return false }
+        let regions = displays.map { (frame: $0.quartzFrame(primaryTop: top), bar: $0.quartzBar(primaryTop: top)) }
+        return windows.contains { window in
+            guard let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            let anchor = CGPoint(x: frame.midX, y: frame.minY + min(frame.height / 2, 16))
+            guard let region = (regions.first { $0.frame.contains(anchor) } ?? regions.first { $0.frame.intersects(frame) })?.bar else {
+                return false
+            }
+            return isOpenMenuWindow(window, owners: owners, region: region)
         }
     }
 

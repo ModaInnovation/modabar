@@ -338,6 +338,53 @@ struct DrawerTests {
         #expect(!MenuTracking.menuContains(pointer: CGPoint(x: 300, y: 100), displays: [], windows: everywhere, owners: [app]))
     }
 
+    @Test func openMenuDetectionRecognizesAnchoredPopoversAcrossDisplaysAndRejectsOverlays() {
+        func display(_ id: String, _ frame: CGRect, inset: CGFloat = 0) -> Display {
+            Display(id: id, name: id, builtIn: inset > 0, frame: frame,
+                    visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - max(24, inset)),
+                    topInset: inset, rightArea: nil, leftArea: nil)
+        }
+        let primaryTop: CGFloat = 982
+        let displays = [
+            display("primary", CGRect(x: 0, y: 0, width: 1512, height: 982), inset: 38),
+            display("left", CGRect(x: -1920, y: 400, width: 1920, height: 1080)),
+            display("above", CGRect(x: 0, y: 982, width: 1920, height: 1080)),
+            display("below", CGRect(x: 0, y: -1080, width: 1920, height: 1080)),
+        ]
+        let owner = getpid() + 10
+        let other = getpid() + 11
+
+        for display in displays {
+            let bar = display.quartzBar(primaryTop: primaryTop)
+            let screen = display.quartzFrame(primaryTop: primaryTop)
+            let popover = CGRect(x: bar.minX + 300, y: bar.maxY, width: 220, height: 260)
+            let edgePopover = CGRect(x: bar.minX + 300, y: bar.maxY + 79, width: 220, height: 180)
+            let detached = CGRect(x: bar.minX + 300, y: bar.maxY + 80, width: 220, height: 180)
+            let statusItem = CGRect(x: bar.minX + 300, y: bar.minY, width: 28, height: bar.height)
+            let overlay = screen
+
+            #expect(MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, owner, popover)], owners: [owner]), "\(display.id) layer 25")
+            #expect(MenuTracking.hasOpenMenu(displays: displays, windows: [window(24, owner, popover)], owners: [owner]), "\(display.id) layer 24")
+            #expect(MenuTracking.hasOpenMenu(displays: displays, windows: [window(3, owner, popover)], owners: [owner]), "\(display.id) layer 3")
+            #expect(MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, owner, edgePopover)], owners: [owner]), "\(display.id) edge")
+            #expect(MenuTracking.hasOpenMenu(displays: displays, windows: [window(101, other, popover)], owners: []), "\(display.id) standard menu")
+
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, other, popover)], owners: [owner]), "\(display.id) non-owner")
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, owner, detached)], owners: [owner]), "\(display.id) detached")
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, owner, statusItem)], owners: [owner]), "\(display.id) status item")
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [window(0, owner, popover)], owners: [owner]), "\(display.id) ordinary window")
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, owner, overlay)], owners: [owner]), "\(display.id) overlay")
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [window(25, getpid(), popover)], owners: [getpid()]), "\(display.id) self")
+
+            var invisible = window(25, owner, popover)
+            invisible[kCGWindowAlpha as String] = 0.0
+            #expect(!MenuTracking.hasOpenMenu(displays: displays, windows: [invisible], owners: [owner]), "\(display.id) zero alpha")
+        }
+
+        let primaryPopover = window(25, owner, CGRect(x: 300, y: 38, width: 220, height: 260))
+        #expect(!MenuTracking.hasOpenMenu(displays: [], windows: [primaryPopover], owners: [owner]))
+    }
+
     @Test func artworkFrameToleranceAllowsMinorMenuBarHeightDrift() {
         let bar = CGRect(x: 0, y: 0, width: 2560, height: 24)
         #expect(MenuArtwork.isFrameInBar(CGRect(x: 2000, y: 0, width: 24, height: 24), region: bar))
