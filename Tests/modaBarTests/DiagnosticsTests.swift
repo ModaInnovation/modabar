@@ -673,14 +673,22 @@ struct DiagnosticsTests {
         #expect(!BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primary]))
         #expect(!BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primaryAutoHidden]))
 
-        // Active space switches with topology changes still log.
+        let primaryWithCutout = Display(
+            id: "external-1", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 78, width: 1920, height: 972),
+            topInset: 28, rightArea: nil, leftArea: nil
+        )
+        // Active space switches with topology changes (including cutout-only change) still log.
         #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primary, builtin]))
         #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [resized]))
         #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [builtin]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primaryWithCutout]))
 
-        // Wake and screen parameter notifications always log.
+        // Wake, screen parameter, and unknown notifications always log.
         #expect(BarController.shouldLogScreenChanged(trigger: .wake, previousDisplays: [primary], updatedDisplays: [primary]))
         #expect(BarController.shouldLogScreenChanged(trigger: .screenParameters, previousDisplays: [primary], updatedDisplays: [primary]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .unknown, previousDisplays: [primary], updatedDisplays: [primary]))
 
         for key in ["source", "displays", "wasFolded"] {
             #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpectedly sensitive key: \(key)")

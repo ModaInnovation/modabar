@@ -129,7 +129,7 @@ struct DisplayTests {
             primaryTop: 1080, menuEnd: 380,
             entries: [overflow, hidden, visibleA, visibleB],
             hasHiddenDivider: true,
-            knownNonHiddenKeys: ["com.example.a/", "com.example.b/"]
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.b/": 1]
         ))
         // Non-alwaysHidden obscured item still triggers the panel even when hidden divider is active.
         var obscuredVisible = visibleB
@@ -138,9 +138,16 @@ struct DisplayTests {
             primaryTop: 1080, menuEnd: 380,
             entries: [overflow, hidden, visibleA, obscuredVisible],
             hasHiddenDivider: true,
-            knownNonHiddenKeys: ["com.example.a/", "com.example.b/"]
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.b/": 1]
         ))
-        // Narrow/notched display where macOS 27 dropped a known non-hidden item alongside overflow still triggers the panel.
+        // (a) Missing baseline (nil) with hidden divider + overflow fails safe to panel.
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden, visibleA, visibleB],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: nil
+        ))
+        // (b) Movable system item dropped on narrow/notched display triggers panel.
         let builtinOverflow = MenuEntry(
             pid: getpid(), name: "更多图标", systemSymbol: "chevron.left.2",
             frame: CGRect(x: -540, y: 248, width: 20, height: 29),
@@ -156,14 +163,67 @@ struct DisplayTests {
             primaryTop: 1080, menuEnd: nil,
             entries: [builtinOverflow, builtinA],
             hasHiddenDivider: true,
-            knownNonHiddenKeys: ["com.example.a/", "com.example.b/"]
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.apple.controlcenter/wifi": 1]
+        ))
+        // (c) Multi-icon duplicate key dropped on narrow/notched display triggers panel.
+        let multiOne = MenuEntry(
+            pid: getpid(), name: "Multi", systemSymbol: nil,
+            frame: CGRect(x: -240, y: 248, width: 24, height: 29),
+            element: element, isOverflow: false, inDrawer: true,
+            key: "com.example.multi/", canMove: true
+        )
+        #expect(builtin.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [builtinOverflow, builtinA, multiOne],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.multi/": 2]
+        ))
+        // (e1) Wide external-1 with hiddenItems visible right of overflow does NOT self-lock when a running app disables its icon.
+        #expect(!external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden, visibleA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.disabled/": 1],
+            visibleHiddenDividerFrame: CGRect(x: 900, y: 0, width: 608, height: 30)
+        ))
+        // (e2) Wide external-1 with 608pt hiddenItems itself overflowed, but large slack left of overflow, does NOT self-lock.
+        let wideOverflow = MenuEntry(
+            pid: getpid(), name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 900, y: 0, width: 20, height: 30),
+            element: element, isOverflow: true, inDrawer: true
+        )
+        #expect(!external.needsPanel(
+            primaryTop: 1080, menuEnd: 550,
+            entries: [wideOverflow, hidden, visibleA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.disabled/": 1],
+            expectedItemWidths: ["com.example.disabled/": 32],
+            visibleHiddenDividerFrame: nil
+        ))
+        // Without menuEnd or visibleHiddenDividerFrame on non-notched display, stay conservative and trigger panel.
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [wideOverflow, hidden, visibleA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.disabled/": 1],
+            expectedItemWidths: ["com.example.disabled/": 32],
+            visibleHiddenDividerFrame: nil
+        ))
+        // (f) Narrow/notched builtin (562pt) with hiddenItems hidden behind overflow and minimal slack still triggers panel.
+        #expect(builtin.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [builtinOverflow, builtinA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.b/": 1],
+            expectedItemWidths: ["com.example.b/": 28],
+            visibleHiddenDividerFrame: nil
         ))
         // Empty non-hidden items alongside overflow fails safe to panel.
         #expect(external.needsPanel(
             primaryTop: 1080, menuEnd: 380,
             entries: [overflow, hidden],
             hasHiddenDivider: true,
-            knownNonHiddenKeys: []
+            expectedNonHiddenCounts: [:]
         ))
         // When hasHiddenDivider is false, existing overflow / obscured behavior is preserved.
         #expect(external.needsPanel(

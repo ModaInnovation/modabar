@@ -665,12 +665,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard !Task.isCancelled, self.inlineDisplay == display, let items, !items.isEmpty, MenuAccess.current() == .full,
                   !self.folded, self.panelDisplay == nil, !self.organizer.busy, !self.menuIsOpen() else { return }
             let resolved = self.organizer.layout.resolved(items)
-            let runningBundles = Set(NSWorkspace.shared.runningApplications.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier })
-            let knownNonHiddenKeys = RestoreDecision.expectedNonHiddenKeys(
-                knownEntries: self.repository.entries,
-                layout: self.organizer.layout,
-                runningBundles: runningBundles
-            )
+            let priorEntries = self.repository.entries
             if RestoreDecision.canUpdateCacheFromInlineScan(
                 items,
                 channel: scanStats?.channel,
@@ -679,12 +674,38 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.repository.update(entries: resolved, includesHidden: false)
             }
             guard automatic else { return }
+            let hasHiddenDivider = self.strip.hasExpandedHiddenDivider
+            let expectedCounts: [String: Int]?
+            let expectedWidths: [String: CGFloat]
+            let visibleHiddenDividerFrame: CGRect?
+            if hasHiddenDivider && resolved.contains(where: \.isOverflow) {
+                let runningBundles = Set(NSWorkspace.shared.runningApplications.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier })
+                expectedCounts = RestoreDecision.expectedNonHiddenCounts(
+                    knownEntries: priorEntries,
+                    layout: self.organizer.layout,
+                    runningBundles: runningBundles
+                )
+                var widths: [String: CGFloat] = [:]
+                for entry in priorEntries where !entry.isOverflow && !entry.alwaysHidden && !entry.key.isEmpty && entry.frame.width > 0 {
+                    widths[entry.key] = max(widths[entry.key] ?? 0, entry.frame.width)
+                }
+                expectedWidths = widths
+                visibleHiddenDividerFrame = self.organizer.configured
+                    ? self.strip.rightmostVisibleHiddenFrame(on: display, primaryTop: top)
+                    : nil
+            } else {
+                expectedCounts = [:]
+                expectedWidths = [:]
+                visibleHiddenDividerFrame = nil
+            }
             if display.needsPanel(
                 primaryTop: top,
                 menuEnd: end,
                 entries: resolved,
-                hasHiddenDivider: self.strip.hasExpandedHiddenDivider,
-                knownNonHiddenKeys: knownNonHiddenKeys
+                hasHiddenDivider: hasHiddenDivider,
+                expectedNonHiddenCounts: expectedCounts,
+                expectedItemWidths: expectedWidths,
+                visibleHiddenDividerFrame: visibleHiddenDividerFrame
             ) {
                 self.crowded.insert(display.id)
                 self.showDrawer(on: display)

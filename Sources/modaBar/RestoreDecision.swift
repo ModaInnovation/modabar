@@ -22,27 +22,44 @@ enum RestoreDecision {
                                runningBundles: runningBundles).isEmpty
     }
 
-    static func expectedNonHiddenKeys(
+    private static func bundlePrefix(of key: String) -> String? {
+        key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init)
+    }
+
+    static func expectedNonHiddenCounts(
         knownEntries: [MenuEntry],
         layout: IconLayout,
         runningBundles: Set<String>
-    ) -> Set<String> {
-        var keys = Set(knownEntries.compactMap { entry -> String? in
-            guard !entry.isOverflow, !entry.alwaysHidden, !entry.isSystem, !entry.key.isEmpty else { return nil }
-            return entry.key
-        })
-        if knownEntries.isEmpty || knownEntries.contains(where: { $0.isOverflow || $0.obscured }) {
-            keys.formUnion(layout.keys(in: .visible))
-            keys.formUnion(layout.keys(in: .drawer))
+    ) -> [String: Int]? {
+        let hiddenKeys = Set(layout.keys(in: .hidden))
+        let cachedNonHidden = knownEntries.filter { !$0.isOverflow && !$0.alwaysHidden && !$0.key.isEmpty }
+        var counts: [String: Int] = [:]
+
+        if !cachedNonHidden.isEmpty {
+            for entry in cachedNonHidden {
+                guard !entry.isSystem || entry.canMove else { continue }
+                guard !hiddenKeys.contains(entry.key) else { continue }
+                guard let bundle = bundlePrefix(of: entry.key),
+                      !bundle.isEmpty,
+                      runningBundles.contains(bundle) else { continue }
+                counts[entry.key, default: 0] += 1
+            }
+            return counts
         }
-        keys.subtract(layout.keys(in: .hidden))
+
+        guard !layout.order.isEmpty else { return nil }
         let systemAgents: Set<String> = ["com.apple.MenuBarAgent", "com.apple.controlcenter"]
-        return keys.filter { key in
-            guard let bundle = key.split(separator: "/").first.map(String.init),
+        for key in layout.keys(in: .visible) + layout.keys(in: .drawer) {
+            guard !key.isEmpty, !hiddenKeys.contains(key) else { continue }
+            guard let bundle = bundlePrefix(of: key),
                   !bundle.isEmpty,
-                  !systemAgents.contains(bundle) else { return false }
-            return runningBundles.contains(bundle)
+                  !systemAgents.contains(bundle),
+                  runningBundles.contains(bundle) else { continue }
+            counts[key, default: 0] += 1
         }
+        return counts
     }
 
     static func canUpdateCacheFromInlineScan(
@@ -51,8 +68,8 @@ enum RestoreDecision {
         isModern: Bool
     ) -> Bool {
         guard !entries.isEmpty, channel != .denied else { return false }
-        // macOS 27 正常走 MenuBarAgent，applicationFallback 会漏掉全部系统项；macOS 15 则依赖它读取图标。
-        if isModern && channel == .applicationFallback { return false }
+        // macOS 27 正常走 MenuBarAgent，其他通道或未知来源可能漏掉全部系统项；macOS 15 则依赖它们读取图标。
+        if isModern && channel != .menuBarAgent { return false }
         if entries.contains(where: { $0.isOverflow || $0.obscured }) { return false }
         return true
     }

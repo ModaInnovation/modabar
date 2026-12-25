@@ -67,31 +67,63 @@ struct Display: Identifiable, Equatable {
         menuEnd: CGFloat?,
         entries: [MenuEntry],
         hasHiddenDivider: Bool = false,
-        knownNonHiddenKeys: Set<String> = []
+        expectedNonHiddenCounts: [String: Int]? = [:],
+        expectedItemWidths: [String: CGFloat] = [:],
+        visibleHiddenDividerFrame: CGRect? = nil
     ) -> Bool {
-        let hasOverflow = entries.contains(where: \.isOverflow)
+        let overflowEntry = entries.first(where: \.isOverflow)
+        let hasOverflow = overflowEntry != nil
         let hasVisibleObscured = entries.contains { !$0.isOverflow && !$0.alwaysHidden && $0.obscured }
         let hasAnyObscured = entries.contains(where: \.obscured)
-
-        if hasHiddenDivider {
-            if hasVisibleObscured { return true }
-            if hasOverflow && !knownNonHiddenKeys.isEmpty {
-                let present = Set(entries.compactMap { entry -> String? in
-                    guard !entry.isOverflow && !entry.alwaysHidden && !entry.key.isEmpty else { return nil }
-                    return entry.key
-                })
-                if !knownNonHiddenKeys.isSubset(of: present) { return true }
-            }
-        } else if hasOverflow || hasAnyObscured {
-            return true
-        }
-
         let safe = statusRegion(primaryTop: primaryTop)
         let left = max(safe.minX, menuEnd ?? safe.minX)
         let items = entries.filter { !$0.alwaysHidden && !$0.isOverflow }
+
+        if !hasHiddenDivider {
+            if hasOverflow || hasAnyObscured { return true }
+            guard let first = items.map(\.frame.minX).min() else { return false }
+            let required = items.reduce(CGFloat.zero) { $0 + $1.frame.width }
+            return first < left + 8 || required + 8 > safe.maxX - left
+        }
+
+        if hasVisibleObscured { return true }
         guard let first = items.map(\.frame.minX).min() else { return hasOverflow }
         let required = items.reduce(CGFloat.zero) { $0 + $1.frame.width }
-        return first < left + 8 || required + 8 > safe.maxX - left
+        if first < left + 8 || required + 8 > safe.maxX - left { return true }
+        guard hasOverflow else { return false }
+        guard let expectedNonHiddenCounts else { return true }
+
+        var presentCounts: [String: Int] = [:]
+        for entry in items where !entry.key.isEmpty {
+            presentCounts[entry.key, default: 0] += 1
+        }
+        var missingKeys: [(key: String, deficit: Int)] = []
+        for (key, expectedCount) in expectedNonHiddenCounts {
+            let deficit = expectedCount - presentCounts[key, default: 0]
+            if deficit > 0 { missingKeys.append((key, deficit)) }
+        }
+        if missingKeys.isEmpty { return false }
+
+        // 物理顺序为 [alwaysHidden] [hiddenItems] [drawer] [marker |] [anchor <] [visible]：
+        // 若 hiddenItems 本身在 overflow 右侧可见，说明其右侧所有 drawer/visible 项均未被系统略掉，
+        // 缺失仅表示运行中应用关闭了图标，不应自锁误切第二菜单栏。
+        if let overflowEntry, let divider = visibleHiddenDividerFrame {
+            let edge = max(left, overflowEntry.frame.maxX) - 1
+            if divider.minX >= edge && first >= edge {
+                return false
+            }
+        }
+        // 当 608pt 的 hiddenItems 自身被挤入 overflow 但已知左边界（menuEnd 或刘海）到 overflow
+        // 之间仍有明显大于缺失项总宽度的空位时，同样说明仅因超宽隐藏分隔线触发溢出而非真实拥挤。
+        if let overflowEntry, (menuEnd != nil || hasCutout), first >= overflowEntry.frame.maxX - 1 {
+            let slack = overflowEntry.frame.minX - left
+            let missingWidth = missingKeys.reduce(CGFloat.zero) { total, item in
+                let width = max(expectedItemWidths[item.key] ?? 48, 36)
+                return total + width * CGFloat(item.deficit)
+            }
+            if slack >= missingWidth + 64 { return false }
+        }
+        return true
     }
 
     func anchorX(_ anchor: CGRect?, displays: [Display]) -> CGFloat? {
