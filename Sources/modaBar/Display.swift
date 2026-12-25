@@ -139,6 +139,10 @@ struct Display: Identifiable, Equatable {
         CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: barHeight)
     }
 
+    func quartzFrame(primaryTop: CGFloat) -> CGRect {
+        CGRect(x: frame.minX, y: primaryTop - frame.maxY, width: frame.width, height: frame.height)
+    }
+
     func panelFrame(size: CGSize, anchorX: CGFloat?, besideNotch: Bool = false) -> CGRect {
         let bounds = visibleFrame.insetBy(dx: 10, dy: 8)
         let left = besideNotch ? splitRegion.minX : bounds.minX
@@ -203,9 +207,21 @@ struct AutoFold {
         deadline = delay > 0 ? now + Double(delay) : nil
     }
 
-    mutating func isDue(now: TimeInterval, delay: Int, busy: Bool) -> Bool {
+    mutating func refreshIfPending(now: TimeInterval, delay: Int) {
+        guard let deadline, now < deadline else { return }
+        reset(now: now, delay: delay)
+    }
+
+    mutating func isDue(
+        now: TimeInterval,
+        delay: Int,
+        busy: Bool,
+        deferred: Bool = false,
+        menuOpen: @autoclosure () -> Bool = false
+    ) -> Bool {
         if busy { reset(now: now, delay: delay) }
-        guard let deadline else { return false }
-        return now >= deadline
+        guard let deadline, now >= deadline else { return false }
+        if deferred { return false }
+        return !menuOpen()
     }
 }

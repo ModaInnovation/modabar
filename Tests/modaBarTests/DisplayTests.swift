@@ -436,6 +436,66 @@ struct DisplayTests {
         #expect(!disabled)
     }
 
+    @Test func autoFoldDefersWhilePopoverIsOpenAndCollapsesPromptlyAfterClose() {
+        let display = Display(
+            id: "primary",
+            name: "Primary",
+            builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            topInset: 0,
+            rightArea: nil,
+            leftArea: nil
+        )
+        let owner = getpid() + 42
+        let popover: [String: Any] = [
+            kCGWindowLayer as String: 25,
+            kCGWindowOwnerPID as String: owner,
+            kCGWindowBounds as String: CGRect(x: 900, y: 24, width: 260, height: 280).dictionaryRepresentation,
+        ]
+        var timer = AutoFold()
+        timer.reset(now: 10, delay: 15)
+
+        // While the popover is open past the deadline, collapse is deferred without resetting deadline.
+        let deferredWhileOpen = timer.isDue(
+            now: 26,
+            delay: 15,
+            busy: false,
+            menuOpen: MenuTracking.hasOpenMenu(displays: [display], windows: [popover], owners: [owner])
+        )
+        #expect(!deferredWhileOpen)
+        #expect(timer.deadline == 25)
+
+        // refreshIfPending must not extend an already-expired deadline when clicking inside an open popover.
+        timer.refreshIfPending(now: 27, delay: 15)
+        #expect(timer.deadline == 25)
+
+        // Once the popover closes, the very next check collapses promptly without waiting another 15s.
+        let deferredByMouse = timer.isDue(
+            now: 26.5,
+            delay: 15,
+            busy: false,
+            deferred: true,
+            menuOpen: false
+        )
+        #expect(!deferredByMouse)
+        #expect(timer.deadline == 25)
+
+        let collapsesAfterClose = timer.isDue(
+            now: 27.45,
+            delay: 15,
+            busy: false,
+            deferred: false,
+            menuOpen: MenuTracking.hasOpenMenu(displays: [display], windows: [], owners: [owner])
+        )
+        #expect(collapsesAfterClose)
+
+        // Before deadline, refreshIfPending extends the countdown normally.
+        timer.reset(now: 40, delay: 15)
+        timer.refreshIfPending(now: 50, delay: 15)
+        #expect(timer.deadline == 65)
+    }
+
     @Test func topEntryMovesIntoFreeSpaceOnNarrowDisplays() throws {
         // 取自实际的 1128 点宽外接屏：应用菜单到 1811，箭头位于 2123，中央入口为 2000 到 2152。
         let narrow = Display(id: "narrow", name: "", builtIn: false, frame: CGRect(x: 1512, y: 230, width: 1128, height: 752),

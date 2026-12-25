@@ -171,6 +171,30 @@ struct FloatingBarTests {
         }
     }
 
+    @Test func inlineBarStaysOpenOnlyForItemMenuClicks() {
+        let display = Display(id: "test", name: "Test", builtIn: false,
+                              frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                              visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+                              topInset: 0, rightArea: nil, leftArea: nil)
+        let anchor = CGRect(x: 1000, y: 876, width: 24, height: 24)
+        func collapses(_ point: CGPoint, panel: Bool, menu: Bool) -> Bool {
+            BarController.shouldCollapse(onClickAt: point, displays: [display], anchor: anchor,
+                                         panelVisible: panel, onItemMenu: { menu })
+        }
+        let content = CGPoint(x: 300, y: 860), bar = CGPoint(x: 300, y: 888), arrow = CGPoint(x: 1012, y: 888)
+        // 栏内展开：点图标的菜单保持展开，点其他位置立即收起。
+        #expect(!collapses(content, panel: false, menu: true))
+        #expect(collapses(content, panel: false, menu: false))
+        // 菜单栏内的点击交给图标自己处理。
+        #expect(!collapses(bar, panel: false, menu: false))
+        // 第二菜单栏和搜索框沿用原有规则，不受菜单判断影响。
+        #expect(collapses(content, panel: true, menu: true))
+        #expect(collapses(bar, panel: true, menu: false))
+        // 箭头在松开时切换，按下时都不收起。
+        #expect(!collapses(arrow, panel: false, menu: false))
+        #expect(!collapses(arrow, panel: true, menu: false))
+    }
+
     @Test func pinnedAndContextMenuBlockOutsideClickDismissalAndMonitorsDoNotLeak() {
         #expect(BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: false))
         #expect(!BarController.shouldDismissOnOutsideClick(pinned: true, contextMenuVisible: false, awaitingGrant: false))
@@ -457,5 +481,176 @@ struct FloatingBarTests {
         for key in keys {
             #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpected sensitive diagnostic key: \(key)")
         }
+    }
+
+    @Test func commandClickOutsideMenuRegionOrWithClosedSettingsDoesNotRefreshOrganizer() {
+        let primary = Display(
+            id: "primary",
+            name: "Primary",
+            builtIn: true,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            topInset: 0,
+            rightArea: nil,
+            leftArea: nil
+        )
+        let secondary = Display(
+            id: "secondary",
+            name: "Secondary",
+            builtIn: false,
+            frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 1440, y: 0, width: 1920, height: 1056),
+            topInset: 0,
+            rightArea: nil,
+            leftArea: nil
+        )
+        let displays = [primary, secondary]
+        let editorPoint = CGPoint(x: 500, y: 400)
+        let primaryBarPoint = CGPoint(x: 1000, y: 888)
+        let secondaryBarPoint = CGPoint(x: 2400, y: 1068)
+
+        // Cmd+Click outside every menuRegion (e.g. Xcode/VS Code/Safari/Finder) must be ignored.
+        #expect(!BarController.shouldHandleCommandMouseUp(
+            commandPressed: true, conflict: nil,
+            mouseDownLocation: editorPoint, mouseUpLocation: editorPoint, displays: displays
+        ))
+        // Missing mouseDown outside menuRegion also must be ignored.
+        #expect(!BarController.shouldHandleCommandMouseUp(
+            commandPressed: true, conflict: nil,
+            mouseDownLocation: nil, mouseUpLocation: editorPoint, displays: displays
+        ))
+        // Conflict blocks Cmd+Click even inside menuRegion.
+        #expect(!BarController.shouldHandleCommandMouseUp(
+            commandPressed: true, conflict: "Bartender",
+            mouseDownLocation: primaryBarPoint, mouseUpLocation: primaryBarPoint, displays: displays
+        ))
+        // Plain click without Cmd never triggers drag handling.
+        #expect(!BarController.shouldHandleCommandMouseUp(
+            commandPressed: false, conflict: nil,
+            mouseDownLocation: primaryBarPoint, mouseUpLocation: primaryBarPoint, displays: displays
+        ))
+        // Cmd+Click or Cmd+Drag with either down or up in any menuRegion is allowed.
+        #expect(BarController.shouldHandleCommandMouseUp(
+            commandPressed: true, conflict: nil,
+            mouseDownLocation: primaryBarPoint, mouseUpLocation: primaryBarPoint, displays: displays
+        ))
+        #expect(BarController.shouldHandleCommandMouseUp(
+            commandPressed: true, conflict: nil,
+            mouseDownLocation: primaryBarPoint, mouseUpLocation: editorPoint, displays: displays
+        ))
+        #expect(BarController.shouldHandleCommandMouseUp(
+            commandPressed: true, conflict: nil,
+            mouseDownLocation: editorPoint, mouseUpLocation: secondaryBarPoint, displays: displays
+        ))
+
+        // Closed or miniaturized Settings never triggers organizer.refresh(adopt: true).
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: true, presentation: .folded
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: true, settingsMiniaturized: true, stripFolded: true, presentation: .folded
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: true, settingsMiniaturized: false, appHidden: true, stripFolded: true, presentation: .folded
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: true, settingsMiniaturized: false, settingsOnActiveSpace: false, stripFolded: true, presentation: .folded
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .inline(primary)
+        ) == .evaluateInlineSpace)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .inline(nil)
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .all(primary)
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .drawer(primary)
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .search(primary)
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .guide(primary)
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: false, settingsMiniaturized: false, stripFolded: false, presentation: .activating(primary)
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .general, access: .full,
+            settingsVisible: true, settingsMiniaturized: false, stripFolded: true, presentation: .folded
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .limited,
+            settingsVisible: true, settingsMiniaturized: false, stripFolded: true, presentation: .folded
+        ) == .syncOrderOnly)
+        #expect(BarController.commandMouseUpAction(
+            conflict: "Bartender", page: .menuBar, access: .full,
+            settingsVisible: true, settingsMiniaturized: false, stripFolded: true, presentation: .folded
+        ) == .ignore)
+        #expect(BarController.commandMouseUpAction(
+            conflict: nil, page: .menuBar, access: .full,
+            settingsVisible: true, settingsMiniaturized: false, stripFolded: true, presentation: .folded
+        ) == .refreshOrganizerAdopt)
+    }
+
+    @Test func applicationsChangedWithClosedSettingsDoesNotRefreshOrganizer() {
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .menuBar,
+            settingsVisible: false, settingsMiniaturized: false,
+            removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: true,
+            removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: false,
+            appHidden: true, removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: false,
+            settingsOnActiveSpace: false, removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .general,
+            settingsVisible: true, settingsMiniaturized: false,
+            removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .limited, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: false,
+            removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: "Bartender", access: .full, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: false,
+            removedExitedItems: true
+        ))
+        #expect(!BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: false,
+            removedExitedItems: false
+        ))
+        #expect(BarController.shouldRefreshOrganizerOnApplicationsChanged(
+            conflict: nil, access: .full, page: .menuBar,
+            settingsVisible: true, settingsMiniaturized: false,
+            removedExitedItems: true
+        ))
     }
 }
