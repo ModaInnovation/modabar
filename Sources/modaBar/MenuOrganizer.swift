@@ -630,7 +630,8 @@ final class MenuOrganizer: ObservableObject {
         owners: Set<pid_t> = [],
         source: String,
         allowReadOnlyFallback: Bool = false,
-        probeUnrecorded: Bool = false
+        probeUnrecorded: Bool = false,
+        allowRecompact: Bool = true
     ) async -> SnapshotOutcome? {
         guard !Task.isCancelled else { return nil }
         strip.syncOrder()
@@ -658,7 +659,23 @@ final class MenuOrganizer: ObservableObject {
         let primaryTop = primary.frame.maxY
         let isModern = StatusStrip.isModern
         let diagnostics = self.diagnostics
+        final class ScanStatsBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _latest: MenuScanStats?
+            func record(_ stats: MenuScanStats) {
+                lock.lock()
+                defer { lock.unlock() }
+                _latest = stats
+            }
+            var latest: MenuScanStats? {
+                lock.lock()
+                defer { lock.unlock() }
+                return _latest
+            }
+        }
+        let statsBox = ScanStatsBox()
         let onStats: (MenuScanStats) -> Void = { stats in
+            statsBox.record(stats)
             diagnostics.recordScan(stats, source: source)
         }
         if expanded {
@@ -721,6 +738,54 @@ final class MenuOrganizer: ObservableObject {
             }
             lastSnapshotFailureReason = nil
             lastScanDisplayID = result.display.id
+            if !result.isDegraded {
+                strip.syncOrder()
+                let liveScreens = Display.current()
+                let liveDisplay = liveScreens.first { $0.id == result.display.id } ?? result.display
+                if let bounds = StatusStrip.validatedSplitBoundaries(
+                    entries: result.entries,
+                    channel: statsBox.latest?.channel,
+                    isModern: isModern,
+                    stripFolded: strip.folded,
+                    display: liveDisplay,
+                    displays: liveScreens,
+                    markerFrame: strip.markerFrame,
+                    anchorFrame: strip.anchorFrame,
+                    markerVisible: strip.markerVisible
+                ) {
+                    let trapped = StatusStrip.trappedItemCount(entries: result.entries, markerX: bounds.markerX, anchorX: bounds.anchorX)
+                    let split = trapped > 0 || strip.hasTrappedGap()
+                    strip.recordObservedSplit(trappedCount: trapped, split: split)
+                    if split && allowRecompact {
+                        if strip.recompactIfNeeded(
+                            around: .anchor,
+                            displays: liveScreens,
+                            now: ProcessInfo.processInfo.systemUptime
+                        ) {
+                            diagnostics.log(
+                                category: "strip",
+                                event: "strip_recompacted",
+                                fields: [
+                                    "reference": RecompactReference.anchor.rawValue,
+                                    "source": source,
+                                    "trappedCount": String(trapped),
+                                ]
+                            )
+                            await waitForBarStabilization(timeout: .milliseconds(500), initialDelay: .milliseconds(60))
+                            return await snapshot(
+                                expanded: true,
+                                owners: owners,
+                                source: source,
+                                allowReadOnlyFallback: allowReadOnlyFallback,
+                                probeUnrecorded: probeUnrecorded,
+                                allowRecompact: false
+                            )
+                        }
+                    } else if !split {
+                        strip.resetRecompactGuard()
+                    }
+                }
+            }
             let merged = (!result.isDegraded && result.entries.contains(where: { $0.isOverflow || $0.obscured }))
                 ? await supplementFromWidestDisplay(result.entries, source: result.display)
                 : result.entries

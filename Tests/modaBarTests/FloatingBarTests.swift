@@ -653,4 +653,21 @@ struct FloatingBarTests {
             removedExitedItems: true
         ))
     }
+
+    @Test func commandDragRecompactGatingAndCancellation() async {
+        #expect(BarController.canRecompactAfterCommandDrag(stripFolded: false, organizerBusy: false, menuOpen: false, pressedMouseButtons: 0))
+        #expect(!BarController.canRecompactAfterCommandDrag(stripFolded: true, organizerBusy: false, menuOpen: false, pressedMouseButtons: 0))
+        #expect(!BarController.canRecompactAfterCommandDrag(stripFolded: false, organizerBusy: true, menuOpen: false, pressedMouseButtons: 0))
+        #expect(!BarController.canRecompactAfterCommandDrag(stripFolded: false, organizerBusy: false, menuOpen: true, pressedMouseButtons: 0))
+        #expect(!BarController.canRecompactAfterCommandDrag(stripFolded: false, organizerBusy: false, menuOpen: false, pressedMouseButtons: 1))
+
+        let controller = BarController()
+        var ran = false
+        controller.scheduleCommandDrag(delay: .milliseconds(80)) { ran = true }
+        #expect(controller.hasPendingCommandDragTaskForTesting)
+        controller.cancelCommandDrag()
+        #expect(!controller.hasPendingCommandDragTaskForTesting)
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(!ran)
+    }
 }

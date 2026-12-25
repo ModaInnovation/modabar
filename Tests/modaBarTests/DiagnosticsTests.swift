@@ -58,6 +58,10 @@ struct DiagnosticsTests {
             stripAnchorDisplay: "builtin",
             stripMarkerDisplay: "builtin",
             stripMarkerWidth: 5,
+            stripAnchorX: 1220,
+            stripMarkerX: 420,
+            stripTrappedCount: 25,
+            stripSplit: true,
             liveReadingCount: 2,
             displays: [
                 DisplaySummary(
@@ -362,6 +366,12 @@ struct DiagnosticsTests {
         #expect(reportMarkdown.contains("origin=(0,0)"))
         #expect(reportMarkdown.contains("organizerSyncState: idle"))
         #expect(reportMarkdown.contains("stripMarkerWidth: 5"))
+        #expect(reportMarkdown.contains("stripAnchorX: 1220"))
+        #expect(reportMarkdown.contains("stripMarkerX: 420"))
+        #expect(reportMarkdown.contains("stripTrappedCount: 25"))
+        #expect(reportMarkdown.contains("stripSplit: true"))
+        #expect(!DiagnosticRedactor.isSensitiveKey("reference"))
+        #expect(!DiagnosticRedactor.isSensitiveKey("trappedCount"))
         #expect(reportMarkdown.contains("regionDropped=2"))
         #expect(reportMarkdown.contains("liveReadingCount: 2"))
     }
@@ -693,5 +703,39 @@ struct DiagnosticsTests {
         for key in ["source", "displays", "wasFolded"] {
             #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpectedly sensitive key: \(key)")
         }
+    }
+
+    @Test func stripAnchorAndMarkerNilFormatAsNone() {
+        let state = MenuBarDiagnosticsSnapshot(
+            generatedAt: "2026-12-25T09:00:00Z",
+            menuAccess: "full",
+            screenCaptureAccess: false,
+            loginItemStatus: "enabled",
+            conflictManager: nil,
+            hasNotchApp: false,
+            organizerConfigured: true,
+            organizerBusy: false,
+            organizerItemCount: 0,
+            organizerSyncState: "idle",
+            organizerPendingCount: 0,
+            organizerLastFailureReason: nil,
+            stripAnchorDisplay: nil,
+            stripMarkerDisplay: nil,
+            stripMarkerWidth: nil,
+            stripAnchorX: nil,
+            stripMarkerX: nil,
+            stripTrappedCount: 0,
+            stripSplit: false,
+            liveReadingCount: 0,
+            displays: [],
+            settings: sampleMenuBarState().settings
+        )
+        let contributor = MenuBarDiagnosticContributor(state: state, scan: sampleScan())
+        let items = contributor.diagnosticSections().first { $0.id == "modabar-settings" }?.items ?? []
+        let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0.value) })
+        #expect(fields["stripAnchorX"] == "none")
+        #expect(fields["stripMarkerX"] == "none")
+        #expect(fields["stripTrappedCount"] == "0")
+        #expect(fields["stripSplit"] == "false")
     }
 }
