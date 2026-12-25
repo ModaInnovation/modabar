@@ -83,7 +83,7 @@ struct StatusStripTests {
 
     @Test
     func resolvePositionsForAddedNamesHandlesColdStartAndActualAnchorBase() {
-        // Cold start keeps existing saved positions and fills missing slots from modaBar.0 base.
+        // Cold start keeps existing saved positions and fills missing slots contiguously from modaBar.0 base.
         let cold = StatusStrip.resolvePositionsForAddedNames(
             ["modaBar.0", "modaBar.1", "modaBar.2", "modaBar.3"],
             isColdStart: true,
@@ -93,6 +93,17 @@ struct StatusStripTests {
             defaultBase: 278
         )
         #expect(cold == ["modaBar.1": 311, "modaBar.3": 313])
+
+        // Cold start with high slot indices after repeated retiredNames rotations stays contiguous with base.
+        let coldHighSlots = StatusStrip.resolvePositionsForAddedNames(
+            ["modaBar.10", "modaBar.11", "modaBar.12"],
+            isColdStart: true,
+            anchorName: nil,
+            markerName: nil,
+            existingPositions: ["modaBar.0": 310],
+            defaultBase: 278
+        )
+        #expect(coldHighSlots == ["modaBar.10": 310, "modaBar.11": 311, "modaBar.12": 312])
 
         // Warm grow uses actual anchor (modaBar.3), not hardcoded modaBar.0, and tightens even previously mid-gap slots next to anchorPos.
         let warm = StatusStrip.resolvePositionsForAddedNames(
@@ -258,6 +269,33 @@ struct StatusStripTests {
         #expect(StatusStrip.shouldHandleClick(sender: anchorButton, anchorButton: anchorButton))
         #expect(!StatusStrip.shouldHandleClick(sender: spacerButton, anchorButton: anchorButton))
         #expect(!StatusStrip.shouldHandleClick(sender: nil, anchorButton: anchorButton))
+
+        // Dynamic anchor swap clears old target/action/highlightsBy and restores defaultHighlightsBy on the new anchor.
+        let expectedMask: NSCell.StyleMask = defaultMask ?? [.contentsCellMask, .changeBackgroundCellMask]
+        StatusStrip.configureButtonInteraction(
+            anchorButton,
+            clickable: false,
+            target: nil,
+            action: nil,
+            defaultHighlightsBy: expectedMask
+        )
+        StatusStrip.configureButtonInteraction(
+            spacerButton,
+            clickable: true,
+            target: target,
+            action: action,
+            defaultHighlightsBy: expectedMask
+        )
+        #expect(anchorButton.isEnabled)
+        #expect(anchorButton.target == nil)
+        #expect(anchorButton.action == nil)
+        #expect((anchorButton.cell as? NSButtonCell)?.highlightsBy == [])
+        #expect(spacerButton.isEnabled)
+        #expect(spacerButton.target === target)
+        #expect(spacerButton.action == action)
+        #expect((spacerButton.cell as? NSButtonCell)?.highlightsBy == expectedMask)
+        #expect(!StatusStrip.shouldHandleClick(sender: anchorButton, anchorButton: spacerButton))
+        #expect(StatusStrip.shouldHandleClick(sender: spacerButton, anchorButton: spacerButton))
     }
 
     @Test func trappedGapDetectionAndCount() {
@@ -286,6 +324,15 @@ struct StatusStripTests {
         #expect(!StatusStrip.hasTrappedGap(
             frames: [rect(420, 13), rect(1120, 10), rect(1190, 10), rect(1220, 24)],
             anchorIndex: 3, markerIndex: 0, shown: [false, true, true, true]
+        ))
+        // Items spanning two top-aligned side-by-side displays must not false-positive.
+        #expect(!StatusStrip.hasTrappedGap(
+            frames: [rect(1500, 13), rect(2200, 24)],
+            anchorIndex: 1, markerIndex: 0, shown: [true, true], screenIDs: ["display-1", "display-2"]
+        ))
+        #expect(StatusStrip.hasTrappedGap(
+            frames: [rect(1500, 13), rect(2200, 24)],
+            anchorIndex: 1, markerIndex: 0, shown: [true, true], screenIDs: ["display-1", "display-1"]
         ))
 
         let el = AXUIElementCreateApplication(getpid())
@@ -353,25 +400,54 @@ struct StatusStripTests {
         let a5 = guardState.canAttempt(now: 101)
         #expect(a5)
 
-        let pre: [String: CGFloat] = ["modaBar.0": 1200, "modaBar.3": 1150]
-        // Drag marker left.
-        #expect(StatusStrip.recompactReferenceAfterDrag(prePositions: pre, anchorName: "modaBar.0", anchorX: 1200, markerName: "modaBar.3", markerX: 800) == .marker)
-        // Drag anchor right.
-        #expect(StatusStrip.recompactReferenceAfterDrag(prePositions: pre, anchorName: "modaBar.0", anchorX: 1400, markerName: "modaBar.3", markerX: 1150) == .anchor)
-        // Drag marker past anchor (syncOrder swapped names): markerX moved more.
-        #expect(StatusStrip.recompactReferenceAfterDrag(prePositions: pre, anchorName: "modaBar.0", anchorX: 1200, markerName: "modaBar.3", markerX: 1350) == .marker)
-        // Drag anchor past marker.
-        #expect(StatusStrip.recompactReferenceAfterDrag(prePositions: pre, anchorName: "modaBar.0", anchorX: 900, markerName: "modaBar.3", markerX: 1150) == .anchor)
+        // Pre-drag right-edge offsets on a 1920pt display (anchor at midX=1200 -> offset=720, marker at midX=1150 -> offset=770).
+        let preOffsets: [String: CGFloat] = ["modaBar.0": 720, "modaBar.3": 770]
+        // Drag marker left (offset grows 770 -> 1120).
+        #expect(StatusStrip.recompactReferenceAfterDrag(preOffsets: preOffsets, anchorName: "modaBar.0", anchorOffset: 720, markerName: "modaBar.3", markerOffset: 1120) == .marker)
+        // Drag anchor right (offset shrinks 720 -> 520).
+        #expect(StatusStrip.recompactReferenceAfterDrag(preOffsets: preOffsets, anchorName: "modaBar.0", anchorOffset: 520, markerName: "modaBar.3", markerOffset: 770) == .anchor)
+        // Actual post-syncOrder swapped names: marker (modaBar.3) dragged right past anchor (modaBar.0), so syncOrder assigns anchorName="modaBar.3", markerName="modaBar.0".
+        #expect(StatusStrip.recompactReferenceAfterDrag(preOffsets: preOffsets, anchorName: "modaBar.3", anchorOffset: 570, markerName: "modaBar.0", markerOffset: 720) == .anchor)
+        // Actual post-syncOrder swapped names: anchor (modaBar.0) dragged left past marker (modaBar.3), so syncOrder assigns anchorName="modaBar.3", markerName="modaBar.0".
+        #expect(StatusStrip.recompactReferenceAfterDrag(preOffsets: preOffsets, anchorName: "modaBar.3", anchorOffset: 770, markerName: "modaBar.0", markerOffset: 1020) == .marker)
         // Drag third-party icon into gap (neither moved > threshold): defaults to .anchor.
-        #expect(StatusStrip.recompactReferenceAfterDrag(prePositions: pre, anchorName: "modaBar.0", anchorX: 1201, markerName: "modaBar.3", markerX: 1149) == .anchor)
+        #expect(StatusStrip.recompactReferenceAfterDrag(preOffsets: preOffsets, anchorName: "modaBar.0", anchorOffset: 719, markerName: "modaBar.3", markerOffset: 771) == .anchor)
 
-        // macOS 27: UserDefaults did not flush after Cmd-drag (currentPref == preDragPref), so add live drag delta.
+        // Cross-display focus switch: display 1 (0..1920) -> display 2 (1920..3840).
+        // Anchor stays at right-edge offset 420 (midX 1500 -> 3420); marker moves 120pt left (offset 470 -> 590, midX 1450 -> 3250).
+        let display1 = Display(id: "d1", name: "D1", builtIn: false, frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                               visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1050), topInset: 0, rightArea: nil, leftArea: nil)
+        let display2 = Display(id: "d2", name: "D2", builtIn: false, frame: CGRect(x: 1920, y: 0, width: 1920, height: 1080),
+                               visibleFrame: CGRect(x: 1920, y: 0, width: 1920, height: 1050), topInset: 0, rightArea: nil, leftArea: nil)
+        let displays = [display1, display2]
+        let preAnchorOffset = StatusStrip.rightEdgeOffset(of: CGRect(x: 1484, y: 1050, width: 32, height: 30), displays: displays)
+        let preMarkerOffset = StatusStrip.rightEdgeOffset(of: CGRect(x: 1440, y: 1050, width: 20, height: 30), displays: displays)
+        let liveAnchorOffset = StatusStrip.rightEdgeOffset(of: CGRect(x: 3404, y: 1050, width: 32, height: 30), displays: displays)
+        let liveMarkerOffset = StatusStrip.rightEdgeOffset(of: CGRect(x: 3240, y: 1050, width: 20, height: 30), displays: displays)
+        #expect(preAnchorOffset == 420 && liveAnchorOffset == 420)
+        #expect(preMarkerOffset == 470 && liveMarkerOffset == 590)
+        #expect(StatusStrip.recompactReferenceAfterDrag(
+            preOffsets: ["modaBar.0": 420, "modaBar.3": 470],
+            anchorName: "modaBar.0",
+            anchorOffset: liveAnchorOffset,
+            markerName: "modaBar.3",
+            markerOffset: liveMarkerOffset
+        ) == .marker)
+        let crossDisplayCalibrated = StatusStrip.calibratedPreferredPosition(
+            currentPref: 260.4,
+            preDragPref: 260.4,
+            preDragOffset: preMarkerOffset,
+            liveOffset: liveMarkerOffset,
+            fallbackBase: 405
+        )
+        #expect(abs(crossDisplayCalibrated - 380.4) < 0.01)
+
+        // macOS 27: UserDefaults did not flush after Cmd-drag (currentPref == preDragPref), so add live offset delta.
         let unflushed = StatusStrip.calibratedPreferredPosition(
             currentPref: 260.4,
             preDragPref: 260.4,
-            preDragX: 1513.5,
-            liveFrame: CGRect(x: 1239, y: 1050, width: 21, height: 30),
-            display: nil,
+            preDragOffset: 406.5,
+            liveOffset: 670.5,
             fallbackBase: 405
         )
         #expect(abs(unflushed - 524.4) < 0.01)
@@ -379,14 +455,49 @@ struct StatusStripTests {
         let flushed = StatusStrip.calibratedPreferredPosition(
             currentPref: 520.0,
             preDragPref: 260.4,
-            preDragX: 1513.5,
-            liveFrame: CGRect(x: 1239, y: 1050, width: 21, height: 30),
-            display: nil,
+            preDragOffset: 406.5,
+            liveOffset: 670.5,
             fallbackBase: 405
         )
         #expect(abs(flushed - 520.0) < 0.01)
-        #expect(StatusStrip.calibratedPreferredPosition(currentPref: 260.4, preDragPref: nil, preDragX: nil, liveFrame: nil, display: nil, fallbackBase: 405) == 260.4)
-        #expect(StatusStrip.calibratedPreferredPosition(currentPref: nil, preDragPref: nil, preDragX: nil, liveFrame: nil, display: nil, fallbackBase: 405) == 405)
+        #expect(StatusStrip.calibratedPreferredPosition(currentPref: 260.4, preDragPref: nil, preDragOffset: nil, liveOffset: nil, fallbackBase: 405) == 260.4)
+        #expect(StatusStrip.calibratedPreferredPosition(currentPref: nil, preDragPref: nil, preDragOffset: nil, liveOffset: nil, fallbackBase: 405) == 405)
+    }
+
+    @Test func validatedSplitBoundariesGatesDegradedChannelsAndGeometry() {
+        let d1 = Display(id: "d1", name: "D1", builtIn: false, frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                         visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1050), topInset: 0, rightArea: nil, leftArea: nil)
+        let d2 = Display(id: "d2", name: "D2", builtIn: false, frame: CGRect(x: 1920, y: 0, width: 1920, height: 1080),
+                         visibleFrame: CGRect(x: 1920, y: 0, width: 1920, height: 1050), topInset: 0, rightArea: nil, leftArea: nil)
+        let el = AXUIElementCreateApplication(getpid())
+        let clean = [MenuEntry(pid: getpid(), name: "item", systemSymbol: nil, frame: CGRect(x: 1000, y: 0, width: 24, height: 30), element: el, isOverflow: false, inDrawer: false)]
+        let overflow = [MenuEntry(pid: getpid(), name: "", systemSymbol: nil, frame: CGRect(x: 800, y: 0, width: 20, height: 30), element: el, isOverflow: true, inDrawer: true)]
+        let obscured = [MenuEntry(pid: getpid(), name: "obs", systemSymbol: nil, frame: CGRect(x: 800, y: 0, width: 20, height: 30), element: el, isOverflow: false, inDrawer: true, obscured: true)]
+        let marker = CGRect(x: 1200, y: 1050, width: 21, height: 30)
+        let anchor = CGRect(x: 1500, y: 1050, width: 32, height: 30)
+        let wideMarker = CGRect(x: 800, y: 1050, width: 608, height: 30)
+        let markerOnD2 = CGRect(x: 2400, y: 1050, width: 21, height: 30)
+
+        // Valid clean macOS 27 scan passes.
+        let valid = StatusStrip.validatedSplitBoundaries(
+            entries: clean, channel: .menuBarAgent, isModern: true, stripFolded: false,
+            display: d1, displays: [d1, d2], markerFrame: marker, anchorFrame: anchor, markerVisible: true
+        )
+        #expect(valid == StripSplitMeasurement(markerX: marker.midX, anchorX: anchor.midX))
+
+        // Degraded or denied channels are rejected on macOS 27; denied rejected on macOS 15; windowList allowed on macOS 15.
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .applicationFallback, isModern: true, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .denied, isModern: true, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .denied, isModern: false, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .windowList, isModern: false, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) != nil)
+
+        // Overflow, obscured, folded strip, wide marker, occluded marker, and cross-display frames are rejected.
+        #expect(StatusStrip.validatedSplitBoundaries(entries: overflow, channel: .menuBarAgent, isModern: true, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: obscured, channel: .menuBarAgent, isModern: true, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .menuBarAgent, isModern: true, stripFolded: true, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .menuBarAgent, isModern: true, stripFolded: false, display: d1, displays: [d1], markerFrame: wideMarker, anchorFrame: anchor, markerVisible: true) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .menuBarAgent, isModern: true, stripFolded: false, display: d1, displays: [d1], markerFrame: marker, anchorFrame: anchor, markerVisible: false) == nil)
+        #expect(StatusStrip.validatedSplitBoundaries(entries: clean, channel: .menuBarAgent, isModern: true, stripFolded: false, display: d1, displays: [d1, d2], markerFrame: markerOnD2, anchorFrame: anchor, markerVisible: true) == nil)
     }
 }
 

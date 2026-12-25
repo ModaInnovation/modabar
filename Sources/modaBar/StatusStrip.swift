@@ -16,8 +16,13 @@ enum RecompactReference: String, Equatable {
 }
 
 struct StatusStripDragSnapshot: Equatable {
-    let positions: [String: CGFloat]
+    let rightEdgeOffsets: [String: CGFloat]
     let preferredPositions: [String: Double]
+}
+
+struct StripSplitMeasurement: Equatable {
+    let markerX: CGFloat
+    let anchorX: CGFloat
 }
 
 struct RecompactGuard: Equatable {
@@ -240,8 +245,7 @@ final class StatusStrip: NSObject {
             let base = existingPositions["modaBar.0"] ?? defaultBase
             for (offset, name) in newNames.enumerated() {
                 guard existingPositions[name] == nil else { continue }
-                let slotIndex = Int(name.split(separator: ".").last ?? "") ?? offset
-                updates[name] = base + Double(slotIndex)
+                updates[name] = base + Double(offset)
             }
             return updates
         }
@@ -364,20 +368,27 @@ final class StatusStrip: NSObject {
         recompactGuard.reset()
     }
 
-    func captureDragSnapshot(defaults: UserDefaults = .standard) -> StatusStripDragSnapshot {
-        var positions: [String: CGFloat] = [:]
+    nonisolated static func rightEdgeOffset(of frame: CGRect?, displays: [Display]) -> CGFloat? {
+        guard let frame, !frame.isEmpty,
+              let display = displays.first(where: { $0.menuRegion.intersects(frame) }) else { return nil }
+        return display.frame.maxX - frame.midX
+    }
+
+    func captureDragSnapshot(displays: [Display], defaults: UserDefaults = .standard) -> StatusStripDragSnapshot {
+        var offsets: [String: CGFloat] = [:]
         var preferredPositions: [String: Double] = [:]
         for item in items {
             guard let name = item.autosaveName, !name.isEmpty else { continue }
-            if let window = item.button?.window, window.screen != nil, !window.frame.isEmpty {
-                positions[name] = window.frame.midX
+            if let window = item.button?.window, window.screen != nil,
+               let offset = Self.rightEdgeOffset(of: window.frame, displays: displays) {
+                offsets[name] = offset
             }
             let key = "NSStatusItem Preferred Position " + name
             if let number = defaults.object(forKey: key) as? NSNumber {
                 preferredPositions[name] = number.doubleValue
             }
         }
-        return StatusStripDragSnapshot(positions: positions, preferredPositions: preferredPositions)
+        return StatusStripDragSnapshot(rightEdgeOffsets: offsets, preferredPositions: preferredPositions)
     }
 
     static func configureButtonInteraction(
@@ -414,6 +425,7 @@ final class StatusStrip: NSObject {
         anchorIndex: Int,
         markerIndex: Int,
         shown: [Bool] = [],
+        screenIDs: [String] = [],
         perGapTolerance: CGFloat = 5
     ) -> Bool {
         guard frames.count >= 2,
@@ -422,6 +434,12 @@ final class StatusStrip: NSObject {
               anchorIndex != markerIndex else { return false }
         if !shown.isEmpty {
             guard shown.count == frames.count, shown.allSatisfy({ $0 }) else { return false }
+        }
+        if !screenIDs.isEmpty {
+            guard screenIDs.count == frames.count,
+                  let firstScreenID = screenIDs.first,
+                  !firstScreenID.isEmpty,
+                  screenIDs.allSatisfy({ $0 == firstScreenID }) else { return false }
         }
         guard frames.allSatisfy({ !$0.isEmpty && $0.width < 80 }),
               let first = frames.first,
@@ -438,18 +456,84 @@ final class StatusStrip: NSObject {
         return anchor.minX - marker.maxX > fillerWidth + tolerance
     }
 
-    func hasTrappedGap() -> Bool {
+    private func measurableExpandedFrames() -> (frames: [CGRect], shown: [Bool], anchorIndex: Int, markerIndex: Int)? {
         guard !folded, items.count >= 2,
               let anchorIndex = items.firstIndex(where: { $0 === anchor }),
-              let markerIndex = items.firstIndex(where: { $0 === marker }) else { return false }
+              let markerIndex = items.firstIndex(where: { $0 === marker }),
+              anchorIndex != markerIndex else { return nil }
         var frames: [CGRect] = []
         var shown: [Bool] = []
+        var firstScreen: NSScreen?
         for item in items {
-            guard let window = item.button?.window, window.screen != nil, !window.frame.isEmpty else { return false }
+            guard let window = item.button?.window,
+                  let screen = window.screen,
+                  !window.frame.isEmpty,
+                  window.frame.width < 80 else { return nil }
+            if let firstScreen {
+                guard screen === firstScreen else { return nil }
+            } else {
+                firstScreen = screen
+            }
+            let isShown = !Self.isModern || window.occlusionState.contains(.visible)
+            guard isShown else { return nil }
             frames.append(window.frame)
-            shown.append(!Self.isModern || window.occlusionState.contains(.visible))
+            shown.append(isShown)
         }
-        return Self.hasTrappedGap(frames: frames, anchorIndex: anchorIndex, markerIndex: markerIndex, shown: shown)
+        guard let first = frames.first,
+              frames.allSatisfy({ abs($0.midY - first.midY) < 3 }),
+              frames[markerIndex].maxX <= frames[anchorIndex].minX + 1 else { return nil }
+        return (frames, shown, anchorIndex, markerIndex)
+    }
+
+    func hasValidGeometryForSplitCheck() -> Bool {
+        measurableExpandedFrames() != nil
+    }
+
+    func hasTrappedGap() -> Bool {
+        guard let measured = measurableExpandedFrames() else { return false }
+        return Self.hasTrappedGap(
+            frames: measured.frames,
+            anchorIndex: measured.anchorIndex,
+            markerIndex: measured.markerIndex,
+            shown: measured.shown
+        )
+    }
+
+    nonisolated static func validatedSplitBoundaries(
+        entries: [MenuEntry],
+        channel: MenuScanChannel?,
+        isModern: Bool,
+        stripFolded: Bool,
+        display: Display,
+        displays: [Display],
+        markerFrame: CGRect?,
+        anchorFrame: CGRect?,
+        markerVisible: Bool
+    ) -> StripSplitMeasurement? {
+        guard !stripFolded else { return nil }
+        guard RestoreDecision.canUpdateCacheFromInlineScan(entries, channel: channel, isModern: isModern) else {
+            return nil
+        }
+        guard let markerFrame, let anchorFrame,
+              !markerFrame.isEmpty, !anchorFrame.isEmpty,
+              markerFrame.width < 80, anchorFrame.width < 80 else {
+            return nil
+        }
+        if isModern {
+            guard markerVisible,
+                  let markerDisplay = displays.first(where: { $0.menuRegion.intersects(markerFrame) }),
+                  let anchorDisplay = displays.first(where: { $0.menuRegion.intersects(anchorFrame) }),
+                  markerDisplay.id == display.id,
+                  anchorDisplay.id == display.id else {
+                return nil
+            }
+        }
+        guard let markerX = display.anchorX(markerFrame, displays: displays),
+              let anchorX = display.anchorX(anchorFrame, displays: displays),
+              markerX < anchorX else {
+            return nil
+        }
+        return StripSplitMeasurement(markerX: markerX, anchorX: anchorX)
     }
 
     nonisolated static func trappedItemCount(entries: [MenuEntry], markerX: CGFloat?, anchorX: CGFloat?) -> Int {
@@ -484,19 +568,19 @@ final class StatusStrip: NSObject {
     }
 
     nonisolated static func recompactReferenceAfterDrag(
-        prePositions: [String: CGFloat],
+        preOffsets: [String: CGFloat],
         anchorName: String?,
-        anchorX: CGFloat?,
+        anchorOffset: CGFloat?,
         markerName: String?,
-        markerX: CGFloat?,
+        markerOffset: CGFloat?,
         threshold: CGFloat = 6
     ) -> RecompactReference {
         let anchorMove = anchorName.flatMap { name in
-            guard let before = prePositions[name], let after = anchorX else { return nil }
+            guard let before = preOffsets[name], let after = anchorOffset else { return nil }
             return abs(after - before)
         } ?? 0
         let markerMove = markerName.flatMap { name in
-            guard let before = prePositions[name], let after = markerX else { return nil }
+            guard let before = preOffsets[name], let after = markerOffset else { return nil }
             return abs(after - before)
         } ?? 0
         if markerMove > threshold && markerMove > anchorMove { return .marker }
@@ -506,21 +590,18 @@ final class StatusStrip: NSObject {
     nonisolated static func calibratedPreferredPosition(
         currentPref: Double?,
         preDragPref: Double?,
-        preDragX: CGFloat?,
-        liveFrame: CGRect?,
-        display: Display?,
+        preDragOffset: CGFloat?,
+        liveOffset: CGFloat?,
         fallbackBase: Double
     ) -> Double {
         if let currentPref, let preDragPref, abs(currentPref - preDragPref) > 1 {
             return max(0, currentPref)
         }
-        if let basePref = preDragPref ?? currentPref, let preDragX, let liveFrame, !liveFrame.isEmpty {
-            return max(0, basePref + Double(preDragX - liveFrame.midX))
+        if let basePref = preDragPref ?? currentPref, let preDragOffset, let liveOffset {
+            return max(0, basePref + Double(liveOffset - preDragOffset))
         }
         if let currentPref { return max(0, currentPref) }
-        if let liveFrame, !liveFrame.isEmpty, let display {
-            return max(0, Double(display.frame.maxX - liveFrame.midX))
-        }
+        if let liveOffset { return max(0, Double(liveOffset)) }
         return fallbackBase
     }
 
@@ -544,7 +625,8 @@ final class StatusStrip: NSObject {
         preDrag: StatusStripDragSnapshot? = nil,
         defaults: UserDefaults = .standard
     ) -> Bool {
-        guard items.count >= 2,
+        guard !folded,
+              items.count >= 2,
               let anchor,
               let marker,
               anchor !== marker,
@@ -562,14 +644,13 @@ final class StatusStrip: NSObject {
         let refItem = reference == .anchor ? anchor : marker
         let refName = reference == .anchor ? anchorName : markerName
         let refFrame = refItem.button?.window?.frame
-        let refDisplay = refFrame.flatMap { frame in displays.first { $0.menuRegion.intersects(frame) } }
+        let refLiveOffset = Self.rightEdgeOffset(of: refFrame, displays: displays)
         let defaultBase = Double(displays.contains(where: \.hasCutout) ? 278 : 405)
         let refPos = Self.calibratedPreferredPosition(
             currentPref: existingPositions[refName],
             preDragPref: preDrag?.preferredPositions[refName],
-            preDragX: preDrag?.positions[refName],
-            liveFrame: refFrame,
-            display: refDisplay,
+            preDragOffset: preDrag?.rightEdgeOffsets[refName],
+            liveOffset: refLiveOffset,
             fallbackBase: defaultBase
         )
         // macOS 27 MenuBarAgent caches positions for previously dragged autosaveNames within a session
@@ -631,12 +712,12 @@ final class StatusStrip: NSObject {
     // 所有分隔项都可以 ⌘ 拖动，始终保留最右一项作为重新展开的入口。
     func syncOrder() {
         guard !folded, !items.isEmpty else { return }
-        let placed = items.compactMap { item -> (NSStatusItem, CGRect)? in
-            guard let window = item.button?.window, window.screen != nil, window.frame.width > 0 else { return nil }
-            return (item, window.frame)
+        let placed = items.compactMap { item -> (NSStatusItem, CGRect, NSScreen)? in
+            guard let window = item.button?.window, let screen = window.screen, window.frame.width > 0 else { return nil }
+            return (item, window.frame, screen)
         }
         guard placed.count == items.count, let first = placed.first,
-              placed.allSatisfy({ abs($0.1.midY - first.1.midY) < 3 }) else { return }
+              placed.allSatisfy({ $0.2 === first.2 && abs($0.1.midY - first.1.midY) < 3 }) else { return }
         let shown = placed.map { !Self.isModern || $0.0.button?.window?.occlusionState.contains(.visible) == true }
         guard let order = Self.rightToLeft(placed.map(\.1), shown: shown), let right = order.first, let left = order.last else { return }
         if anchor !== placed[right].0 || marker !== placed[left].0 {

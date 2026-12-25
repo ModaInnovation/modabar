@@ -101,6 +101,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var dragMonitor: Any?
     private var commandDragMouseDownLocation: CGPoint?
     private var commandDragPreDrag: StatusStripDragSnapshot?
+    private var commandDragTask: Task<Void, Never>?
     private var runningApps: NSKeyValueObservation?
     private var launching: Task<Void, Never>?
     private var contextMenuVisible: Bool {
@@ -322,9 +323,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard let self else { return }
             let location = NSEvent.mouseLocation
             if event.type == .leftMouseDown {
+                self.commandDragTask?.cancel()
+                self.commandDragTask = nil
                 let isCommandDown = self.conflict == nil && event.modifierFlags.contains(.command)
                 self.commandDragMouseDownLocation = isCommandDown ? location : nil
-                self.commandDragPreDrag = isCommandDown ? self.strip.captureDragSnapshot() : nil
+                self.commandDragPreDrag = isCommandDown ? self.strip.captureDragSnapshot(displays: self.displays) : nil
                 guard self.folded, self.conflict == nil,
                       event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
                       let display = self.targetDisplay,
@@ -345,7 +348,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 mouseUpLocation: location,
                 displays: self.displays
             ) else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            self.scheduleCommandDrag { [weak self] in
                 guard let self else { return }
                 switch Self.commandMouseUpAction(
                     conflict: self.conflict,
@@ -572,8 +575,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         repository.clear()
         processCheck?.cancel()
         pendingProcesses.removeAll()
-        commandDragMouseDownLocation = nil
-        commandDragPreDrag = nil
+        cancelCommandDrag()
         organizer.clearForStop()
         launching?.cancel()
         transition(to: .inline(nil))
@@ -624,8 +626,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     @objc private func screenChanged(_ notification: Notification) {
         shortcutWait?.cancel()
-        commandDragMouseDownLocation = nil
-        commandDragPreDrag = nil
+        cancelCommandDrag()
         let updated = Display.current()
         guard !updated.isEmpty else { return }
         inlineReveal.cancel()
@@ -724,9 +725,19 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }.value
             guard !Task.isCancelled, self.inlineDisplay == display, let items, !items.isEmpty, MenuAccess.current() == .full,
                   !self.folded, self.panelDisplay == nil, !self.organizer.busy, !self.menuIsOpen() else { return }
-            if !items.contains(where: \.isOverflow) {
-                let anchorX = display.anchorX(self.strip.anchorFrame, displays: self.displays)
-                let trapped = StatusStrip.trappedItemCount(entries: items, markerX: boundary, anchorX: anchorX)
+            self.strip.syncOrder()
+            if let bounds = StatusStrip.validatedSplitBoundaries(
+                entries: items,
+                channel: scanStats?.channel,
+                isModern: StatusStrip.isModern,
+                stripFolded: self.strip.folded,
+                display: display,
+                displays: self.displays,
+                markerFrame: self.strip.markerFrame,
+                anchorFrame: self.strip.anchorFrame,
+                markerVisible: self.strip.markerVisible
+            ) {
+                let trapped = StatusStrip.trappedItemCount(entries: items, markerX: bounds.markerX, anchorX: bounds.anchorX)
                 let split = trapped > 0 || self.strip.hasTrappedGap()
                 self.strip.recordObservedSplit(trappedCount: trapped, split: split)
                 if split {
@@ -1708,14 +1719,56 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     private var foldDelay: Int { presentation.showsAll ? 15 : delay }
 
+    static func canRecompactAfterCommandDrag(
+        stripFolded: Bool,
+        organizerBusy: Bool,
+        menuOpen: Bool,
+        pressedMouseButtons: Int
+    ) -> Bool {
+        !stripFolded && !organizerBusy && !menuOpen && pressedMouseButtons == 0
+    }
+
+    var hasPendingCommandDragTaskForTesting: Bool {
+        commandDragTask != nil
+    }
+
+    func scheduleCommandDrag(delay: Duration = .milliseconds(450), work: @escaping @MainActor () -> Void) {
+        commandDragTask?.cancel()
+        commandDragTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.commandDragTask = nil
+            work()
+        }
+    }
+
+    func cancelCommandDrag() {
+        commandDragTask?.cancel()
+        commandDragTask = nil
+        commandDragMouseDownLocation = nil
+        commandDragPreDrag = nil
+    }
+
     private func recompactAfterCommandDragIfNeeded(preDrag: StatusStripDragSnapshot?) {
-        guard !strip.folded, strip.hasTrappedGap() else { return }
+        guard Self.canRecompactAfterCommandDrag(
+            stripFolded: strip.folded,
+            organizerBusy: organizer.busy,
+            menuOpen: menuIsOpen(),
+            pressedMouseButtons: NSEvent.pressedMouseButtons
+        ) else { return }
+        guard strip.hasTrappedGap() else {
+            if strip.hasValidGeometryForSplitCheck() {
+                strip.recordObservedSplit(trappedCount: 0, split: false)
+                strip.resetRecompactGuard()
+            }
+            return
+        }
         let ref = StatusStrip.recompactReferenceAfterDrag(
-            prePositions: preDrag?.positions ?? [:],
+            preOffsets: preDrag?.rightEdgeOffsets ?? [:],
             anchorName: strip.anchor?.autosaveName,
-            anchorX: strip.anchorFrame?.midX,
+            anchorOffset: StatusStrip.rightEdgeOffset(of: strip.anchorFrame, displays: displays),
             markerName: strip.marker?.autosaveName,
-            markerX: strip.markerFrame?.midX
+            markerOffset: StatusStrip.rightEdgeOffset(of: strip.markerFrame, displays: displays)
         )
         if strip.recompactIfNeeded(
             around: ref,

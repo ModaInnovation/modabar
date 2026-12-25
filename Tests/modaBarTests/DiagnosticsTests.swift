@@ -704,4 +704,38 @@ struct DiagnosticsTests {
             #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpectedly sensitive key: \(key)")
         }
     }
+
+    @Test func stripAnchorAndMarkerNilFormatAsNone() {
+        let state = MenuBarDiagnosticsSnapshot(
+            generatedAt: "2026-12-25T09:00:00Z",
+            menuAccess: "full",
+            screenCaptureAccess: false,
+            loginItemStatus: "enabled",
+            conflictManager: nil,
+            hasNotchApp: false,
+            organizerConfigured: true,
+            organizerBusy: false,
+            organizerItemCount: 0,
+            organizerSyncState: "idle",
+            organizerPendingCount: 0,
+            organizerLastFailureReason: nil,
+            stripAnchorDisplay: nil,
+            stripMarkerDisplay: nil,
+            stripMarkerWidth: nil,
+            stripAnchorX: nil,
+            stripMarkerX: nil,
+            stripTrappedCount: 0,
+            stripSplit: false,
+            liveReadingCount: 0,
+            displays: [],
+            settings: sampleMenuBarState().settings
+        )
+        let contributor = MenuBarDiagnosticContributor(state: state, scan: sampleScan())
+        let items = contributor.diagnosticSections().first { $0.id == "modabar-settings" }?.items ?? []
+        let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0.value) })
+        #expect(fields["stripAnchorX"] == "none")
+        #expect(fields["stripMarkerX"] == "none")
+        #expect(fields["stripTrappedCount"] == "0")
+        #expect(fields["stripSplit"] == "false")
+    }
 }
