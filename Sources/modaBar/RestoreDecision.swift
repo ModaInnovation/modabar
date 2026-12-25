@@ -122,16 +122,8 @@ enum RestoreDecision {
         isLSBackgroundOnly: (URL?) -> Bool = { OverflowAppDiscovery.isLSBackgroundOnly(bundleURL: $0) }
     ) -> Set<pid_t> {
         var owners = Set<pid_t>()
-        for app in runningApps where !app.isTerminated && app.pid != selfPID {
-            if systemMenuOwnerBundles.contains(app.bundleIdentifier) {
-                owners.insert(app.pid)
-            }
-        }
-        if !entries.isEmpty {
-            for entry in entries where entry.pid != selfPID {
-                owners.insert(entry.pid)
-            }
-            return owners
+        for entry in entries where entry.pid != selfPID {
+            owners.insert(entry.pid)
         }
 
         let layoutBundles = Set(
@@ -140,18 +132,24 @@ enum RestoreDecision {
                 return bundle
             }
         )
+        let needsLSUIElementFallback = entries.isEmpty || entries.contains(where: { $0.isOverflow || $0.obscured })
+
         for app in runningApps {
-            guard !app.isTerminated,
-                  app.pid != selfPID,
-                  app.bundleIdentifier != "com.modainnovation.modabar" else { continue }
+            guard !app.isTerminated, app.pid != selfPID else { continue }
+            if systemMenuOwnerBundles.contains(app.bundleIdentifier) {
+                owners.insert(app.pid)
+                continue
+            }
+            guard app.bundleIdentifier != "com.modainnovation.modabar" else { continue }
             if layoutBundles.contains(app.bundleIdentifier) {
                 owners.insert(app.pid)
                 continue
             }
-            guard !app.bundleIdentifier.hasPrefix("com.apple."),
+            guard needsLSUIElementFallback,
+                  !app.bundleIdentifier.hasPrefix("com.apple."),
                   app.activationPolicy != .prohibited,
                   !isLSBackgroundOnly(app.bundleURL) else { continue }
-            let isAppBundle = app.bundleURL.map { $0.pathExtension.lowercased() == "app" } ?? true
+            let isAppBundle = app.bundleURL.map { $0.pathExtension.lowercased() == "app" } ?? false
             if isLSUIElement(app.bundleURL) || (app.activationPolicy == .accessory && isAppBundle) {
                 owners.insert(app.pid)
             }

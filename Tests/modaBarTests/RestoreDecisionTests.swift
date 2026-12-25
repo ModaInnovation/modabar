@@ -385,10 +385,13 @@ struct RestoreDecisionTests {
         let selfApp = RunningAppInfo(pid: selfPID, bundleIdentifier: "com.modainnovation.modabar",
                                      bundleURL: URL(fileURLWithPath: "/Applications/modaBar.app"),
                                      activationPolicy: .accessory)
+        let bundleLessAccessory = RunningAppInfo(pid: 27, bundleIdentifier: "com.example.daemon",
+                                                 bundleURL: nil,
+                                                 activationPolicy: .accessory)
         let running = [
             controlCenter, systemUI, menuBarAgent, dock, windowManager,
             layoutRegular, lsuiApp, accessoryApp, backgroundApp, xpcHelper,
-            unrelatedRegular, terminatedLSUI, selfApp,
+            unrelatedRegular, terminatedLSUI, selfApp, bundleLessAccessory,
         ]
         var layout = IconLayout()
         layout.order = [.drawer: ["com.example.layoutregular/item"]]
@@ -406,7 +409,7 @@ struct RestoreDecisionTests {
         )
         #expect(fallbackOwners == [10, 11, 12, 20, 21, 22])
 
-        // Non-empty repository uses scanned entry PIDs + system menu owners without pulling unrelated layout/LSUIElement apps.
+        // Clean non-empty repository keeps scanned PIDs, system menu owners, and restarted layout apps without pulling unrelated LSUIElement/accessory apps.
         let scanned = [item(30, "com.example.scanned/icon", .drawer, x: 500)]
         let liveOwners = RestoreDecision.menuItemOwners(
             entries: scanned,
@@ -416,7 +419,34 @@ struct RestoreDecisionTests {
             isLSUIElement: { url in url.map(lsuiURLs.contains) ?? false },
             isLSBackgroundOnly: { url in url.map(bgURLs.contains) ?? false }
         )
-        #expect(liveOwners == [10, 11, 12, 30])
+        #expect(liveOwners == [10, 11, 12, 20, 30])
+
+        // Overflow-truncated or obscured non-empty entries re-enable LSUIElement/accessory fallback while still excluding bundle-less accessory processes.
+        let overflowEntry = MenuEntry(
+            pid: 40, name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 80, y: 0, width: 20, height: 24),
+            element: AXUIElementCreateApplication(40), isOverflow: true, inDrawer: true
+        )
+        let overflowOwners = RestoreDecision.menuItemOwners(
+            entries: [overflowEntry, scanned[0]],
+            layout: layout,
+            runningApps: running,
+            selfPID: selfPID,
+            isLSUIElement: { url in url.map(lsuiURLs.contains) ?? false },
+            isLSBackgroundOnly: { url in url.map(bgURLs.contains) ?? false }
+        )
+        #expect(overflowOwners == [10, 11, 12, 20, 21, 22, 30, 40])
+
+        let obscuredEntry = item(31, "com.example.obscured/icon", .drawer, x: 120, obscured: true)
+        let obscuredOwners = RestoreDecision.menuItemOwners(
+            entries: [obscuredEntry],
+            layout: layout,
+            runningApps: running,
+            selfPID: selfPID,
+            isLSUIElement: { url in url.map(lsuiURLs.contains) ?? false },
+            isLSBackgroundOnly: { url in url.map(bgURLs.contains) ?? false }
+        )
+        #expect(obscuredOwners == [10, 11, 12, 20, 21, 22, 31])
 
         // End-to-end inline collapse decision with empty repository.
         let display = Display(

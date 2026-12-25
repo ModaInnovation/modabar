@@ -212,9 +212,16 @@ struct AutoFold {
         reset(now: now, delay: delay)
     }
 
-    mutating func isDue(now: TimeInterval, delay: Int, busy: Bool, menuOpen: @autoclosure () -> Bool = false) -> Bool {
+    mutating func isDue(
+        now: TimeInterval,
+        delay: Int,
+        busy: Bool,
+        deferred: Bool = false,
+        menuOpen: @autoclosure () -> Bool = false
+    ) -> Bool {
         if busy { reset(now: now, delay: delay) }
         guard let deadline, now >= deadline else { return false }
+        if deferred { return false }
         return !menuOpen()
     }
 }

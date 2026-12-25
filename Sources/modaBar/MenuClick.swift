@@ -107,14 +107,18 @@ struct MenuTracking {
         return frame.height > region.height && abs(frame.minY - region.maxY) < 80
     }
 
+    private static let popoverLayers = NSWindow.Level.mainMenu.rawValue...NSWindow.Level.statusBar.rawValue
+
     private static func isOpenMenuWindow(
         _ window: [String: Any],
         owners: Set<pid_t>,
         region: CGRect,
-        containing point: CGPoint? = nil
+        displayFrame: CGRect? = nil,
+        containing point: CGPoint? = nil,
+        maxPopoverOffset: CGFloat = 24
     ) -> Bool {
         guard let owner = window[kCGWindowOwnerPID as String] as? pid_t,
-              let layer = window[kCGWindowLayer as String] as? Int, layer > 0,
+              let layer = window[kCGWindowLayer as String] as? Int,
               let bounds = window[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: bounds),
               frame.minY > region.midY else { return false }
@@ -122,6 +126,13 @@ struct MenuTracking {
             return false
         }
         if let point, !frame.contains(point) { return false }
+        if layer == NSWindow.Level.popUpMenu.rawValue {
+            return isMenu(layer: layer, owner: owner, target: 0, frame: frame, region: region)
+        }
+        guard popoverLayers.contains(layer) else { return false }
+        guard frame.minY - region.maxY <= maxPopoverOffset else { return false }
+        guard frame.width < region.width * 0.8 else { return false }
+        if let displayFrame, frame.height >= displayFrame.height * 0.9 { return false }
         return isMenu(layer: layer, owner: owner, target: owners.contains(owner) ? owner : 0, frame: frame, region: region)
     }
 
@@ -130,17 +141,26 @@ struct MenuTracking {
         guard let top = displays.first?.frame.maxY,
               let display = displays.first(where: { $0.frame.containsPointer(pointer) }) else { return false }
         return menuContains(CGPoint(x: pointer.x, y: top - pointer.y), windows: windows, owners: owners,
-                            region: display.quartzBar(primaryTop: top))
+                            region: display.quartzBar(primaryTop: top),
+                            displayFrame: display.quartzFrame(primaryTop: top))
     }
 
     // 判断点击是否落在菜单栏图标打开的菜单或弹窗里，坐标均为 Quartz 坐标。
     // 普通窗口（层级 0）以及从屏幕顶部盖住菜单栏的透明浮层不算，否则在菜单栏外点击会无法收起。
-    static func menuContains(_ point: CGPoint, windows: [[String: Any]], owners: Set<pid_t>, region: CGRect) -> Bool {
-        windows.contains { isOpenMenuWindow($0, owners: owners, region: region, containing: point) }
+    static func menuContains(_ point: CGPoint, windows: [[String: Any]], owners: Set<pid_t>, region: CGRect,
+                             displayFrame: CGRect? = nil) -> Bool {
+        windows.contains {
+            isOpenMenuWindow($0, owners: owners, region: region, displayFrame: displayFrame,
+                             containing: point, maxPopoverOffset: 80)
+        }
     }
 
-    static func hasOpenMenu(windows: [[String: Any]], owners: Set<pid_t>, region: CGRect) -> Bool {
-        windows.contains { isOpenMenuWindow($0, owners: owners, region: region) }
+    static func hasOpenMenu(windows: [[String: Any]], owners: Set<pid_t>, region: CGRect,
+                            displayFrame: CGRect? = nil) -> Bool {
+        windows.contains {
+            isOpenMenuWindow($0, owners: owners, region: region, displayFrame: displayFrame,
+                             maxPopoverOffset: 24)
+        }
     }
 
     static func hasOpenMenu(displays: [Display], windows: [[String: Any]], owners: Set<pid_t>) -> Bool {
@@ -150,10 +170,12 @@ struct MenuTracking {
             guard let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
             let anchor = CGPoint(x: frame.midX, y: frame.minY + min(frame.height / 2, 16))
-            guard let region = (regions.first { $0.frame.contains(anchor) } ?? regions.first { $0.frame.intersects(frame) })?.bar else {
+            guard let match = regions.first(where: { $0.frame.contains(anchor) })
+                ?? regions.first(where: { $0.frame.intersects(frame) }) else {
                 return false
             }
-            return isOpenMenuWindow(window, owners: owners, region: region)
+            return isOpenMenuWindow(window, owners: owners, region: match.bar,
+                                    displayFrame: match.frame, maxPopoverOffset: 24)
         }
     }
 

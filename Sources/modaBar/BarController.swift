@@ -350,7 +350,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     access: self.access,
                     settingsVisible: self.settings?.isVisible == true,
                     settingsMiniaturized: self.settings?.isMiniaturized == true,
-                    stripFolded: self.strip.folded
+                    appHidden: NSApp.isHidden,
+                    settingsOnActiveSpace: self.settings?.isOnActiveSpace == true,
+                    stripFolded: self.strip.folded,
+                    presentation: self.presentation
                 ) {
                 case .ignore:
                     return
@@ -361,7 +364,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     self.organizer.refresh(adopt: true)
                 case .evaluateInlineSpace:
                     self.strip.syncOrder()
-                    if let display = self.inlineDisplay ?? self.targetDisplay {
+                    if let display = self.inlineDisplay {
                         self.evaluateSpace(on: display, refresh: true)
                     }
                 }
@@ -480,8 +483,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             page: page,
             settingsVisible: settings?.isVisible == true,
             settingsMiniaturized: settings?.isMiniaturized == true,
-            itemPIDs: organizer.items.map(\.pid),
-            livePIDs: live
+            appHidden: NSApp.isHidden,
+            settingsOnActiveSpace: settings?.isOnActiveSpace == true,
+            removedExitedItems: removed
         ) {
             organizer.refresh()
         }
@@ -562,6 +566,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         repository.clear()
         processCheck?.cancel()
         pendingProcesses.removeAll()
+        commandDragMouseDownLocation = nil
         organizer.clearForStop()
         launching?.cancel()
         transition(to: .inline(nil))
@@ -612,6 +617,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     @objc private func screenChanged(_ notification: Notification) {
         shortcutWait?.cancel()
+        commandDragMouseDownLocation = nil
         let updated = Display.current()
         guard !updated.isEmpty else { return }
         inlineReveal.cancel()
@@ -652,6 +658,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 page: self.page,
                 settingsVisible: self.settings?.isVisible == true,
                 settingsMiniaturized: self.settings?.isMiniaturized == true,
+                appHidden: NSApp.isHidden,
+                settingsOnActiveSpace: self.settings?.isOnActiveSpace == true,
                 access: .full
             ) { self.organizer.refresh(); return }
             let finish = { @MainActor [weak self] in
@@ -688,7 +696,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         checkingSpace?.cancel()
         let automatic = mode(for: display) == .automatic
         guard automatic || refresh, access == .full, let top = displays.first?.frame.maxY else { return }
-        if inlineDisplay == nil { coordinator.setPresentation(.inline(display)) }
+        guard case .inline(let current) = presentation else { return }
+        if current == nil { coordinator.setPresentation(.inline(display)) }
         checkingSpace = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled, let self, !self.folded, self.panelDisplay == nil,
@@ -1691,9 +1700,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         page: SettingsPage,
         settingsVisible: Bool,
         settingsMiniaturized: Bool,
+        appHidden: Bool = false,
+        settingsOnActiveSpace: Bool = true,
         access: MenuAccess = .full
     ) -> Bool {
-        page == .menuBar && access == .full && settingsVisible && !settingsMiniaturized
+        page == .menuBar
+            && access == .full
+            && settingsVisible
+            && !settingsMiniaturized
+            && !appHidden
+            && settingsOnActiveSpace
     }
 
     static func shouldHandleCommandMouseUp(
@@ -1717,18 +1733,23 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         access: MenuAccess,
         settingsVisible: Bool,
         settingsMiniaturized: Bool,
-        stripFolded: Bool
+        appHidden: Bool = false,
+        settingsOnActiveSpace: Bool = true,
+        stripFolded: Bool,
+        presentation: BarPresentation
     ) -> CommandDragAction {
         guard conflict == nil else { return .ignore }
         if canRefreshOrganizerInSettings(
             page: page,
             settingsVisible: settingsVisible,
             settingsMiniaturized: settingsMiniaturized,
+            appHidden: appHidden,
+            settingsOnActiveSpace: settingsOnActiveSpace,
             access: access
         ) {
             return .refreshOrganizerAdopt
         }
-        if !stripFolded {
+        if !stripFolded, case .inline(let display) = presentation, display != nil {
             return .evaluateInlineSpace
         }
         return .syncOrderOnly
@@ -1740,17 +1761,20 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         page: SettingsPage,
         settingsVisible: Bool,
         settingsMiniaturized: Bool,
-        itemPIDs: [pid_t],
-        livePIDs: Set<pid_t>
+        appHidden: Bool = false,
+        settingsOnActiveSpace: Bool = true,
+        removedExitedItems: Bool
     ) -> Bool {
         conflict == nil
+            && removedExitedItems
             && canRefreshOrganizerInSettings(
                 page: page,
                 settingsVisible: settingsVisible,
                 settingsMiniaturized: settingsMiniaturized,
+                appHidden: appHidden,
+                settingsOnActiveSpace: settingsOnActiveSpace,
                 access: access
             )
-            && itemPIDs.contains(where: { !livePIDs.contains($0) })
     }
 
     static func isOrganizerEditingActive(
@@ -1777,10 +1801,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         )
         let busy = contextMenuVisible || floatingBar.model.mode == .guide
             || editingOrganizer
-            || NSEvent.pressedMouseButtons != 0 || NSEvent.modifierFlags.contains(.command)
+            || NSEvent.modifierFlags.contains(.command)
             || displays.contains { $0.menuRegion.containsPointer(cursor) }
             || (floatingBar.isVisible && (floatingBar.frame.contains(cursor) || floatingBar.model.mode == .search))
-        if autoFold.isDue(now: now, delay: foldDelay, busy: busy, menuOpen: menuIsOpen()) {
+        if autoFold.isDue(
+            now: now,
+            delay: foldDelay,
+            busy: busy,
+            deferred: NSEvent.pressedMouseButtons != 0,
+            menuOpen: menuIsOpen()
+        ) {
             collapse()
         }
     }

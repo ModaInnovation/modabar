@@ -471,10 +471,21 @@ struct DisplayTests {
         #expect(timer.deadline == 25)
 
         // Once the popover closes, the very next check collapses promptly without waiting another 15s.
+        let deferredByMouse = timer.isDue(
+            now: 26.5,
+            delay: 15,
+            busy: false,
+            deferred: true,
+            menuOpen: false
+        )
+        #expect(!deferredByMouse)
+        #expect(timer.deadline == 25)
+
         let collapsesAfterClose = timer.isDue(
             now: 27.45,
             delay: 15,
             busy: false,
+            deferred: false,
             menuOpen: MenuTracking.hasOpenMenu(displays: [display], windows: [], owners: [owner])
         )
         #expect(collapsesAfterClose)
