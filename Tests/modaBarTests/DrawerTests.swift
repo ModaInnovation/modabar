@@ -247,6 +247,97 @@ struct DrawerTests {
         #expect(!MenuTracking.isMenu(layer: 101, owner: getpid(), target: owner, frame: panel, region: region))
     }
 
+    private func window(_ layer: Int, _ owner: pid_t, _ frame: CGRect) -> [String: Any] {
+        [kCGWindowLayer as String: layer, kCGWindowOwnerPID as String: owner,
+         kCGWindowBounds as String: frame.dictionaryRepresentation]
+    }
+
+    @Test func clickInsideItemMenuIsNotAnOutsideClick() {
+        let region = CGRect(x: 0, y: 0, width: 1440, height: 24)
+        let app = getpid() + 1, other = getpid() + 2
+        let point = CGPoint(x: 300, y: 40)
+        func hit(_ layer: Int, _ owner: pid_t, _ frame: CGRect, owners: Set<pid_t>? = nil) -> Bool {
+            MenuTracking.menuContains(point, windows: [window(layer, owner, frame)], owners: owners ?? [app], region: region)
+        }
+        let menu = CGRect(x: 250, y: 24, width: 100, height: 50)
+        let popover = CGRect(x: 250, y: 23, width: 146, height: 106)
+        // 普通菜单可能由系统进程托管，不要求属于已知图标。弹窗的实测层级为 25，紧贴菜单栏下沿。
+        #expect(hit(101, app, menu))
+        #expect(hit(101, other, menu))
+        #expect(hit(25, app, popover))
+        #expect(!hit(25, other, popover))
+        // 未读取到图标列表时仍能识别普通菜单，弹窗无法确认归属。
+        #expect(hit(101, app, menu, owners: []))
+        #expect(!hit(25, app, popover, owners: []))
+        // 点在菜单外、同一应用的普通窗口、modaBar 自己的窗口，仍按菜单栏外点击处理。
+        #expect(!hit(101, app, menu.offsetBy(dx: 200, dy: 0)))
+        #expect(!hit(0, app, CGRect(x: 0, y: 24, width: 1440, height: 800)))
+        #expect(!hit(101, getpid(), menu, owners: [getpid()]))
+        // 盖住菜单栏的全屏浮层不是菜单，不论属于哪个应用。
+        let overlay = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        #expect(!hit(101, other, overlay))
+        #expect(!hit(25, app, overlay))
+    }
+
+    @Test func itemMenuDetectionSeparatesSubmenusFromDetachedPanels() {
+        let region = CGRect(x: 0, y: 0, width: 1440, height: 24)
+        let app = getpid() + 1
+        let point = CGPoint(x: 500, y: 300)
+        func hit(_ layer: Int, top: CGFloat) -> Bool {
+            let frame = CGRect(x: 450, y: top, width: 200, height: 400)
+            return MenuTracking.menuContains(point, windows: [window(layer, app, frame)], owners: [app], region: region)
+        }
+        // 子菜单可以离菜单栏很远，自绘面板必须靠近菜单栏。
+        #expect(hit(101, top: 250))
+        #expect(hit(25, top: 103))
+        #expect(!hit(25, top: 104))
+    }
+
+    @Test func itemMenuDetectionScansAllWindowsAndSkipsIncompleteOnes() {
+        let region = CGRect(x: 0, y: 0, width: 1440, height: 24)
+        let app = getpid() + 1
+        let point = CGPoint(x: 300, y: 40)
+        let menu = window(101, app, CGRect(x: 250, y: 24, width: 100, height: 50))
+        let desktop = window(0, app + 1, CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let incomplete = [kCGWindowLayer, kCGWindowOwnerPID, kCGWindowBounds].map { key in
+            menu.filter { $0.key != key as String }
+        }
+        func hit(_ windows: [[String: Any]]) -> Bool {
+            MenuTracking.menuContains(point, windows: windows, owners: [app], region: region)
+        }
+        #expect(!hit([]))
+        #expect(!hit([desktop]))
+        #expect(!hit(incomplete))
+        #expect(hit(incomplete + [desktop, menu]))
+    }
+
+    @Test func itemMenuDetectionConvertsPointerOnEveryDisplay() {
+        func display(_ id: String, _ frame: CGRect, inset: CGFloat = 0) -> Display {
+            Display(id: id, name: id, builtIn: inset > 0, frame: frame,
+                    visibleFrame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - max(24, inset)),
+                    topInset: inset, rightArea: nil, leftArea: nil)
+        }
+        // 主屏带刘海，其余屏幕分别在左上方和下方。
+        let displays = [display("primary", CGRect(x: 0, y: 0, width: 1512, height: 982), inset: 38),
+                        display("left", CGRect(x: -1920, y: 400, width: 1920, height: 1080)),
+                        display("below", CGRect(x: 0, y: -1080, width: 1920, height: 1080))]
+        let app = getpid() + 1
+        for display in displays {
+            let bar = display.quartzBar(primaryTop: 982)
+            let menu = CGRect(x: bar.minX + 300, y: bar.maxY, width: 100, height: 60)
+            func hit(_ layer: Int, below distance: CGFloat) -> Bool {
+                let pointer = CGPoint(x: menu.midX, y: display.frame.maxY - display.barHeight - distance)
+                return MenuTracking.menuContains(pointer: pointer, displays: displays, windows: [window(layer, app, menu)], owners: [app])
+            }
+            #expect(hit(101, below: 30), "\(display.id)")
+            #expect(hit(25, below: 30), "\(display.id)")
+            #expect(!hit(101, below: 90), "\(display.id)")
+        }
+        let everywhere = [window(101, app, CGRect(x: -9000, y: 100, width: 18000, height: 9000))]
+        #expect(!MenuTracking.menuContains(pointer: CGPoint(x: 5000, y: 100), displays: displays, windows: everywhere, owners: [app]))
+        #expect(!MenuTracking.menuContains(pointer: CGPoint(x: 300, y: 100), displays: [], windows: everywhere, owners: [app]))
+    }
+
     @Test func artworkFrameToleranceAllowsMinorMenuBarHeightDrift() {
         let bar = CGRect(x: 0, y: 0, width: 2560, height: 24)
         #expect(MenuArtwork.isFrameInBar(CGRect(x: 2000, y: 0, width: 24, height: 24), region: bar))

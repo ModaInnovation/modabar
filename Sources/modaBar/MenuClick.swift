@@ -107,6 +107,27 @@ struct MenuTracking {
         return frame.height > region.height && abs(frame.minY - region.maxY) < 80
     }
 
+    // 指针使用 AppKit 坐标，窗口列表使用 Quartz 坐标，换算以主屏顶部为准。
+    static func menuContains(pointer: CGPoint, displays: [Display], windows: [[String: Any]], owners: Set<pid_t>) -> Bool {
+        guard let top = displays.first?.frame.maxY,
+              let display = displays.first(where: { $0.frame.containsPointer(pointer) }) else { return false }
+        return menuContains(CGPoint(x: pointer.x, y: top - pointer.y), windows: windows, owners: owners,
+                            region: display.quartzBar(primaryTop: top))
+    }
+
+    // 判断点击是否落在菜单栏图标打开的菜单或弹窗里，坐标均为 Quartz 坐标。
+    // 普通窗口（层级 0）以及从屏幕顶部盖住菜单栏的透明浮层不算，否则在菜单栏外点击会无法收起。
+    static func menuContains(_ point: CGPoint, windows: [[String: Any]], owners: Set<pid_t>, region: CGRect) -> Bool {
+        windows.contains { window in
+            guard let owner = window[kCGWindowOwnerPID as String] as? pid_t,
+                  let layer = window[kCGWindowLayer as String] as? Int, layer > 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds),
+                  frame.contains(point), frame.minY > region.midY else { return false }
+            return isMenu(layer: layer, owner: owner, target: owners.contains(owner) ? owner : 0, frame: frame, region: region)
+        }
+    }
+
     private static func windows(pid: pid_t, region: CGRect) -> Set<CGWindowID> {
         let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         return Set(info.compactMap { window in

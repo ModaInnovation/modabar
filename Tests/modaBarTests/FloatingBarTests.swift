@@ -171,6 +171,30 @@ struct FloatingBarTests {
         }
     }
 
+    @Test func inlineBarStaysOpenOnlyForItemMenuClicks() {
+        let display = Display(id: "test", name: "Test", builtIn: false,
+                              frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                              visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+                              topInset: 0, rightArea: nil, leftArea: nil)
+        let anchor = CGRect(x: 1000, y: 876, width: 24, height: 24)
+        func collapses(_ point: CGPoint, panel: Bool, menu: Bool) -> Bool {
+            BarController.shouldCollapse(onClickAt: point, displays: [display], anchor: anchor,
+                                         panelVisible: panel, onItemMenu: { menu })
+        }
+        let content = CGPoint(x: 300, y: 860), bar = CGPoint(x: 300, y: 888), arrow = CGPoint(x: 1012, y: 888)
+        // 栏内展开：点图标的菜单保持展开，点其他位置立即收起。
+        #expect(!collapses(content, panel: false, menu: true))
+        #expect(collapses(content, panel: false, menu: false))
+        // 菜单栏内的点击交给图标自己处理。
+        #expect(!collapses(bar, panel: false, menu: false))
+        // 第二菜单栏和搜索框沿用原有规则，不受菜单判断影响。
+        #expect(collapses(content, panel: true, menu: true))
+        #expect(collapses(bar, panel: true, menu: false))
+        // 箭头在松开时切换，按下时都不收起。
+        #expect(!collapses(arrow, panel: false, menu: false))
+        #expect(!collapses(arrow, panel: true, menu: false))
+    }
+
     @Test func pinnedAndContextMenuBlockOutsideClickDismissalAndMonitorsDoNotLeak() {
         #expect(BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: false))
         #expect(!BarController.shouldDismissOnOutsideClick(pinned: true, contextMenuVisible: false, awaitingGrant: false))

@@ -1409,6 +1409,17 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         )
     }
 
+    static func shouldCollapse(onClickAt point: CGPoint, displays: [Display], anchor: CGRect?, panelVisible: Bool,
+                               onItemMenu: () -> Bool) -> Bool {
+        if let display = displays.first(where: { $0.menuRegion.containsPointer(point) }) {
+            // 按钮松开时才执行切换。不要在同一次按下事件中先收起。
+            if display.arrowRegion(anchor: anchor, displays: displays)?.containsPointer(point) == true { return false }
+            if !panelVisible { return false }
+        }
+        // 栏内展开时，按下就收起会移走图标，系统随之关闭它的菜单，松开时就选不中菜单项。
+        return panelVisible || !onItemMenu()
+    }
+
     private func removePanelMonitors() {
         coordinator.removePanelMonitors()
     }
@@ -1436,10 +1447,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         awaitingGrant: self.floatingBar.model.search.awaitingGrant
                       ) else { return false }
                 let point = NSEvent.mouseLocation
-                if let display = self.displays.first(where: { $0.menuRegion.containsPointer(point) }) {
-                    // 按钮松开时才执行切换。不要在同一次按下事件中先收起。
-                    if display.arrowRegion(anchor: self.strip.anchorFrame, displays: self.displays)?.containsPointer(point) == true { return false }
-                    if self.panelDisplay == nil { return false }
+                guard Self.shouldCollapse(onClickAt: point, displays: self.displays, anchor: self.strip.anchorFrame,
+                                          panelVisible: self.panelDisplay != nil,
+                                          onItemMenu: { self.clickedItemMenu(at: point) }) else {
+                    self.autoFold.reset(now: self.now, delay: self.foldDelay)
+                    return false
                 }
                 self.dismissPanel()
                 return true
@@ -1659,6 +1671,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard let layer = window[kCGWindowLayer as String] as? Int else { return false }
             return layer == NSWindow.Level.popUpMenu.rawValue && window[kCGWindowOwnerPID as String] as? pid_t != getpid()
         }
+    }
+
+    private func clickedItemMenu(at point: CGPoint) -> Bool {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return MenuTracking.menuContains(pointer: point, displays: displays, windows: windows,
+                                         owners: Set(repository.entries.map(\.pid)))
     }
 
     private func stopHover() {
