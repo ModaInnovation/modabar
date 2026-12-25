@@ -686,9 +686,8 @@ final class FloatingBarPanel: ModaFloatingPanel {
                 case 36, 76:
                     if let action = SearchReturnAction.resolve(keyCode: event.keyCode, modifiers: event.modifierFlags) {
                         _ = self.model.search.choose(action)
-                        return nil
                     }
-                    return event
+                    return nil
                 case 125: self.model.search.move(by: 1); return nil
                 case 126: self.model.search.move(by: -1); return nil
                 default: return event
@@ -980,7 +979,8 @@ private struct FloatingBarView: View {
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .onSubmit {
-                        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+                        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                              NSEvent.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return }
                         search.choose()
                     }
                 HStack(spacing: 2) {

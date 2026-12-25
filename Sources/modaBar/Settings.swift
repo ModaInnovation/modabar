@@ -298,12 +298,12 @@ private struct MenuBarSpacingSection: View {
                 ModaSettingRow(tr("间距预设"), "arrow.left.and.right") {
                     ModaSegmentedPicker(
                         tr("间距预设"),
-                        selection: Binding(
-                            get: { spacing.selectedPreset ?? .systemDefault },
-                            set: { spacing.apply($0) }
+                        selection: Binding<MenuBarSpacingPreset?>(
+                            get: { spacing.selectedPreset },
+                            set: { if let preset = $0 { spacing.apply(preset) } }
                         ),
-                        options: MenuBarSpacingPreset.allCases
-                    ) { $0.title }
+                        options: MenuBarSpacingPreset.allCases.map(Optional.some)
+                    ) { $0?.title ?? "" }
                 }
                 if spacing.isCustomOverride {
                     Text(tr("当前使用自定义系统间距值"))

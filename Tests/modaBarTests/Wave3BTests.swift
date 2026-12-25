@@ -468,4 +468,278 @@ struct Wave3BTests {
         #expect(freshOrg.layout == legacy)
         #expect(freshPrefs.iconLayout(for: .external) == legacy)
     }
+
+    // MARK: - Blind Review Regression Tests (P0-1, P1-1..P1-4, P2-1..P2-5)
+
+    @Test @MainActor func organizerBusyBlocksOutsideClickDismissalAndSearchConsumesUnsupportedReturn() {
+        #expect(BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: false, organizerBusy: false))
+        #expect(!BarController.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: false, organizerBusy: true))
+        #expect(!PresentationCoordinator.shouldDismissOnOutsideClick(pinned: false, contextMenuVisible: false, awaitingGrant: false, organizerBusy: true))
+
+        // P2-3: Return/numpad Enter key events are always consumed in search mode even for unsupported modifiers.
+        #expect(SearchReturnAction.shouldConsumeKeyEvent(keyCode: 36))
+        #expect(SearchReturnAction.shouldConsumeKeyEvent(keyCode: 76))
+        #expect(!SearchReturnAction.shouldConsumeKeyEvent(keyCode: 49))
+        #expect(SearchReturnAction.resolve(keyCode: 36, modifiers: [.command, .option]) == nil)
+    }
+
+    @Test @MainActor func manualHiddenCheckGuardsStateAndDefersCompletionUntilDone() async throws {
+        #expect(BarController.shouldApplyManualHiddenResult(cancelled: false, generationMatches: true, hasFullAccess: true, stripShowingAll: true, stripFolded: false))
+        #expect(!BarController.shouldApplyManualHiddenResult(cancelled: true, generationMatches: true, hasFullAccess: true, stripShowingAll: true, stripFolded: false))
+        #expect(!BarController.shouldApplyManualHiddenResult(cancelled: false, generationMatches: false, hasFullAccess: true, stripShowingAll: true, stripFolded: false))
+        #expect(!BarController.shouldApplyManualHiddenResult(cancelled: false, generationMatches: true, hasFullAccess: false, stripShowingAll: true, stripFolded: false))
+        #expect(!BarController.shouldApplyManualHiddenResult(cancelled: false, generationMatches: true, hasFullAccess: true, stripShowingAll: false, stripFolded: false))
+        #expect(!BarController.shouldApplyManualHiddenResult(cancelled: false, generationMatches: true, hasFullAccess: true, stripShowingAll: true, stripFolded: true))
+
+        let suite = "modabar.wave3b.manualhidden." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var layout = IconLayout()
+        layout.order = [.drawer: ["a/"], .hidden: []]
+        defaults.set(try JSONEncoder().encode(layout), forKey: PreferencesStore.Keys.legacyIconLayout)
+
+        let prefs = PreferencesStore(defaults: defaults, screenCaptureAvailable: { false })
+        let bar = BarController(preferences: prefs, accessProvider: { .full })
+        let context = BarController.ManualHiddenContext(hidden: 200, region: CGRect(x: 0, y: 0, width: 1440, height: 30))
+
+        final class Gate {
+            var continuation: CheckedContinuation<Bool?, Never>?
+        }
+        var events: [String] = []
+        let gate = Gate()
+        bar.runManualHiddenCheck(
+            context: context,
+            probe: { _, _ in
+                await withCheckedContinuation { continuation in
+                    Task { @MainActor in
+                        gate.continuation = continuation
+                    }
+                }
+            },
+            stripShowingAll: { true },
+            stripFolded: { false },
+            completion: { events.append("folded") }
+        )
+        let started = await InteractionEngine.waitUntilOnMain(timeout: .seconds(1), pollInterval: .milliseconds(5)) {
+            gate.continuation != nil
+        }
+        #expect(started)
+        #expect(events.isEmpty)
+        gate.continuation?.resume(returning: true)
+        let finished = await InteractionEngine.waitUntilOnMain(timeout: .seconds(1), pollInterval: .milliseconds(5)) {
+            events == ["folded"]
+        }
+        #expect(finished)
+        #expect(defaults.bool(forKey: "manualHidden.v1"))
+
+        // If strip already folded before result arrives, noteManualHidden must NOT be overwritten.
+        defaults.set(false, forKey: "manualHidden.v1")
+        var completed = false
+        bar.runManualHiddenCheck(
+            context: context,
+            probe: { _, _ in true },
+            stripShowingAll: { false },
+            stripFolded: { true },
+            completion: { completed = true }
+        )
+        let guardDone = await InteractionEngine.waitUntilOnMain(timeout: .seconds(1), pollInterval: .milliseconds(5)) {
+            completed
+        }
+        #expect(guardDone)
+        #expect(!defaults.bool(forKey: "manualHidden.v1"))
+    }
+
+    @Test @MainActor func systemOverflowCancelsStaleRestoreBeforeReveal() async {
+        final class State {
+            var expanded = false
+            var toggleCount = 0
+            var probeCount = 0
+            var firstRestoreGate: CheckedContinuation<Bool?, Never>?
+        }
+        let state = State()
+        let region = CGRect(x: 0, y: 0, width: 1440, height: 30)
+        let overflow = SystemOverflow(
+            accessProvider: { .full },
+            isExpandedProbe: { _ in
+                let shouldBlock = await MainActor.run {
+                    state.probeCount += 1
+                    return state.probeCount == 3
+                }
+                if shouldBlock {
+                    return await withCheckedContinuation { continuation in
+                        Task { @MainActor in
+                            state.firstRestoreGate = continuation
+                        }
+                    }
+                }
+                return await MainActor.run { state.expanded }
+            },
+            toggleControl: { _ in
+                await MainActor.run {
+                    state.toggleCount += 1
+                    state.expanded.toggle()
+                    return true
+                }
+            },
+            settleDelay: .milliseconds(5)
+        )
+
+        #expect(await overflow.reveal(in: region))
+        #expect(state.expanded)
+        #expect(state.toggleCount == 1)
+
+        // Start a restore and block its probe, then call reveal again: stale restore must cancel without toggling closed.
+        overflow.restore()
+        #expect(overflow.hasPendingRestoreForTesting)
+        let probeBlocked = await InteractionEngine.waitUntilOnMain(timeout: .seconds(1), pollInterval: .milliseconds(5)) {
+            state.firstRestoreGate != nil
+        }
+        #expect(probeBlocked)
+
+        let revealTask = Task { @MainActor in
+            await overflow.reveal(in: region)
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        state.firstRestoreGate?.resume(returning: true)
+        let reopened = await revealTask.value
+        #expect(reopened)
+        #expect(state.expanded)
+        #expect(state.toggleCount == 1)
+        #expect(!overflow.hasPendingRestoreForTesting)
+    }
+
+    @Test @MainActor func transitionWithHoverTargetRestartsHoverTimer() throws {
+        let suite = "modabar.wave3b.hovertransition." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = PreferencesStore(defaults: defaults, screenCaptureAvailable: { false })
+        prefs.hover = true
+        prefs.leaveDelay = 400
+        let bar = BarController(preferences: prefs, accessProvider: { .full })
+        defer { bar.transitionForTesting(to: .folded, hover: nil) }
+
+        let display = Display(
+            id: "d1", name: "D1", builtIn: true,
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            topInset: 24, rightArea: nil, leftArea: nil
+        )
+        let target = HoverTarget(displayID: "d1", zone: .arrow, region: CGRect(x: 1000, y: 876, width: 32, height: 24))
+
+        bar.transitionForTesting(to: .drawer(display), hover: target)
+        #expect(bar.hasActiveHoverTimerForTesting)
+
+        prefs.leaveDelay = 0
+        bar.transitionForTesting(to: .drawer(display), hover: target)
+        #expect(!bar.hasActiveHoverTimerForTesting)
+
+        prefs.leaveDelay = 400
+        bar.transitionForTesting(to: .drawer(display), hover: nil)
+        #expect(!bar.hasActiveHoverTimerForTesting)
+    }
+
+    @Test @MainActor func topologySwitchQueuesUnarrangedDiffKeysAndSettingsRestoreAction() throws {
+        let suite = "modabar.wave3b.p14." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var builtIn = IconLayout()
+        builtIn.order = [.visible: ["a/"], .drawer: ["b/"]]
+        builtIn.arranged = [] // unarranged keys must still be reconciled on topology switch
+        var external = IconLayout()
+        external.order = [.visible: ["b/"], .drawer: ["a/"]]
+        external.arranged = []
+
+        let prefs = PreferencesStore(defaults: defaults, screenCaptureAvailable: { false })
+        prefs.saveIconLayout(builtIn, for: .builtIn, slot: .current)
+        prefs.saveIconLayout(external, for: .external, slot: .current)
+
+        let organizer = MenuOrganizer(preferences: prefs, defaults: defaults, initialTopology: .builtIn)
+        #expect(!organizer.needsTopologyRestore)
+        #expect(organizer.switchTopology(to: .external))
+        #expect(organizer.pendingTopologyRestoreKeys.contains("a/"))
+        #expect(organizer.pendingTopologyRestoreKeys.contains("b/"))
+
+        let entries = [
+            makeEntry("a/", section: .visible, x: 200),
+            makeEntry("b/", section: .drawer, x: 100),
+        ]
+        #expect(!RestoreDecision.needsRestore(entries, knownEntries: entries, layout: external, owners: nil))
+        #expect(RestoreDecision.needsRestore(entries, knownEntries: entries, layout: external, owners: nil, forcedKeys: organizer.pendingTopologyRestoreKeys))
+
+        #expect(BarController.displayRecoveryAction(
+            canRefreshInSettings: true, organizerConfigured: true, hasRestorableKeys: true,
+            topologyChanged: true, menuOpen: false, pressedMouseButtons: 0
+        ) == .restoreForSettings(forceExpand: true))
+        #expect(BarController.displayRecoveryAction(
+            canRefreshInSettings: true, organizerConfigured: true, hasRestorableKeys: false,
+            topologyChanged: false, menuOpen: false, pressedMouseButtons: 0
+        ) == .refreshOrganizer)
+        #expect(BarController.displayRecoveryAction(
+            canRefreshInSettings: false, organizerConfigured: true, hasRestorableKeys: true,
+            topologyChanged: true, menuOpen: false, pressedMouseButtons: 0
+        ) == .restoreBar(forceExpand: true))
+    }
+
+    @Test @MainActor func relaunchGuardAndPartialOmittedUndoAndMigrationShortCircuit() throws {
+        // P2-1
+        struct DummyError: Error {}
+        #expect(BarController.shouldTerminateAfterRelaunch(launched: true, error: nil))
+        #expect(!BarController.shouldTerminateAfterRelaunch(launched: false, error: nil))
+        #expect(!BarController.shouldTerminateAfterRelaunch(launched: true, error: DummyError()))
+        #expect(!BarController.shouldTerminateAfterRelaunch(launched: false, error: DummyError()))
+
+        // P2-5a: partial undo restores previous omittedTargets map without dropping unrelated keys or leaking reverted ones.
+        let suite = "modabar.wave3b.p25." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bundles = Array(Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            .subtracting(["com.apple.MenuBarAgent", "com.apple.controlcenter"])).sorted().prefix(2).map { $0 + "/" }
+        try #require(bundles.count >= 1)
+        let omittedKey = bundles[0]
+        var layout = IconLayout()
+        layout.order = [.drawer: [omittedKey, "t/live"], .visible: ["t/one", "t/two"]]
+        defaults.set(try JSONEncoder().encode(layout), forKey: PreferencesStore.Keys.legacyIconLayout)
+
+        let organizer = MenuOrganizer(
+            preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
+            defaults: defaults,
+            batchSyncDelay: .seconds(10),
+            initialTopology: .builtIn,
+            unseenOmittedProvider: { _, _, _ in [] }
+        )
+        organizer.repository.update(entries: [
+            makeEntry("", canMove: false, isOverflow: true),
+            makeEntry("t/live", section: .drawer, x: 80),
+            makeEntry("t/one", section: .visible, x: 180),
+            makeEntry("t/two", section: .visible, x: 220),
+        ])
+        organizer.enqueueMove(LayoutMove(key: "t/one", section: .drawer, before: omittedKey))
+        #expect(organizer.omittedTargets == ["t/one": omittedKey])
+        organizer.enqueueMove(LayoutMove(key: "t/two", section: .drawer, before: "t/live"))
+        #expect(organizer.omittedTargets == ["t/one": omittedKey])
+        organizer.enqueueMove(LayoutMove(key: "t/one", section: .visible, before: nil))
+        #expect(organizer.omittedTargets.isEmpty)
+        organizer.undo()
+        #expect(organizer.omittedTargets == ["t/one": omittedKey])
+        organizer.undo()
+        #expect(organizer.omittedTargets == ["t/one": omittedKey])
+        organizer.undo()
+        #expect(organizer.omittedTargets.isEmpty)
+
+        // P2-5b: once migrated flag is set, migrateLegacyLayoutsIfNeeded short-circuits without decoding/modifying legacy keys.
+        let migSuite = "modabar.wave3b.migshort." + UUID().uuidString
+        let migDefaults = try #require(UserDefaults(suiteName: migSuite))
+        defer { migDefaults.removePersistentDomain(forName: migSuite) }
+        var dirty = IconLayout()
+        dirty.order = [.drawer: ["com.apple.MenuBarAgent/menu-bar-overflow-indicator", "t/a"]]
+        let dirtyData = try JSONEncoder().encode(dirty)
+        migDefaults.set(true, forKey: PreferencesStore.Keys.topologyLayoutsMigrated)
+        migDefaults.set(dirtyData, forKey: PreferencesStore.Keys.legacyIconLayout)
+        let migPrefs = PreferencesStore(defaults: migDefaults, screenCaptureAvailable: { false })
+        #expect(!migPrefs.migrateLegacyLayoutsIfNeeded())
+        #expect(migDefaults.data(forKey: PreferencesStore.Keys.legacyIconLayout) == dirtyData)
+    }
 }

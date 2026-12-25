@@ -51,6 +51,8 @@ struct LocalizationTests {
             ("需要完整授权才能打开右键菜单。", "Full Menu Bar Access is required to open context menus."),
             ("内建屏布局", "Built-in Layout"),
             ("外接屏布局", "External Layout"),
+            ("需要完整授权才能调整图标分区。", "Full Menu Bar Access is required to change icon sections."),
+            ("重启失败，请手动重新打开 modaBar。", "Couldn’t relaunch automatically. Please reopen modaBar manually."),
         ]
 
         locale.preference = .english

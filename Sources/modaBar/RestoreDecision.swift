@@ -76,7 +76,8 @@ enum RestoreDecision {
 
     static func needsRestore(_ entries: [MenuEntry], knownEntries: [MenuEntry], layout: IconLayout,
                              owners: Set<pid_t>?, runningBundles: Set<String> = [],
-                             stableCollapsed: Bool = false, forceExpand: Bool = false) -> Bool {
+                             stableCollapsed: Bool = false, forceExpand: Bool = false,
+                             forcedKeys: Set<String> = []) -> Bool {
         if forceExpand { return true }
         guard !entries.isEmpty else { return true }
         guard !layout.order.isEmpty || owners != nil else { return true }
@@ -95,7 +96,7 @@ enum RestoreDecision {
         let ordered = MenuSection.allCases.flatMap { desired.keys(in: $0).reversed() }
         for key in ordered where keys.contains(key) {
             let added = layout.section(of: key) == nil
-            guard added || desired.arranged.contains(key),
+            guard added || desired.arranged.contains(key) || forcedKeys.contains(key),
                   let current = entries.first(where: { $0.key == key && $0.canMove }),
                   let move = desired.placement(of: key, available: available) else { continue }
             let classify = added && desired.newItems != nil && !current.isSystem

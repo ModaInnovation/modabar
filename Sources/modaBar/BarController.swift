@@ -67,7 +67,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var shortcutWait: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     lazy var organizer: MenuOrganizer = {
-        let org = MenuOrganizer(preferences: preferences, repository: repository, accessProvider: accessProvider)
+        let org = MenuOrganizer(preferences: preferences, repository: repository, defaults: preferences.defaults, accessProvider: accessProvider)
         org.onAccessRevoked = { [weak self] in self?.refreshAccess() }
         return org
     }()
@@ -102,6 +102,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var indicators: [String: TopIndicator] = [:]
     private var environmentCheck: Task<Void, Never>?
     private var manualHiddenCheck: Task<Void, Never>?
+    private var manualHiddenGeneration: UInt64 = 0
     private var foldTimer: Timer?
     private var autoFold = AutoFold()
     private var pendingScan: Task<Void, Never>?
@@ -201,7 +202,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             case .openContextMenu:
                 self.open(entry, rightClick: true)
             case .toggleVisibility:
-                self.floatingBar.model.onMoveEntry?(entry, MenuSearch.toggledSection(for: entry.section))
+                self.toggleVisibilityFromSearch(entry)
             }
         }
         floatingBar.model.search.reload = { [weak self] in self?.refreshItems() }
@@ -234,7 +235,12 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 self.floatingBar.model.showNotice(tr("屏幕空间不足，macOS 没有放出这个图标，暂时不能换区。"), tone: .warning, duration: 2.0)
                 return
             }
-            guard entry.canMove, self.access == .full else {
+            guard self.accessProvider() == .full else {
+                self.refreshAccess(reopenPanel: false)
+                self.floatingBar.model.showNotice(tr("需要完整授权才能调整图标分区。"), tone: .warning, duration: 2.0)
+                return
+            }
+            guard entry.canMove else {
                 self.floatingBar.model.showNotice(tr("这个图标位置固定或已移动，无法调整分区。"), tone: .warning, duration: 2.0)
                 return
             }
@@ -407,6 +413,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 case .syncOrderOnly:
                     self.strip.syncOrder()
                     self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
+                    if let context = self.captureManualHiddenContext() {
+                        self.runManualHiddenCheck(context: context)
+                    }
                 case .refreshOrganizerAdopt:
                     self.strip.syncOrder()
                     self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
@@ -628,8 +637,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         strip.remove()
         stopHover()
         environmentCheck?.cancel()
-        manualHiddenCheck?.cancel()
-        manualHiddenCheck = nil
+        cancelManualHiddenCheck()
         cancelPendingScan()
         clearIndicators()
         foldTimer?.invalidate()
@@ -705,7 +713,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         crowded.removeAll()
         let active = inlineDisplay?.id
         let keepGuide = floatingBar.model.search.awaitingGrant && updated.contains { $0 == panelDisplay }
-        if !keepGuide && (panelDisplay != nil || presentation.showsAll) { collapse() }
+        if !keepGuide && (panelDisplay != nil || presentation.showsAll) { collapse(deferFoldForManualHidden: false) }
         if let active { coordinator.setPresentation(.inline(updated.first { $0.id == active } ?? updated.first)) }
         let wasFolded = folded
         let previousDisplays = displays
@@ -734,14 +742,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard !Task.isCancelled, let self, self.displays == updated, self.conflict == nil,
                   self.panelDisplay == nil, !self.organizer.busy else { return }
             guard self.accessProvider() == .full else { self.refreshAccess(); return }
-            if Self.canRefreshOrganizerInSettings(
-                page: self.page,
-                settingsVisible: self.settings?.isVisible == true,
-                settingsMiniaturized: self.settings?.isMiniaturized == true,
-                appHidden: NSApp.isHidden,
-                settingsOnActiveSpace: self.settings?.isOnActiveSpace == true,
-                access: .full
-            ) { self.organizer.refresh(); return }
             let finish = { @MainActor [weak self] in
                 guard let self else { return }
                 self.strip.setFolded(self.folded)
@@ -749,9 +749,32 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     self.evaluateSpace(on: display)
                 }
             }
-            guard self.organizer.configured, (!self.organizer.layout.arranged.isEmpty || topologyChanged),
-                  !self.menuIsOpen(), NSEvent.pressedMouseButtons == 0 else { finish(); return }
-            self.organizer.restore(owners: nil, finished: finish)
+            let canRefreshInSettings = Self.canRefreshOrganizerInSettings(
+                page: self.page,
+                settingsVisible: self.settings?.isVisible == true,
+                settingsMiniaturized: self.settings?.isMiniaturized == true,
+                appHidden: NSApp.isHidden,
+                settingsOnActiveSpace: self.settings?.isOnActiveSpace == true,
+                access: .full
+            )
+            let hasRestorableKeys = !self.organizer.layout.arranged.isEmpty || self.organizer.needsTopologyRestore
+            switch Self.displayRecoveryAction(
+                canRefreshInSettings: canRefreshInSettings,
+                organizerConfigured: self.organizer.configured,
+                hasRestorableKeys: hasRestorableKeys,
+                topologyChanged: topologyChanged,
+                menuOpen: self.menuIsOpen(),
+                pressedMouseButtons: NSEvent.pressedMouseButtons
+            ) {
+            case .refreshOrganizer:
+                self.organizer.refresh()
+            case .restoreForSettings(let forceExpand):
+                self.organizer.restore(owners: nil, editing: true, forceExpand: forceExpand, finished: finish)
+            case .restoreBar(let forceExpand):
+                self.organizer.restore(owners: nil, editing: false, forceExpand: forceExpand, finished: finish)
+            case .finishOnly:
+                finish()
+            }
         }
         scheduleFold()
     }
@@ -913,14 +936,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             checkingSpace = nil
             processCheck?.cancel()
             processCheck = nil
-            manualHiddenCheck?.cancel()
-            manualHiddenCheck = nil
+            cancelManualHiddenCheck()
             pendingProcesses.removeAll()
             cancelCommandDrag()
             organizer.clearOnAccessRevoked()
         }
         repository.clear()
-        if usingDrawer || presentation.isActivating || presentation.showsAll { collapse() }
+        if usingDrawer || presentation.isActivating || presentation.showsAll { collapse(deferFoldForManualHidden: false) }
         if updated != .full || organizer.busy || organizer.batchQueue.isDirty || organizer.batchQueue.canUndoLocally {
             organizer.cancel()
             strip.setFolded(folded)
@@ -1039,10 +1061,19 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard conflict == nil else { return }
         launching?.cancel()
         if organizer.busy || organizer.batchQueue.isDirty { organizer.discardAndCancel() }
+        let manualHiddenContext = captureManualHiddenContext()
         transition(to: .inline(display))
         clearIndicators()
         scheduleFold()
         guard let display, let top = displays.first?.frame.maxY, strip.folded, let region = revealRegion(on: display) else {
+            if let manualHiddenContext {
+                runManualHiddenCheck(context: manualHiddenContext, completion: { [weak self] in
+                    guard let self, case .inline = self.presentation else { return }
+                    self.strip.setFolded(false)
+                    if let display { self.evaluateSpace(on: display, refresh: true) }
+                })
+                return
+            }
             strip.setFolded(false)
             if let display { evaluateSpace(on: display, refresh: true) }
             return
@@ -1057,16 +1088,24 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
-    func collapse() {
+    func collapse(deferFoldForManualHidden: Bool = true) {
         guard conflict == nil else { return }
         launching?.cancel()
         if organizer.busy || organizer.batchQueue.isDirty || organizer.batchQueue.canUndoLocally {
             organizer.discardAndCancel()
         }
+        let manualHiddenContext = deferFoldForManualHidden ? captureManualHiddenContext() : nil
         transition(to: .folded)
-        strip.setFolded(true)
         hoverTracker.suppress(currentHoverTarget())
         updateIndicators()
+        if let manualHiddenContext {
+            runManualHiddenCheck(context: manualHiddenContext, completion: { [weak self] in
+                guard let self, self.folded else { return }
+                self.strip.setFolded(true)
+            })
+        } else {
+            strip.setFolded(true)
+        }
     }
 
     func editLayout() {
@@ -1130,7 +1169,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard conflict == nil else { return }
         refreshAccess(reopenPanel: false)
         guard access == .full else { showPanel(on: display, guideOnly: true); return }
-        if !folded || !strip.folded || organizer.busy { collapse() }
+        if !folded || !strip.folded || organizer.busy { collapse(deferFoldForManualHidden: false) }
         organizer.refreshCaptureAccess()
         transition(to: .drawer(display), hover: hoverTarget)
         let x = hoverTarget?.region.midX ?? anchorX(on: display)
@@ -1142,6 +1181,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                       message: entries.isEmpty ? tr("正在读取菜单栏…") : tr("收纳区为空"))
         // 启动时的读取可能因菜单栏尚未就绪而失败，不能让面板一直为空。
         if repository.entries.isEmpty { refreshItems() }
+        syncHoverTimer()
     }
 
     private func clickTargets(on display: Display, retry: Bool = false, all: Bool = false) async -> (entries: [MenuEntry], region: CGRect)? {
@@ -1349,9 +1389,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         let isTruncated = result.entries.contains { $0.isOverflow || $0.obscured }
                         if resolved == nil, isTruncated, !hasCollapsedOverflow,
                            entry.key.hasSuffix("/"), !entry.isSystem, entry.reading == nil {
-                            let count = await Task.detached(priority: .userInitiated) {
+                            let count = await AX.runOffMain(timeout: .milliseconds(350)) {
                                 MenuReader.extrasItemCount(of: entry.pid)
-                            }.value
+                            } ?? nil
                             guard !Task.isCancelled else { return }
                             resolved = entry.drawerTarget(
                                 in: result.entries,
@@ -1387,7 +1427,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                         commandHeld: NSEvent.modifierFlags.contains(.command)
                     ) {
                         let tracking = MenuTracking(pid: target.pid, region: region)
-                        sent = await Task.detached(priority: .userInitiated) { target.activate() }.value
+                        sent = await AX.runOffMain(timeout: .seconds(2)) { target.activate() } == true
                         if sent { await tracking.waitForDismissal() }
                         break
                     }
@@ -1423,9 +1463,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                ),
                intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
                 let tracking = MenuTracking(pid: fallbackTarget.pid, region: region)
-                let pressResult = await Task.detached(priority: .userInitiated) {
+                let pressResult = await AX.runOffMain(timeout: .milliseconds(800)) {
                     fallbackTarget.performAXPress(timeout: 0.45, checkValid: true)
-                }.value
+                } ?? .failed
                 guard !Task.isCancelled else { return }
                 if pressResult != .failed {
                     let appeared = await tracking.waitForNewMenu(timeout: 0.25)
@@ -1545,7 +1585,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard conflict == nil else { return }
         refreshAccess(reopenPanel: false)
         guard !guideOnly || access != .full else { return }
-        if !guideOnly { collapse() }
+        if !guideOnly { collapse(deferFoldForManualHidden: false) }
         transition(to: guideOnly ? .guide(display) : .search(display))
         let beside = hoverSettings(for: display).yieldsCenter(otherApp: notchApp != nil)
         floatingBar.presentSearch(
@@ -1575,29 +1615,78 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     // 所有入口共用撤销边界。上一次的读取、悬停、快捷键和延迟回调不能接管新界面。
     // 离开「显示全部」时分隔项还在原位，趁此核对始终隐藏区。
-    private func checkManualHidden() {
-        guard case .all(let display) = presentation, accessProvider() == .full, let top = displays.first?.frame.maxY,
+    struct ManualHiddenContext: Equatable {
+        let hidden: CGFloat
+        let region: CGRect
+    }
+
+    static func shouldApplyManualHiddenResult(
+        cancelled: Bool,
+        generationMatches: Bool,
+        hasFullAccess: Bool,
+        stripShowingAll: Bool,
+        stripFolded: Bool
+    ) -> Bool {
+        !cancelled && generationMatches && hasFullAccess && stripShowingAll && !stripFolded
+    }
+
+    private func captureManualHiddenContext() -> ManualHiddenContext? {
+        guard case .all(let display) = presentation, accessProvider() == .full,
+              strip.showingAll, !strip.folded,
+              let top = displays.first?.frame.maxY,
               let hidden = display.anchorX(strip.hiddenFrame, displays: displays),
-              let divider = display.anchorX(strip.markerFrame, displays: displays), hidden < divider else { return }
-        let region = display.quartzBar(primaryTop: top)
+              let divider = display.anchorX(strip.markerFrame, displays: displays),
+              hidden < divider else { return nil }
+        return ManualHiddenContext(hidden: hidden, region: display.quartzBar(primaryTop: top))
+    }
+
+    private func cancelManualHiddenCheck() {
+        manualHiddenGeneration &+= 1
         manualHiddenCheck?.cancel()
-        manualHiddenCheck = Task { [weak self] in
-            let present = await AX.runOffMain(timeout: .milliseconds(350)) {
+        manualHiddenCheck = nil
+    }
+
+    func runManualHiddenCheck(
+        context: ManualHiddenContext,
+        probe: @escaping @Sendable (CGFloat, CGRect) async -> Bool? = { hidden, region in
+            await AX.runOffMain(timeout: .milliseconds(250)) {
                 MenuReader.hasItem(leftOf: hidden, in: region)
             } ?? nil
-            guard let self, !Task.isCancelled, self.accessProvider() == .full, let present else { return }
+        },
+        stripShowingAll: (() -> Bool)? = nil,
+        stripFolded: (() -> Bool)? = nil,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        cancelManualHiddenCheck()
+        let generation = manualHiddenGeneration
+        manualHiddenCheck = Task { @MainActor [weak self] in
+            let present = await probe(context.hidden, context.region)
+            guard let self, !Task.isCancelled, self.manualHiddenGeneration == generation else { return }
             self.manualHiddenCheck = nil
-            self.organizer.noteManualHidden(present)
+            if Self.shouldApplyManualHiddenResult(
+                cancelled: Task.isCancelled,
+                generationMatches: self.manualHiddenGeneration == generation,
+                hasFullAccess: self.accessProvider() == .full,
+                stripShowingAll: stripShowingAll?() ?? self.strip.showingAll,
+                stripFolded: stripFolded?() ?? self.strip.folded
+            ), let present {
+                self.organizer.noteManualHidden(present)
+            }
+            completion?()
         }
     }
 
+    func transitionForTesting(to next: BarPresentation, hover: HoverTarget? = nil) {
+        transition(to: next, hover: hover)
+    }
+
     private func transition(to next: BarPresentation, hover: HoverTarget? = nil, keepPreview: Bool = false) {
-        checkManualHidden()
         let stoppedGuide = coordinator.transition(
             to: next,
             hover: hover,
             cleanup: {
                 stopHoverTimer()
+                cancelManualHiddenCheck()
                 inlineReveal.cancel(keepPrepared: next.inlineDisplay != nil)
                 shortcutWait?.cancel()
                 if !keepPreview { previewTask?.cancel() }
@@ -1613,14 +1702,21 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
         )
         if stoppedGuide { permissionMonitor.stopPolling() }
+        if hover != nil { syncHoverTimer() }
         strip.panelCloseTitle = coordinator.anchorCloseTitle
     }
 
-    static func shouldDismissOnOutsideClick(pinned: Bool, contextMenuVisible: Bool, awaitingGrant: Bool) -> Bool {
+    static func shouldDismissOnOutsideClick(
+        pinned: Bool,
+        contextMenuVisible: Bool,
+        awaitingGrant: Bool,
+        organizerBusy: Bool = false
+    ) -> Bool {
         PresentationCoordinator.shouldDismissOnOutsideClick(
             pinned: pinned,
             contextMenuVisible: contextMenuVisible,
-            awaitingGrant: awaitingGrant
+            awaitingGrant: awaitingGrant,
+            organizerBusy: organizerBusy
         )
     }
 
@@ -1659,7 +1755,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                       Self.shouldDismissOnOutsideClick(
                         pinned: self.pinned,
                         contextMenuVisible: self.contextMenuVisible,
-                        awaitingGrant: self.floatingBar.model.search.awaitingGrant
+                        awaitingGrant: self.floatingBar.model.search.awaitingGrant,
+                        organizerBusy: self.organizer.busy
                       ) else { return false }
                 let point = NSEvent.mouseLocation
                 guard Self.shouldCollapse(onClickAt: point, displays: self.displays, anchor: self.strip.anchorFrame,
@@ -1680,7 +1777,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                       Self.shouldDismissOnOutsideClick(
                         pinned: self.pinned,
                         contextMenuVisible: self.contextMenuVisible,
-                        awaitingGrant: self.floatingBar.model.search.awaitingGrant
+                        awaitingGrant: self.floatingBar.model.search.awaitingGrant,
+                        organizerBusy: self.organizer.busy
                       ),
                       let settings = self.settings, event.window === settings else { return event }
                 let generation = self.readGeneration
@@ -1690,7 +1788,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                           Self.shouldDismissOnOutsideClick(
                             pinned: self.pinned,
                             contextMenuVisible: self.contextMenuVisible,
-                            awaitingGrant: self.floatingBar.model.search.awaitingGrant
+                            awaitingGrant: self.floatingBar.model.search.awaitingGrant,
+                            organizerBusy: self.organizer.busy
                           ) else { return }
                     self.dismissPanel()
                 }
@@ -1815,6 +1914,25 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
+    private func toggleVisibilityFromSearch(_ entry: MenuEntry) {
+        guard accessProvider() == .full else {
+            refreshAccess(reopenPanel: false)
+            floatingBar.model.showNotice(tr("需要完整授权才能调整图标分区。"), tone: .warning, duration: 2.0)
+            return
+        }
+        shortcutWait?.cancel()
+        shortcutWait = Task { [weak self] in
+            defer { self?.shortcutWait = nil }
+            let released = await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(700), pollInterval: .milliseconds(20)) {
+                NSEvent.modifierFlags.intersection([.command, .option, .control]).isEmpty
+            }
+            guard released, let self, !Task.isCancelled, self.panelDisplay != nil, self.conflict == nil,
+                  NSEvent.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return }
+            guard self.accessProvider() == .full else { self.refreshAccess(reopenPanel: false); return }
+            self.floatingBar.model.onMoveEntry?(entry, MenuSearch.toggledSection(for: entry.section))
+        }
+    }
+
     private func open(_ entry: MenuEntry, rightClick: Bool = false) {
         guard let display = panelDisplay else { return }
         guard access == accessProvider() else { refreshAccess(); return }
@@ -1822,12 +1940,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if rightClick {
                 shortcutWait?.cancel()
                 shortcutWait = Task { [weak self] in
-                    _ = await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(700), pollInterval: .milliseconds(20)) {
+                    defer { self?.shortcutWait = nil }
+                    let released = await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(700), pollInterval: .milliseconds(20)) {
                         NSEvent.modifierFlags.intersection([.command, .option, .control]).isEmpty
                     }
-                    guard let self, !Task.isCancelled, self.panelDisplay == display, self.conflict == nil else { return }
+                    guard released, let self, !Task.isCancelled, self.panelDisplay == display, self.conflict == nil,
+                          NSEvent.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return }
                     guard self.accessProvider() == .full else { self.refreshAccess(); return }
-                    self.shortcutWait = nil
                     self.openFromDrawer(entry, intent: MenuClickIntent(right: true), fromSearch: true)
                 }
             } else {
@@ -1940,6 +2059,34 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         case syncOrderOnly
         case refreshOrganizerAdopt
         case evaluateInlineSpace
+    }
+
+    enum DisplayRecoveryAction: Equatable {
+        case refreshOrganizer
+        case restoreForSettings(forceExpand: Bool)
+        case restoreBar(forceExpand: Bool)
+        case finishOnly
+    }
+
+    nonisolated static func displayRecoveryAction(
+        canRefreshInSettings: Bool,
+        organizerConfigured: Bool,
+        hasRestorableKeys: Bool,
+        topologyChanged: Bool,
+        menuOpen: Bool,
+        pressedMouseButtons: Int
+    ) -> DisplayRecoveryAction {
+        if canRefreshInSettings {
+            if topologyChanged && organizerConfigured && !menuOpen && pressedMouseButtons == 0 {
+                return .restoreForSettings(forceExpand: true)
+            }
+            return .refreshOrganizer
+        }
+        guard organizerConfigured, (hasRestorableKeys || topologyChanged),
+              !menuOpen, pressedMouseButtons == 0 else {
+            return .finishOnly
+        }
+        return .restoreBar(forceExpand: topologyChanged)
     }
 
     static func canRefreshOrganizerInSettings(
@@ -2216,7 +2363,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         environmentCheck = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
-            let (full, ends) = await Task.detached(priority: .utility) {
+            guard let (full, ends) = await AX.runOffMain(timeout: .seconds(2), {
                 let windows = pause ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                     kCGNullWindowID) as? [[String: Any]] ?? [] : []
                 var full = Set<String>()
@@ -2226,7 +2373,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     if let pid { ends[display.id] = MenuReader.menuEnd(pid: pid, region: display.quartzBar(primaryTop: primary.frame.maxY)) }
                 }
                 return (full, ends)
-            }.value
+            }) else { return }
             guard let self, !Task.isCancelled else { return }
             self.fullScreenDisplays = full
             self.menuEnds = ends
@@ -2545,6 +2692,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
+    nonisolated static func shouldTerminateAfterRelaunch(launched: Bool, error: Error?) -> Bool {
+        launched && error == nil
+    }
+
     func relaunchSelf() {
         let bundleURL = Bundle.main.bundleURL
         guard bundleURL.pathExtension == "app" else { return }
@@ -2552,8 +2703,22 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         AppLaunch.releaseAllLocks()
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { [weak self] app, error in
+            DispatchQueue.main.async {
+                if Self.shouldTerminateAfterRelaunch(launched: app != nil, error: error) {
+                    NSApp.terminate(nil)
+                } else {
+                    _ = AppLaunch.consumePendingRelaunch()
+                    _ = AppLaunch.current().claimInstance()
+                    self?.diagnostics.log(
+                        level: .warning,
+                        category: "lifecycle",
+                        event: "relaunch_failed",
+                        fields: error.map { DiagnosticRedactor.errorFields($0) } ?? [:]
+                    )
+                    ModaHUD.shared.show(message: tr("重启失败，请手动重新打开 modaBar。"), tone: .warning, duration: 2.5)
+                }
+            }
         }
     }
 

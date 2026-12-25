@@ -32,8 +32,12 @@ enum SearchReturnAction: Equatable {
     case openContextMenu
     case toggleVisibility
 
+    static func shouldConsumeKeyEvent(keyCode: UInt16) -> Bool {
+        keyCode == 36 || keyCode == 76
+    }
+
     static func resolve(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> SearchReturnAction? {
-        guard keyCode == 36 || keyCode == 76 else { return nil }
+        guard shouldConsumeKeyEvent(keyCode: keyCode) else { return nil }
         switch modifiers.intersection([.command, .option, .control]) {
         case []: return .openLeftClick
         case .command: return .openContextMenu

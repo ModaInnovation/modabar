@@ -34,8 +34,13 @@ final class PresentationCoordinator: ObservableObject {
         }
     }
 
-    static func shouldDismissOnOutsideClick(pinned: Bool, contextMenuVisible: Bool, awaitingGrant: Bool) -> Bool {
-        !pinned && !contextMenuVisible && !awaitingGrant
+    static func shouldDismissOnOutsideClick(
+        pinned: Bool,
+        contextMenuVisible: Bool,
+        awaitingGrant: Bool,
+        organizerBusy: Bool = false
+    ) -> Bool {
+        !pinned && !contextMenuVisible && !awaitingGrant && !organizerBusy
     }
 
     func setPresentation(_ next: BarPresentation) {

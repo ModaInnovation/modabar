@@ -48,7 +48,7 @@ final class PreferencesStore: ObservableObject {
         }
     }
 
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
 
     @Published var delay: Int {
         didSet {
@@ -233,15 +233,15 @@ final class PreferencesStore: ObservableObject {
 
     @discardableResult
     func migrateLegacyLayoutsIfNeeded() -> Bool {
-        let legacyPrev = cleanAndLoadLegacy(Keys.legacyPreviousLayout)
-        let legacyOrig = cleanAndLoadLegacy(Keys.legacyOriginalLayout)
-        let legacyCheck = cleanAndLoadLegacy(Keys.legacyCheckpointLayout)
-        let legacyCur = cleanAndLoadLegacy(Keys.legacyIconLayout)
         guard !defaults.bool(forKey: Keys.topologyLayoutsMigrated) else { return false }
         if defaults.data(forKey: Keys.topologyLayouts) != nil {
             defaults.set(true, forKey: Keys.topologyLayoutsMigrated)
             return false
         }
+        let legacyPrev = cleanAndLoadLegacy(Keys.legacyPreviousLayout)
+        let legacyOrig = cleanAndLoadLegacy(Keys.legacyOriginalLayout)
+        let legacyCheck = cleanAndLoadLegacy(Keys.legacyCheckpointLayout)
+        let legacyCur = cleanAndLoadLegacy(Keys.legacyIconLayout)
         let resolvedCurrent = legacyCur ?? legacyPrev ?? legacyOrig
         guard resolvedCurrent != nil || legacyPrev != nil || legacyOrig != nil || legacyCheck != nil else {
             return false
