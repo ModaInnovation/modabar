@@ -274,6 +274,8 @@ private struct GeneralSettings: View {
                 ModaLanguageRow(symbol: "globe")
             }
 
+            MenuBarSpacingSection(spacing: bar.spacing, relaunch: bar.relaunchSelf)
+
             ModaDiagnosticsSection(
                 config: DiagnosticsCenter.feedbackConfig,
                 center: bar.diagnostics.center,
@@ -283,5 +285,54 @@ private struct GeneralSettings: View {
             )
         }
         .onAppear { bar.refreshPermissions() }
+    }
+}
+
+private struct MenuBarSpacingSection: View {
+    @ObservedObject var spacing: MenuBarSpacingController
+    let relaunch: () -> Void
+
+    var body: some View {
+        ModaSettingsSection(tr("菜单栏图标间距")) {
+            VStack(alignment: .leading, spacing: 0) {
+                ModaSettingRow(tr("间距预设"), "arrow.left.and.right") {
+                    ModaSegmentedPicker(
+                        tr("间距预设"),
+                        selection: Binding(
+                            get: { spacing.selectedPreset ?? .systemDefault },
+                            set: { spacing.apply($0) }
+                        ),
+                        options: MenuBarSpacingPreset.allCases
+                    ) { $0.title }
+                }
+                if spacing.isCustomOverride {
+                    Text(tr("当前使用自定义系统间距值"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ModaTheme.quiet)
+                        .padding(.leading, 35)
+                        .padding(.bottom, 8)
+                }
+                ModaSettingsDivider()
+                HStack(alignment: .center, spacing: 10) {
+                    Text(tr("macOS 会在新启动或重启的应用中生效；正在运行的应用需重新打开后应用新间距。"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(ModaTheme.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button(tr("恢复系统默认")) {
+                        spacing.resetToSystemDefault()
+                    }
+                    .buttonStyle(ActionStyle())
+                    .disabled(spacing.isSystemDefault)
+                    if spacing.hasPendingChanges && Bundle.main.bundleURL.pathExtension == "app" {
+                        Button(tr("重启 modaBar"), action: relaunch)
+                            .buttonStyle(ActionStyle(prominent: true))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+        .onAppear { spacing.refresh() }
     }
 }

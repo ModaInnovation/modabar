@@ -220,6 +220,7 @@ struct DiagnosticsTests {
                 ]
             )
         }
+        log.flush()
 
         let fm = FileManager.default
         let activeURL = dir.appendingPathComponent("modabar.log")

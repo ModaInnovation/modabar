@@ -70,21 +70,34 @@ final class SystemOverflow {
     private var opened: CGRect?
 
     func reveal(in region: CGRect) async -> Bool {
-        guard !Task.isCancelled, MenuAccess.current() == .full,
-              let control = MenuReader.overflow(in: region) else { return false }
-        if control.overflowExpanded { return true }
-        guard control.activate() else { return false }
+        guard !Task.isCancelled, MenuAccess.current() == .full else { return false }
+        let result = await AX.runOffMain(timeout: .milliseconds(700)) { () -> (expanded: Bool, activated: Bool)? in
+            guard let control = MenuReader.overflow(in: region) else { return nil }
+            if control.overflowExpanded { return (true, false) }
+            return (false, control.activate(timeout: 0.45))
+        } ?? nil
+        guard let result else { return false }
+        if result.expanded { return true }
+        guard result.activated else { return false }
         opened = region
         try? await Task.sleep(for: .milliseconds(230))
-        return !Task.isCancelled && MenuReader.overflow(in: region)?.overflowExpanded == true
+        guard !Task.isCancelled else { return false }
+        return await AX.runOffMain(timeout: .milliseconds(500)) {
+            MenuReader.overflow(in: region)?.overflowExpanded == true
+        } == true
     }
 
     func restore() {
         guard let region = opened else { return }
         opened = nil
-        guard MenuAccess.current() == .full, let control = MenuReader.overflow(in: region),
-              control.overflowExpanded else { return }
-        _ = control.activate()
+        guard MenuAccess.current() == .full else { return }
+        Task.detached(priority: .utility) {
+            guard MenuAccess.current() == .full else { return }
+            _ = await AX.runOffMain(timeout: .milliseconds(700)) {
+                guard let control = MenuReader.overflow(in: region), control.overflowExpanded else { return }
+                _ = control.activate(timeout: 0.45)
+            }
+        }
     }
 }
 
@@ -230,7 +243,7 @@ enum MenuClick {
         guard region.contains(point) else { return MenuClickOutcome(sent: false, failureReason: "outsideRegion") }
         guard MenuAccess.current() == .full else { return MenuClickOutcome(sent: false, failureReason: "accessDenied") }
         let tracking = MenuTracking(pid: item.pid, region: region)
-        var check = await Task.detached(priority: .userInitiated) { item.verifyTarget(at: point) }.value
+        var check = await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) ?? .hitTestFailed(AXError.cannotComplete.rawValue)
         if waitForTarget, check != .matched, check.isTransientForOverflow {
             let deadline = ProcessInfo.processInfo.systemUptime + 0.36
             while !Task.isCancelled
@@ -246,7 +259,7 @@ enum MenuClick {
                 guard NSEvent.pressedMouseButtons == 0, !NSEvent.modifierFlags.contains(.command) else {
                     return MenuClickOutcome(sent: false, failureReason: "cgEventRejected")
                 }
-                check = await Task.detached(priority: .userInitiated) { item.verifyTarget(at: point) }.value
+                check = await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) ?? .hitTestFailed(AXError.cannotComplete.rawValue)
                 if check == .matched || !check.isTransientForOverflow { break }
             }
         }

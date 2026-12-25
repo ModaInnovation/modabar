@@ -96,6 +96,13 @@ struct LayoutEditor: View {
     private var toolbar: some View {
         HStack(spacing: 6) {
             IconStyleSegments(preferences: preferences)
+            Label(organizer.activeTopology.title, systemImage: organizer.activeTopology.symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(ModaTheme.quiet)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(ModaTheme.surfaceWell, in: RoundedRectangle(cornerRadius: ModaRadius.control, style: .continuous))
             Spacer(minLength: 8)
             if organizer.busy {
                 ProgressView().controlSize(.small)

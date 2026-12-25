@@ -15,6 +15,37 @@ final class PreferencesStore: ObservableObject {
         static let drawerLayouts = "drawerLayouts"
         static let compactGrids = "compactGrids"
         static let menuIconStyle = "menuIconStyle"
+        static let legacyIconLayout = "iconLayout.v1"
+        static let legacyPreviousLayout = "previousLayout.v1"
+        static let legacyOriginalLayout = "originalLayout.v1"
+        static let legacyCheckpointLayout = "confirmedLayout.v1"
+        static let topologyLayouts = "iconLayoutsByTopology.v1"
+        static let topologyPreviousLayouts = "previousLayoutsByTopology.v1"
+        static let topologyOriginalLayouts = "originalLayoutsByTopology.v1"
+        static let topologyCheckpointLayouts = "confirmedLayoutsByTopology.v1"
+        static let topologyLayoutsMigrated = "iconLayoutsByTopology.migrated.v1"
+    }
+
+    enum LayoutSlot {
+        case current, previous, original, checkpoint
+
+        var topologyKey: String {
+            switch self {
+            case .current: Keys.topologyLayouts
+            case .previous: Keys.topologyPreviousLayouts
+            case .original: Keys.topologyOriginalLayouts
+            case .checkpoint: Keys.topologyCheckpointLayouts
+            }
+        }
+
+        var legacyKey: String {
+            switch self {
+            case .current: Keys.legacyIconLayout
+            case .previous: Keys.legacyPreviousLayout
+            case .original: Keys.legacyOriginalLayout
+            case .checkpoint: Keys.legacyCheckpointLayout
+            }
+        }
     }
 
     private let defaults: UserDefaults
@@ -46,6 +77,7 @@ final class PreferencesStore: ObservableObject {
         didSet {
             guard leaveDelay != oldValue else { return }
             defaults.set(leaveDelay, forKey: Keys.leaveDelay)
+            onLeaveDelayChanged?()
         }
     }
 
@@ -79,6 +111,7 @@ final class PreferencesStore: ObservableObject {
 
     var onDelayChanged: (() -> Void)?
     var onHoverChanged: (() -> Void)?
+    var onLeaveDelayChanged: (() -> Void)?
     var onPauseFullScreenChanged: (() -> Void)?
     var onIconStyleChanged: ((MenuIconStyle) -> Void)?
     var onModeChanged: ((String, RevealMode) -> Void)?
@@ -166,5 +199,83 @@ final class PreferencesStore: ObservableObject {
             defaults.set(encoded, forKey: Keys.hoverOptions)
         }
         onHoverSettingsChanged?(displayID, options)
+    }
+
+    private func cleanAndLoadLegacy(_ key: String) -> IconLayout? {
+        guard let data = defaults.data(forKey: key),
+              let saved = try? JSONDecoder().decode(IconLayout.self, from: data) else { return nil }
+        var cleaned = saved
+        cleaned.removeTransientItems()
+        if cleaned != saved, let encoded = try? JSONEncoder().encode(cleaned) {
+            defaults.set(encoded, forKey: key)
+        }
+        return cleaned
+    }
+
+    private func loadTopologyMap(_ key: String) -> TopologyLayouts {
+        guard let data = defaults.data(forKey: key),
+              let saved = try? JSONDecoder().decode(TopologyLayouts.self, from: data) else {
+            return TopologyLayouts()
+        }
+        var cleaned = saved
+        cleaned.removeTransientItems()
+        if cleaned != saved, let encoded = try? JSONEncoder().encode(cleaned) {
+            defaults.set(encoded, forKey: key)
+        }
+        return cleaned
+    }
+
+    private func writeTopologyMap(_ map: TopologyLayouts, forKey key: String) {
+        if let encoded = try? JSONEncoder().encode(map) {
+            defaults.set(encoded, forKey: key)
+        }
+    }
+
+    @discardableResult
+    func migrateLegacyLayoutsIfNeeded() -> Bool {
+        let legacyPrev = cleanAndLoadLegacy(Keys.legacyPreviousLayout)
+        let legacyOrig = cleanAndLoadLegacy(Keys.legacyOriginalLayout)
+        let legacyCheck = cleanAndLoadLegacy(Keys.legacyCheckpointLayout)
+        let legacyCur = cleanAndLoadLegacy(Keys.legacyIconLayout)
+        guard !defaults.bool(forKey: Keys.topologyLayoutsMigrated) else { return false }
+        if defaults.data(forKey: Keys.topologyLayouts) != nil {
+            defaults.set(true, forKey: Keys.topologyLayoutsMigrated)
+            return false
+        }
+        let resolvedCurrent = legacyCur ?? legacyPrev ?? legacyOrig
+        guard resolvedCurrent != nil || legacyPrev != nil || legacyOrig != nil || legacyCheck != nil else {
+            return false
+        }
+        func seed(_ layout: IconLayout?, into slot: LayoutSlot) {
+            guard let layout else { return }
+            var map = TopologyLayouts()
+            for topology in DisplayTopology.allCases { map[topology] = layout }
+            writeTopologyMap(map, forKey: slot.topologyKey)
+        }
+        seed(resolvedCurrent, into: .current)
+        seed(legacyPrev, into: .previous)
+        seed(legacyOrig, into: .original)
+        seed(legacyCheck, into: .checkpoint)
+        defaults.set(true, forKey: Keys.topologyLayoutsMigrated)
+        return true
+    }
+
+    func iconLayout(for topology: DisplayTopology, slot: LayoutSlot = .current) -> IconLayout? {
+        loadTopologyMap(slot.topologyKey)[topology]
+    }
+
+    func saveIconLayout(
+        _ layout: IconLayout,
+        for topology: DisplayTopology,
+        slot: LayoutSlot = .current,
+        mirrorLegacy: Bool = false
+    ) {
+        var map = loadTopologyMap(slot.topologyKey)
+        map[topology] = layout
+        writeTopologyMap(map, forKey: slot.topologyKey)
+        defaults.set(true, forKey: Keys.topologyLayoutsMigrated)
+        if mirrorLegacy, let encoded = try? JSONEncoder().encode(layout) {
+            defaults.set(encoded, forKey: slot.legacyKey)
+        }
     }
 }

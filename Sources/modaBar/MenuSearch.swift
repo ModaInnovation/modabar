@@ -27,6 +27,22 @@ enum SearchPanelLayout {
     static let fixedHeight = fieldHeight + footerHeight + 2 * inset + 2
 }
 
+enum SearchReturnAction: Equatable {
+    case openLeftClick
+    case openContextMenu
+    case toggleVisibility
+
+    static func resolve(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> SearchReturnAction? {
+        guard keyCode == 36 || keyCode == 76 else { return nil }
+        switch modifiers.intersection([.command, .option, .control]) {
+        case []: return .openLeftClick
+        case .command: return .openContextMenu
+        case .option: return .toggleVisibility
+        default: return nil
+        }
+    }
+}
+
 @MainActor
 final class MenuSearch: ObservableObject {
     struct Choice: Identifiable {
@@ -53,6 +69,7 @@ final class MenuSearch: ObservableObject {
     @Published var guideHeight: CGFloat = 362
     var reload: (() -> Void)?
     var activate: ((MenuEntry) -> Void)?
+    var activateWithAction: ((MenuEntry, SearchReturnAction) -> Void)?
     var dismiss: (() -> Void)?
     var permission: (() -> Void)?
     var refreshAccess: (() -> Void)?
@@ -125,10 +142,22 @@ final class MenuSearch: ObservableObject {
         selected = (selected + count + offset) % count
     }
 
-    func choose() {
-        guard !showingGuide, !busy, message.isEmpty, isComposingText?() != true else { return }
+    static func toggledSection(for current: MenuSection) -> MenuSection {
+        current == .visible ? .drawer : .visible
+    }
+
+    @discardableResult
+    func choose(_ action: SearchReturnAction = .openLeftClick) -> Bool {
+        guard !showingGuide, !busy, message.isEmpty, isComposingText?() != true else { return false }
         let results = filtered
-        guard results.indices.contains(selected) else { return }
-        activate?(results[selected].entry)
+        guard results.indices.contains(selected) else { return false }
+        let entry = results[selected].entry
+        if let activateWithAction {
+            activateWithAction(entry, action)
+            return true
+        }
+        guard action == .openLeftClick else { return false }
+        activate?(entry)
+        return true
     }
 }

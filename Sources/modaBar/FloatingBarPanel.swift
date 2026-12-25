@@ -683,6 +683,12 @@ final class FloatingBarPanel: ModaFloatingPanel {
             switch self.model.mode {
             case .search:
                 switch event.keyCode {
+                case 36, 76:
+                    if let action = SearchReturnAction.resolve(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+                        _ = self.model.search.choose(action)
+                        return nil
+                    }
+                    return event
                 case 125: self.model.search.move(by: 1); return nil
                 case 126: self.model.search.move(by: -1); return nil
                 default: return event
@@ -1021,17 +1027,45 @@ private struct FloatingBarView: View {
                     Spacer()
                 }
                 if !search.filtered.isEmpty {
-                    Button { search.choose() } label: {
-                        HStack(spacing: 6) {
-                            Text(tr("打开"))
-                            KeyCap(text: "↩", compact: true)
+                    let selectedEntry = search.filtered.indices.contains(search.selected)
+                        ? search.filtered[search.selected].entry
+                        : nil
+                    let canToggle = selectedEntry.map { $0.canMove && !$0.omitted } ?? false
+                    HStack(spacing: 8) {
+                        Button { search.choose(.openLeftClick) } label: {
+                            HStack(spacing: 4) {
+                                Text(tr("打开"))
+                                KeyCap(text: "↩", compact: true)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(ModaTheme.textPrimary)
+
+                        if search.access == .full {
+                            Button { search.choose(.openContextMenu) } label: {
+                                HStack(spacing: 4) {
+                                    Text(tr("右键"))
+                                    KeyCap(text: "⌘↩", compact: true)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(ModaTheme.textSecondary)
+
+                            Button { search.choose(.toggleVisibility) } label: {
+                                HStack(spacing: 4) {
+                                    Text(tr("切换区域"))
+                                    KeyCap(text: "⌥↩", compact: true)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(ModaTheme.textSecondary)
+                            .disabled(!canToggle)
+                            .opacity(canToggle ? 1 : 0.45)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(ModaTheme.textPrimary)
                 }
             }
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 11.5, weight: .medium))
             .padding(.horizontal, 14)
             .frame(height: SearchPanelLayout.footerHeight)
         }
