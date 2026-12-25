@@ -84,6 +84,160 @@ struct DisplayTests {
         #expect(desktop.resolve(.inline, crowded: true) == .inline)
     }
 
+    @Test func hiddenDividerOverflowDoesNotForcePanelOnWideDisplayButKeepsRealCrowding() {
+        let external = Display(
+            id: "external-1", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 78, width: 1920, height: 972),
+            topInset: 0, rightArea: nil, leftArea: nil
+        )
+        let builtin = Display(
+            id: "builtin", name: "内建", builtIn: true,
+            frame: CGRect(x: -1280, y: 0, width: 1280, height: 832),
+            visibleFrame: CGRect(x: -1280, y: 0, width: 1280, height: 803),
+            topInset: 28,
+            rightArea: CGRect(x: -562, y: 803, width: 562, height: 29),
+            leftArea: CGRect(x: -1280, y: 803, width: 562, height: 29)
+        )
+        let element = AXUIElementCreateApplication(getpid())
+        let overflow = MenuEntry(
+            pid: getpid(), name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 380, y: 0, width: 20, height: 30),
+            element: element, isOverflow: true, inDrawer: true
+        )
+        var hidden = MenuEntry(
+            pid: getpid(), name: "Hidden", systemSymbol: nil,
+            frame: CGRect(x: 360, y: 0, width: 24, height: 30),
+            element: element, isOverflow: false, inDrawer: true,
+            key: "com.example.hidden/", canMove: true, obscured: true
+        )
+        hidden.alwaysHidden = true
+        let visibleA = MenuEntry(
+            pid: getpid(), name: "A", systemSymbol: nil,
+            frame: CGRect(x: 1500, y: 0, width: 24, height: 30),
+            element: element, isOverflow: false, inDrawer: false,
+            key: "com.example.a/", canMove: true
+        )
+        let visibleB = MenuEntry(
+            pid: getpid(), name: "B", systemSymbol: nil,
+            frame: CGRect(x: 1530, y: 0, width: 24, height: 30),
+            element: element, isOverflow: false, inDrawer: true,
+            key: "com.example.b/", canMove: true
+        )
+        // Wide external display with active hidden divider, overflow indicator near menuEnd, and only alwaysHidden obscured stays inline.
+        #expect(!external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden, visibleA, visibleB],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.b/": 1]
+        ))
+        // Non-alwaysHidden obscured item still triggers the panel even when hidden divider is active.
+        var obscuredVisible = visibleB
+        obscuredVisible.obscured = true
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden, visibleA, obscuredVisible],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.b/": 1]
+        ))
+        // (a) Missing baseline (nil) with hidden divider + overflow fails safe to panel.
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden, visibleA, visibleB],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: nil
+        ))
+        // (b) Movable system item dropped on narrow/notched display triggers panel.
+        let builtinOverflow = MenuEntry(
+            pid: getpid(), name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: -540, y: 248, width: 20, height: 29),
+            element: element, isOverflow: true, inDrawer: true
+        )
+        let builtinA = MenuEntry(
+            pid: getpid(), name: "A", systemSymbol: nil,
+            frame: CGRect(x: -200, y: 248, width: 24, height: 29),
+            element: element, isOverflow: false, inDrawer: false,
+            key: "com.example.a/", canMove: true
+        )
+        #expect(builtin.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [builtinOverflow, builtinA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.apple.controlcenter/wifi": 1]
+        ))
+        // (c) Multi-icon duplicate key dropped on narrow/notched display triggers panel.
+        let multiOne = MenuEntry(
+            pid: getpid(), name: "Multi", systemSymbol: nil,
+            frame: CGRect(x: -240, y: 248, width: 24, height: 29),
+            element: element, isOverflow: false, inDrawer: true,
+            key: "com.example.multi/", canMove: true
+        )
+        #expect(builtin.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [builtinOverflow, builtinA, multiOne],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.multi/": 2]
+        ))
+        // (e1) Wide external-1 with hiddenItems visible right of overflow does NOT self-lock when a running app disables its icon.
+        #expect(!external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden, visibleA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.disabled/": 1],
+            visibleHiddenDividerFrame: CGRect(x: 900, y: 0, width: 608, height: 30)
+        ))
+        // (e2) Wide external-1 with 608pt hiddenItems itself overflowed, but large slack left of overflow, does NOT self-lock.
+        let wideOverflow = MenuEntry(
+            pid: getpid(), name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 900, y: 0, width: 20, height: 30),
+            element: element, isOverflow: true, inDrawer: true
+        )
+        #expect(!external.needsPanel(
+            primaryTop: 1080, menuEnd: 550,
+            entries: [wideOverflow, hidden, visibleA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.disabled/": 1],
+            expectedItemWidths: ["com.example.disabled/": 32],
+            visibleHiddenDividerFrame: nil
+        ))
+        // Without menuEnd or visibleHiddenDividerFrame on non-notched display, stay conservative and trigger panel.
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [wideOverflow, hidden, visibleA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.disabled/": 1],
+            expectedItemWidths: ["com.example.disabled/": 32],
+            visibleHiddenDividerFrame: nil
+        ))
+        // (f) Narrow/notched builtin (562pt) with hiddenItems hidden behind overflow and minimal slack still triggers panel.
+        #expect(builtin.needsPanel(
+            primaryTop: 1080, menuEnd: nil,
+            entries: [builtinOverflow, builtinA],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: ["com.example.a/": 1, "com.example.b/": 1],
+            expectedItemWidths: ["com.example.b/": 28],
+            visibleHiddenDividerFrame: nil
+        ))
+        // Empty non-hidden items alongside overflow fails safe to panel.
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, hidden],
+            hasHiddenDivider: true,
+            expectedNonHiddenCounts: [:]
+        ))
+        // When hasHiddenDivider is false, existing overflow / obscured behavior is preserved.
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [overflow, visibleA],
+            hasHiddenDivider: false
+        ))
+        #expect(external.needsPanel(
+            primaryTop: 1080, menuEnd: 380,
+            entries: [hidden, visibleA],
+            hasHiddenDivider: false
+        ))
+    }
+
     @Test func mirrorAndCutoutUseGlobalCoordinates() {
         let screens = [desktop, notebook]
         let region = notebook.statusRegion(primaryTop: 1440)

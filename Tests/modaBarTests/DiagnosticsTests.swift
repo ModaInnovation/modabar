@@ -637,4 +637,61 @@ struct DiagnosticsTests {
         let stats = collector.finish(entries: [])
         #expect(stats.candidateApps == 1)
     }
+
+    @Test func screenChangeTriggerAndSpaceSwitchLogGating() {
+        let primary = Display(
+            id: "external-1", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 78, width: 1920, height: 972),
+            topInset: 0, rightArea: nil, leftArea: nil
+        )
+        let primaryAutoHidden = Display(
+            id: "external-1", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            topInset: 0, rightArea: nil, leftArea: nil
+        )
+        let resized = Display(
+            id: "external-1", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+            visibleFrame: CGRect(x: 0, y: 0, width: 2560, height: 1410),
+            topInset: 0, rightArea: nil, leftArea: nil
+        )
+        let builtin = Display(
+            id: "builtin", name: "内建", builtIn: true,
+            frame: CGRect(x: -1280, y: 0, width: 1280, height: 832),
+            visibleFrame: CGRect(x: -1280, y: 0, width: 1280, height: 803),
+            topInset: 28, rightArea: nil, leftArea: nil
+        )
+
+        #expect(BarController.ScreenChangeTrigger(notificationName: NSWorkspace.didWakeNotification) == .wake)
+        #expect(BarController.ScreenChangeTrigger(notificationName: NSApplication.didChangeScreenParametersNotification) == .screenParameters)
+        #expect(BarController.ScreenChangeTrigger(notificationName: NSWorkspace.activeSpaceDidChangeNotification) == .activeSpace)
+        #expect(BarController.ScreenChangeTrigger(notificationName: nil) == .unknown)
+
+        // Active space switches with unchanged topology (or visibleFrame-only change) are suppressed.
+        #expect(!BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primary]))
+        #expect(!BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primaryAutoHidden]))
+
+        let primaryWithCutout = Display(
+            id: "external-1", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 78, width: 1920, height: 972),
+            topInset: 28, rightArea: nil, leftArea: nil
+        )
+        // Active space switches with topology changes (including cutout-only change) still log.
+        #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primary, builtin]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [resized]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [builtin]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .activeSpace, previousDisplays: [primary], updatedDisplays: [primaryWithCutout]))
+
+        // Wake, screen parameter, and unknown notifications always log.
+        #expect(BarController.shouldLogScreenChanged(trigger: .wake, previousDisplays: [primary], updatedDisplays: [primary]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .screenParameters, previousDisplays: [primary], updatedDisplays: [primary]))
+        #expect(BarController.shouldLogScreenChanged(trigger: .unknown, previousDisplays: [primary], updatedDisplays: [primary]))
+
+        for key in ["source", "displays", "wasFolded"] {
+            #expect(!DiagnosticRedactor.isSensitiveKey(key), "Unexpectedly sensitive key: \(key)")
+        }
+    }
 }

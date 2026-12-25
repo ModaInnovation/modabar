@@ -305,10 +305,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             DispatchQueue.main.async { self?.applicationsChanged() }
         }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
-            workspace.addObserver(self, selector: #selector(screenChanged), name: name, object: nil)
+            workspace.addObserver(self, selector: #selector(screenChanged(_:)), name: name, object: nil)
         }
         workspace.addObserver(self, selector: #selector(frontAppChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshPermissions),
             name: NSApplication.didBecomeActiveNotification, object: nil)
@@ -536,7 +536,43 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         foldTimer?.invalidate()
     }
 
-    @objc private func screenChanged() {
+    enum ScreenChangeTrigger: String, Equatable {
+        case wake
+        case screenParameters
+        case activeSpace
+        case unknown
+
+        nonisolated init(notificationName: Notification.Name?) {
+            switch notificationName {
+            case NSWorkspace.didWakeNotification:
+                self = .wake
+            case NSApplication.didChangeScreenParametersNotification:
+                self = .screenParameters
+            case NSWorkspace.activeSpaceDidChangeNotification:
+                self = .activeSpace
+            default:
+                self = .unknown
+            }
+        }
+    }
+
+    nonisolated static func hasDisplayTopologyChanged(previous: [Display], updated: [Display]) -> Bool {
+        guard previous.count == updated.count else { return true }
+        return zip(previous, updated).contains { old, new in
+            old.id != new.id || old.frame != new.frame || old.hasCutout != new.hasCutout
+        }
+    }
+
+    nonisolated static func shouldLogScreenChanged(
+        trigger: ScreenChangeTrigger,
+        previousDisplays: [Display],
+        updatedDisplays: [Display]
+    ) -> Bool {
+        guard trigger == .activeSpace else { return true }
+        return hasDisplayTopologyChanged(previous: previousDisplays, updated: updatedDisplays)
+    }
+
+    @objc private func screenChanged(_ notification: Notification) {
         shortcutWait?.cancel()
         let updated = Display.current()
         guard !updated.isEmpty else { return }
@@ -549,12 +585,20 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if !keepGuide && (panelDisplay != nil || presentation.showsAll) { collapse() }
         if let active { coordinator.setPresentation(.inline(updated.first { $0.id == active } ?? updated.first)) }
         let wasFolded = folded
+        let previousDisplays = displays
+        let trigger = ScreenChangeTrigger(notificationName: notification.name)
         displays = updated
-        diagnostics.log(
-            category: "display",
-            event: "screen_changed",
-            fields: ["displays": String(updated.count), "wasFolded": String(wasFolded)]
-        )
+        if Self.shouldLogScreenChanged(trigger: trigger, previousDisplays: previousDisplays, updatedDisplays: updated) {
+            diagnostics.log(
+                category: "display",
+                event: "screen_changed",
+                fields: [
+                    "source": trigger.rawValue,
+                    "displays": String(updated.count),
+                    "wasFolded": String(wasFolded),
+                ]
+            )
+        }
         settingsScreen = settings?.screen?.frame
         guard conflict == nil else { return }
         strip.prepare(displays: updated)
@@ -609,18 +653,60 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let region = display.quartzBar(primaryTop: top)
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let boundary = display.anchorX(self.strip.markerFrame, displays: self.displays)
-            let (end, items) = await Task.detached(priority: .userInitiated) {
+            let (end, items, scanStats) = await Task.detached(priority: .userInitiated) {
                 let end = automatic ? pid.flatMap { MenuReader.menuEnd(pid: $0, region: region) } : nil
+                var capturedStats: MenuScanStats?
                 let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full) { stats in
+                    capturedStats = stats
                     DiagnosticsCenter.shared.recordScan(stats, source: "evaluateSpace")
                 }
-                return (end, items)
+                return (end, items, capturedStats)
             }.value
             guard !Task.isCancelled, self.inlineDisplay == display, let items, !items.isEmpty, MenuAccess.current() == .full,
                   !self.folded, self.panelDisplay == nil, !self.organizer.busy, !self.menuIsOpen() else { return }
-            self.repository.update(entries: self.organizer.layout.resolved(items), includesHidden: false)
+            let resolved = self.organizer.layout.resolved(items)
+            let priorEntries = self.repository.entries
+            if RestoreDecision.canUpdateCacheFromInlineScan(
+                items,
+                channel: scanStats?.channel,
+                isModern: StatusStrip.isModern
+            ) {
+                self.repository.update(entries: resolved, includesHidden: false)
+            }
             guard automatic else { return }
-            if display.needsPanel(primaryTop: top, menuEnd: end, entries: items) {
+            let hasHiddenDivider = self.strip.hasExpandedHiddenDivider
+            let expectedCounts: [String: Int]?
+            let expectedWidths: [String: CGFloat]
+            let visibleHiddenDividerFrame: CGRect?
+            if hasHiddenDivider && resolved.contains(where: \.isOverflow) {
+                let runningBundles = Set(NSWorkspace.shared.runningApplications.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier })
+                expectedCounts = RestoreDecision.expectedNonHiddenCounts(
+                    knownEntries: priorEntries,
+                    layout: self.organizer.layout,
+                    runningBundles: runningBundles
+                )
+                var widths: [String: CGFloat] = [:]
+                for entry in priorEntries where !entry.isOverflow && !entry.alwaysHidden && !entry.key.isEmpty && entry.frame.width > 0 {
+                    widths[entry.key] = max(widths[entry.key] ?? 0, entry.frame.width)
+                }
+                expectedWidths = widths
+                visibleHiddenDividerFrame = self.organizer.configured
+                    ? self.strip.rightmostVisibleHiddenFrame(on: display, primaryTop: top)
+                    : nil
+            } else {
+                expectedCounts = [:]
+                expectedWidths = [:]
+                visibleHiddenDividerFrame = nil
+            }
+            if display.needsPanel(
+                primaryTop: top,
+                menuEnd: end,
+                entries: resolved,
+                hasHiddenDivider: hasHiddenDivider,
+                expectedNonHiddenCounts: expectedCounts,
+                expectedItemWidths: expectedWidths,
+                visibleHiddenDividerFrame: visibleHiddenDividerFrame
+            ) {
                 self.crowded.insert(display.id)
                 self.showDrawer(on: display)
             } else { self.crowded.remove(display.id) }

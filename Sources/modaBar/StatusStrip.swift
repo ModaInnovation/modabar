@@ -37,44 +37,231 @@ final class StatusStrip: NSObject {
             .min { $0.frame.minX < $1.frame.minX }?
             .occlusionState.contains(.visible) == true
     }
+    var hasExpandedHiddenDivider: Bool {
+        Self.isModern && !folded && !showingAll && !hiddenItems.isEmpty
+    }
+
+    func rightmostVisibleHiddenFrame(on display: Display, primaryTop: CGFloat) -> CGRect? {
+        hiddenItems.compactMap { item -> CGRect? in
+            guard let window = item.button?.window,
+                  !Self.isModern || window.occlusionState.contains(.visible),
+                  !window.frame.isEmpty,
+                  window.frame.intersects(display.menuRegion) else { return nil }
+            return CGRect(
+                x: window.frame.minX,
+                y: primaryTop - window.frame.maxY,
+                width: window.frame.width,
+                height: window.frame.height
+            )
+        }.max { $0.minX < $1.minX }
+    }
 
     func prepare(displays: [Display]) {
         let previousVisibility = StatusStripVisibility(folded: folded, showingAll: showingAll)
         let next = DividerPlan(displays: displays, modern: Self.isModern)
         guard next != plan else { return }
         plan = next
+        let isColdStart = anchor == nil && items.isEmpty
         let count = next.count + 1
         if items.count > count {
-            for item in items.dropFirst(count) { NSStatusBar.system.removeStatusItem(item) }
-            items.removeLast(items.count - count)
+            let anchorIndex = items.firstIndex(where: { $0 === anchor })
+            let markerIndex = items.firstIndex(where: { $0 === marker })
+            let toRemove = Self.indicesToRemove(
+                count: items.count,
+                targetCount: count,
+                anchorIndex: anchorIndex,
+                markerIndex: markerIndex
+            )
+            for index in toRemove {
+                NSStatusBar.system.removeStatusItem(items.remove(at: index))
+            }
         }
-        while items.count < count {
-            let index = items.count
-            let name = "modaBar.\(index)"
+        if items.count < count {
+            let existingNames = Set(items.compactMap(\.autosaveName))
+            let newNames = Self.nextAvailableNames(
+                existingNames: existingNames,
+                targetCount: existingNames.count + (count - items.count)
+            )
+            let anchorName = anchor?.autosaveName
+            let markerName = (marker !== anchor ? marker?.autosaveName : nil)
+            var existingPositions: [String: Double] = [:]
+            var lookupNames = Set(newNames)
+            lookupNames.insert("modaBar.0")
+            if let anchorName, !anchorName.isEmpty { lookupNames.insert(anchorName) }
+            if let markerName, !markerName.isEmpty { lookupNames.insert(markerName) }
+            for name in lookupNames {
+                let key = "NSStatusItem Preferred Position " + name
+                if let number = UserDefaults.standard.object(forKey: key) as? NSNumber {
+                    existingPositions[name] = number.doubleValue
+                }
+            }
+            let positionUpdates = Self.resolvePositionsForAddedNames(
+                newNames,
+                isColdStart: isColdStart,
+                anchorName: anchorName,
+                markerName: markerName,
+                existingPositions: existingPositions,
+                defaultBase: Double(displays.contains(where: \.hasCutout) ? 278 : 405)
+            )
+            for name in newNames {
+                let key = "NSStatusItem Preferred Position " + name
+                if let pos = positionUpdates[name] {
+                    UserDefaults.standard.set(pos, forKey: key)
+                }
+                let item = NSStatusBar.system.statusItem(withLength: name == "modaBar.0" ? 16 : 2)
+                item.autosaveName = name
+                item.isVisible = true
+                if let button = item.button {
+                    button.target = self
+                    button.action = #selector(click)
+                    button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+                    button.setAccessibilityIdentifier(name)
+                }
+                items.append(item)
+            }
+        }
+        // 用户可能调过次序，换屏或缩减项数时沿用原来的入口。
+        let names = items.map { $0.autosaveName ?? "" }
+        let anchorIndex = items.firstIndex(where: { $0 === anchor })
+        let markerIndex = items.firstIndex(where: { $0 === marker })
+        var preferredPositions: [String: Double] = [:]
+        for name in names where !name.isEmpty {
             let key = "NSStatusItem Preferred Position " + name
-            if UserDefaults.standard.object(forKey: key) == nil {
-                // 只写本应用首次放置的参考位置。后续 ⌘ 拖动由系统保存。
-                let initial = UserDefaults.standard.object(forKey: "NSStatusItem Preferred Position modaBar.0") as? Int
-                    ?? (displays.contains(where: \.hasCutout) ? 278 : 405)
-                UserDefaults.standard.set(initial + index, forKey: key)
+            if let number = UserDefaults.standard.object(forKey: key) as? NSNumber {
+                preferredPositions[name] = number.doubleValue
             }
-            let item = NSStatusBar.system.statusItem(withLength: index == 0 ? 16 : 2)
-            item.autosaveName = name
-            item.isVisible = true
-            if let button = item.button {
-                button.target = self
-                button.action = #selector(click)
-                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-                button.setAccessibilityIdentifier(name)
-            }
-            items.append(item)
         }
-        // 用户可能调过次序，换屏时沿用原来的入口。
-        if !items.contains(where: { $0 === anchor }) { anchor = items.first }
-        marker = items.last { $0 !== anchor }
+        let selection = Self.selectAnchorAndMarker(
+            names: names,
+            currentAnchorIndex: anchorIndex,
+            currentMarkerIndex: markerIndex,
+            preferredPositions: preferredPositions
+        )
+        anchor = selection.anchorIndex.map { items[$0] }
+        marker = selection.markerIndex.map { items[$0] }
         folded = previousVisibility.folded
         showingAll = previousVisibility.showingAll
         draw()
+    }
+
+    nonisolated static func indicesToRemove(
+        count itemCount: Int,
+        targetCount: Int,
+        anchorIndex: Int?,
+        markerIndex: Int?
+    ) -> [Int] {
+        guard itemCount > targetCount else { return [] }
+        let needed = itemCount - max(0, targetCount)
+        var removed: [Int] = []
+        for index in stride(from: itemCount - 1, through: 0, by: -1) {
+            guard removed.count < needed else { break }
+            if index == anchorIndex || index == markerIndex { continue }
+            removed.append(index)
+        }
+        if removed.count < needed, let markerIndex, (0..<itemCount).contains(markerIndex), markerIndex != anchorIndex {
+            removed.append(markerIndex)
+        }
+        if removed.count < needed, let anchorIndex, (0..<itemCount).contains(anchorIndex) {
+            removed.append(anchorIndex)
+        }
+        return removed.sorted(by: >)
+    }
+
+    nonisolated static func nextAvailableNames(
+        existingNames: Set<String>,
+        targetCount: Int,
+        prefix: String = "modaBar."
+    ) -> [String] {
+        guard existingNames.count < targetCount else { return [] }
+        var names: [String] = []
+        var slot = 0
+        while existingNames.count + names.count < targetCount {
+            let candidate = "\(prefix)\(slot)"
+            if !existingNames.contains(candidate) {
+                names.append(candidate)
+            }
+            slot += 1
+        }
+        return names
+    }
+
+    nonisolated static func resolvePositionsForAddedNames(
+        _ newNames: [String],
+        isColdStart: Bool,
+        anchorName: String?,
+        markerName: String?,
+        existingPositions: [String: Double],
+        defaultBase: Double
+    ) -> [String: Double] {
+        guard !newNames.isEmpty else { return [:] }
+        var updates: [String: Double] = [:]
+        if isColdStart {
+            let base = existingPositions["modaBar.0"] ?? defaultBase
+            for (offset, name) in newNames.enumerated() {
+                guard existingPositions[name] == nil else { continue }
+                let slotIndex = Int(name.split(separator: ".").last ?? "") ?? offset
+                updates[name] = base + Double(slotIndex)
+            }
+            return updates
+        }
+        // 已初始化状态栏增项时以当前 anchor/marker 为基准；Preferred Position 越小越靠右，
+        // 填充槽位必须严格落在 (anchorPos, markerPos) 内，否则会顶出 < 或被 syncOrder() 劫持。
+        let anchorPos = anchorName.flatMap { existingPositions[$0] } ?? defaultBase
+        let rawMarkerPos = (markerName != nil && markerName != anchorName)
+            ? markerName.flatMap { existingPositions[$0] }
+            : nil
+        let validMarkerPos = rawMarkerPos.flatMap { $0 > anchorPos ? $0 : nil }
+        let total = newNames.count
+        for (index, name) in newNames.enumerated() {
+            if let existing = existingPositions[name] {
+                let insideLower = existing > anchorPos
+                let insideUpper = validMarkerPos.map { existing < $0 } ?? true
+                if insideLower && insideUpper { continue }
+            }
+            if let markerPos = validMarkerPos {
+                updates[name] = anchorPos + (markerPos - anchorPos) * Double(index + 1) / Double(total + 1)
+            } else {
+                updates[name] = anchorPos + Double(index + 1)
+            }
+        }
+        return updates
+    }
+
+    nonisolated static func selectAnchorAndMarker(
+        names: [String],
+        currentAnchorIndex: Int?,
+        currentMarkerIndex: Int?,
+        preferredPositions: [String: Double]
+    ) -> (anchorIndex: Int?, markerIndex: Int?) {
+        guard !names.isEmpty else { return (nil, nil) }
+        let resolvedAnchor: Int
+        if let currentAnchorIndex, names.indices.contains(currentAnchorIndex) {
+            resolvedAnchor = currentAnchorIndex
+        } else {
+            // NSStatusItem Preferred Position 越小越靠右，优先选最右端作为展开入口。
+            resolvedAnchor = names.indices.min { lhs, rhs in
+                switch (preferredPositions[names[lhs]], preferredPositions[names[rhs]]) {
+                case (let l?, let r?): l == r ? lhs < rhs : l < r
+                case (_?, nil): true
+                case (nil, _?): false
+                case (nil, nil): lhs < rhs
+                }
+            } ?? 0
+        }
+        let resolvedMarker: Int?
+        if let currentMarkerIndex, names.indices.contains(currentMarkerIndex), currentMarkerIndex != resolvedAnchor {
+            resolvedMarker = currentMarkerIndex
+        } else {
+            resolvedMarker = names.indices.filter { $0 != resolvedAnchor }.max { lhs, rhs in
+                switch (preferredPositions[names[lhs]], preferredPositions[names[rhs]]) {
+                case (let l?, let r?): l == r ? lhs < rhs : l < r
+                case (_?, nil): false
+                case (nil, _?): true
+                case (nil, nil): lhs < rhs
+                }
+            }
+        }
+        return (resolvedAnchor, resolvedMarker)
     }
 
     func prepareHidden() {

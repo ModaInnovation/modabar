@@ -254,4 +254,91 @@ struct RestoreDecisionTests {
         #expect(updated)
         #expect(repository.entries.map(\.key) == [alpha.key])
     }
+
+    @Test
+    func inlineScanCacheGuardRespectsChannelAndOverflowAcrossMacOSVersions() {
+        let clean = [item(10, "com.example/one", .visible, x: 200)]
+        let obscured = [item(10, "com.example/one", .drawer, x: 100, obscured: true)]
+        let overflow = MenuEntry(
+            pid: 1, name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 80, y: 0, width: 20, height: 24),
+            element: AXUIElementCreateApplication(1), isOverflow: true, inDrawer: true
+        )
+
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan([], channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .denied, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .applicationFallback, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .windowList, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: nil, isModern: true))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .applicationFallback, isModern: false))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .windowList, isModern: false))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: nil, isModern: false))
+        #expect(RestoreDecision.canUpdateCacheFromInlineScan(clean, channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan([overflow] + clean, channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(obscured, channel: .menuBarAgent, isModern: true))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan([overflow] + clean, channel: .windowList, isModern: false))
+        #expect(!RestoreDecision.canUpdateCacheFromInlineScan(obscured, channel: .applicationFallback, isModern: false))
+    }
+
+    @Test
+    func expectedNonHiddenCountsHandlesBaselinesSystemItemsDuplicatesAndEmptyBundlePrefix() {
+        var layout = IconLayout()
+        layout.order = [
+            .visible: ["com.example.vis/", "com.example.disabled/", "/com.example.app"],
+            .drawer: ["com.example.drw/", "com.apple.controlcenter/wifi"],
+            .hidden: ["com.example.hid/"],
+        ]
+        let vis = item(10, "com.example.vis/", .visible, x: 500)
+        let drw1 = item(11, "com.example.drw/", .drawer, x: 420)
+        let drw2 = item(11, "com.example.drw/", .drawer, x: 390)
+        let hid = item(12, "com.example.hid/", .hidden, x: 300)
+        let emptyBundle = item(14, "/com.example.app", .visible, x: 540)
+        let movableSys = MenuEntry(
+            pid: 13, name: "Wi-Fi", systemSymbol: "wifi",
+            frame: CGRect(x: 580, y: 0, width: 24, height: 24),
+            element: AXUIElementCreateApplication(13), isOverflow: false, inDrawer: true,
+            key: "com.apple.controlcenter/wifi", isSystem: true, canMove: true
+        )
+        let fixedSys = MenuEntry(
+            pid: 13, name: "控制中心", systemSymbol: "switch.2",
+            frame: CGRect(x: 620, y: 0, width: 24, height: 24),
+            element: AXUIElementCreateApplication(13), isOverflow: false, inDrawer: false,
+            key: "com.apple.controlcenter/controlcenter", isSystem: true, canMove: false
+        )
+        let overflow = MenuEntry(
+            pid: 1, name: "更多图标", systemSymbol: "chevron.left.2",
+            frame: CGRect(x: 80, y: 0, width: 20, height: 24),
+            element: AXUIElementCreateApplication(1), isOverflow: true, inDrawer: true
+        )
+        let running: Set<String> = [
+            "com.example.vis", "com.example.drw", "com.example.hid",
+            "com.example.disabled", "com.example.app", "com.apple.controlcenter", "com.apple.MenuBarAgent",
+        ]
+
+        // Empty cache + empty layout returns nil (no reliable baseline).
+        #expect(RestoreDecision.expectedNonHiddenCounts(
+            knownEntries: [], layout: IconLayout(), runningBundles: running
+        ) == nil)
+        #expect(RestoreDecision.expectedNonHiddenCounts(
+            knownEntries: [overflow, hid], layout: IconLayout(), runningBundles: running
+        ) == nil)
+
+        // Complete cache keeps movable system items, counts duplicates, ignores fixed system items, empty bundle prefix, and stale layout keys.
+        #expect(RestoreDecision.expectedNonHiddenCounts(
+            knownEntries: [vis, drw1, drw2, hid, emptyBundle, movableSys, fixedSys],
+            layout: layout,
+            runningBundles: running
+        ) == ["com.example.vis/": 1, "com.example.drw/": 2, "com.apple.controlcenter/wifi": 1])
+
+        // Non-empty overflow-marked cache does NOT union historical layout keys (prevents dual-display supplement self-lock).
+        let truncated = [overflow, item(10, "com.example.vis/", .visible, x: 500, obscured: true)]
+        #expect(RestoreDecision.expectedNonHiddenCounts(
+            knownEntries: truncated, layout: layout, runningBundles: running
+        ) == ["com.example.vis/": 1])
+
+        // Empty cache with non-empty layout falls back to .visible/.drawer and excludes .hidden, system agents, and empty bundle prefix.
+        #expect(RestoreDecision.expectedNonHiddenCounts(
+            knownEntries: [], layout: layout, runningBundles: running
+        ) == ["com.example.vis/": 1, "com.example.drw/": 1, "com.example.disabled/": 1])
+    }
 }

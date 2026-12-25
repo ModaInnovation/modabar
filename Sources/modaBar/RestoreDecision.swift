@@ -22,6 +22,58 @@ enum RestoreDecision {
                                runningBundles: runningBundles).isEmpty
     }
 
+    private static func bundlePrefix(of key: String) -> String? {
+        key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init)
+    }
+
+    static func expectedNonHiddenCounts(
+        knownEntries: [MenuEntry],
+        layout: IconLayout,
+        runningBundles: Set<String>
+    ) -> [String: Int]? {
+        let hiddenKeys = Set(layout.keys(in: .hidden))
+        let cachedNonHidden = knownEntries.filter { !$0.isOverflow && !$0.alwaysHidden && !$0.key.isEmpty }
+        var counts: [String: Int] = [:]
+
+        if !cachedNonHidden.isEmpty {
+            for entry in cachedNonHidden {
+                guard !entry.isSystem || entry.canMove else { continue }
+                guard !hiddenKeys.contains(entry.key) else { continue }
+                guard let bundle = bundlePrefix(of: entry.key),
+                      !bundle.isEmpty,
+                      runningBundles.contains(bundle) else { continue }
+                counts[entry.key, default: 0] += 1
+            }
+            return counts
+        }
+
+        guard !layout.order.isEmpty else { return nil }
+        let systemAgents: Set<String> = ["com.apple.MenuBarAgent", "com.apple.controlcenter"]
+        for key in layout.keys(in: .visible) + layout.keys(in: .drawer) {
+            guard !key.isEmpty, !hiddenKeys.contains(key) else { continue }
+            guard let bundle = bundlePrefix(of: key),
+                  !bundle.isEmpty,
+                  !systemAgents.contains(bundle),
+                  runningBundles.contains(bundle) else { continue }
+            counts[key, default: 0] += 1
+        }
+        return counts
+    }
+
+    static func canUpdateCacheFromInlineScan(
+        _ entries: [MenuEntry],
+        channel: MenuScanChannel?,
+        isModern: Bool
+    ) -> Bool {
+        guard !entries.isEmpty, channel != .denied else { return false }
+        // macOS 27 正常走 MenuBarAgent，其他通道或未知来源可能漏掉全部系统项；macOS 15 则依赖它们读取图标。
+        if isModern && channel != .menuBarAgent { return false }
+        if entries.contains(where: { $0.isOverflow || $0.obscured }) { return false }
+        return true
+    }
+
     static func needsRestore(_ entries: [MenuEntry], knownEntries: [MenuEntry], layout: IconLayout,
                              owners: Set<pid_t>?, runningBundles: Set<String> = [],
                              stableCollapsed: Bool = false, forceExpand: Bool = false) -> Bool {
