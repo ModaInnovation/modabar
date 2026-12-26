@@ -108,9 +108,10 @@ final class InlineReveal {
 }
 
 @MainActor
-private final class InlineRow: NSView {
+final class InlineRow: NSView {
     private let icons: [(entry: MenuEntry, rect: CGRect, image: NSImage)]
     private let activate: (MenuEntry, MenuClickIntent) -> Void
+    private var pressed: (index: Int, right: Bool, modifiers: NSEvent.ModifierFlags)?
     var isEmpty: Bool { icons.isEmpty }
 
     init(region: CGRect, snapshot: DrawerSnapshot, activate: @escaping (MenuEntry, MenuClickIntent) -> Void) {
@@ -136,17 +137,31 @@ private final class InlineRow: NSView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { handle(event, right: false) }
-    override func rightMouseDown(with event: NSEvent) { handle(event, right: true) }
+    override func mouseDown(with event: NSEvent) { begin(event, right: false) }
+    override func rightMouseDown(with event: NSEvent) { begin(event, right: true) }
+    override func mouseUp(with event: NSEvent) { finish(event, right: false) }
+    override func rightMouseUp(with event: NSEvent) { finish(event, right: true) }
 
-    private func handle(_ event: NSEvent, right: Bool) {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { pressed = nil }
+    }
+
+    // 按下只记下命中的图标和修饰键，松开时再决定是否转交。主线程不再进入 eventTracking 等待。
+    private func begin(_ event: NSEvent, right: Bool) {
+        pressed = nil
         let point = convert(event.locationInWindow, from: nil)
         let revealed = layer?.mask?.presentation()?.frame ?? bounds
         guard revealed.contains(point), !event.modifierFlags.contains(.command),
-              let icon = icons.first(where: { $0.rect.contains(point) }) else { return }
-        let up: NSEvent.EventTypeMask = right ? .rightMouseUp : .leftMouseUp
-        guard let release = window?.nextEvent(matching: up, until: Date(timeIntervalSinceNow: 0.5), inMode: .eventTracking,
-                                              dequeue: true), icon.rect.contains(convert(release.locationInWindow, from: nil)) else { return }
-        activate(icon.entry, MenuClickIntent(right: right, modifiers: event.modifierFlags))
+              let index = icons.firstIndex(where: { $0.rect.contains(point) }) else { return }
+        pressed = (index, right, event.modifierFlags)
+    }
+
+    private func finish(_ event: NSEvent, right: Bool) {
+        guard let pressed, pressed.right == right else { return }
+        self.pressed = nil
+        let icon = icons[pressed.index]
+        guard icon.rect.contains(convert(event.locationInWindow, from: nil)) else { return }
+        activate(icon.entry, MenuClickIntent(right: pressed.right, modifiers: pressed.modifiers))
     }
 }
