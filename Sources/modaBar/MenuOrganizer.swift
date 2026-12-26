@@ -680,7 +680,10 @@ final class MenuOrganizer: ObservableObject {
         let usesAgent = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").isEmpty
         let wideDivider = usesAgent ? nil : wider.anchorX(strip.markerFrame ?? strip.anchorFrame, displays: screens)
         let wideHidden = usesAgent ? nil : MenuSection.validHidden(wider.anchorX(strip.hiddenFrame, displays: screens), leftOf: wideDivider)
-        let wideEntries = await AX.runOffMain(timeout: .seconds(4)) {
+        let wideEntries = await AX.runOffMain(
+            timeout: .seconds(4),
+            flightKey: MenuReader.scanFlightKey(in: wideRegion, dividerX: wideDivider, hiddenX: wideHidden, access: .full)
+        ) {
             try? MenuReader.entries(in: wideRegion, dividerX: wideDivider, hiddenX: wideHidden, access: .full)
         } ?? nil
         guard !Task.isCancelled, let wideEntries, !wideEntries.isEmpty else { return entries }
@@ -743,7 +746,7 @@ final class MenuOrganizer: ObservableObject {
         }
         if expanded {
             let remembered = probeUnrecorded ? repository.entries : []
-            let outcome = await AX.runOffMain(timeout: .seconds(4)) {
+            let outcome = await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):expanded") {
                 Self.scanExpandedDisplays(
                     screens: screens,
                     anchorFrame: anchorFrame,
@@ -867,7 +870,7 @@ final class MenuOrganizer: ObservableObject {
         let remembered = repository.entries
         let candidates = Self.candidateDisplays(screens: screens, anchorFrame: anchorFrame)
         let searchDisplays = isModern ? Array(candidates.prefix(1)) : candidates
-        let outcome = await AX.runOffMain(timeout: .seconds(4)) { () -> ExpandedSnapshotResult? in
+        let outcome = await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):collapsed") { () -> ExpandedSnapshotResult? in
             for display in searchDisplays {
                 let region = display.quartzBar(primaryTop: primaryTop)
                 let divider = display.anchorX(anchorFrame, displays: screens)
