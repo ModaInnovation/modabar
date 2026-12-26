@@ -147,11 +147,27 @@ struct MenuTracking {
     let pid: pid_t
     let region: CGRect
     private let existing: Set<CGWindowID>
+    private let sampler: WindowListSampler
 
-    init(pid: pid_t, region: CGRect) {
+    private init(pid: pid_t, region: CGRect, existing: Set<CGWindowID>, sampler: WindowListSampler) {
         self.pid = pid
         self.region = region
-        existing = Self.windows(pid: pid, region: region)
+        self.existing = existing
+        self.sampler = sampler
+    }
+
+    static func begin(
+        pid: pid_t,
+        region: CGRect,
+        sampler: WindowListSampler = .shared
+    ) async -> MenuTracking {
+        let windows = await sampler.snapshot().windows
+        return MenuTracking(
+            pid: pid,
+            region: region,
+            existing: menuWindowIDs(pid: pid, region: region, windows: windows),
+            sampler: sampler
+        )
     }
 
     // iStat 等应用使用自绘面板，普通菜单则可能由系统进程托管。
@@ -234,9 +250,8 @@ struct MenuTracking {
         }
     }
 
-    private static func windows(pid: pid_t, region: CGRect) -> Set<CGWindowID> {
-        let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return Set(info.compactMap { window in
+    static func menuWindowIDs(pid: pid_t, region: CGRect, windows: [[String: Any]]) -> Set<CGWindowID> {
+        Set(windows.compactMap { window in
             guard let owner = window[kCGWindowOwnerPID as String] as? pid_t,
                   let layer = window[kCGWindowLayer as String] as? Int,
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
@@ -246,14 +261,15 @@ struct MenuTracking {
         })
     }
 
-    func hasNewMenu() -> Bool {
-        !Self.windows(pid: pid, region: region).isSubset(of: existing)
+    func hasNewMenu() async -> Bool {
+        let windows = await sampler.snapshot().windows
+        return !Self.menuWindowIDs(pid: pid, region: region, windows: windows).isSubset(of: existing)
     }
 
     func waitForNewMenu(timeout: TimeInterval = 0.18, pollInterval: TimeInterval = 0.03) async -> Bool {
         let start = ProcessInfo.processInfo.systemUptime
         while !Task.isCancelled {
-            if hasNewMenu() { return true }
+            if await hasNewMenu() { return true }
             if ProcessInfo.processInfo.systemUptime - start >= timeout { return false }
             let nanos = UInt64(max(0.01, pollInterval) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanos)
@@ -268,7 +284,8 @@ struct MenuTracking {
             try? await Task.sleep(for: .milliseconds(75))
             guard !Task.isCancelled else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if !Self.windows(pid: pid, region: region).isSubset(of: existing) || NSEvent.pressedMouseButtons != 0 {
+            let windows = await sampler.snapshot().windows
+            if !Self.menuWindowIDs(pid: pid, region: region, windows: windows).isSubset(of: existing) || NSEvent.pressedMouseButtons != 0 {
                 lastVisible = now
             } else if let lastVisible {
                 if now - lastVisible >= 0.20 { return }
@@ -284,7 +301,7 @@ enum MenuClick {
         let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
         guard region.contains(point) else { return MenuClickOutcome(sent: false, failureReason: "outsideRegion") }
         guard MenuAccess.current() == .full else { return MenuClickOutcome(sent: false, failureReason: "accessDenied") }
-        let tracking = MenuTracking(pid: item.pid, region: region)
+        let tracking = await MenuTracking.begin(pid: item.pid, region: region)
         var check = await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) ?? .hitTestFailed(AXError.cannotComplete.rawValue)
         if waitForTarget, check != .matched, check.isTransientForOverflow {
             let deadline = ProcessInfo.processInfo.systemUptime + 0.36

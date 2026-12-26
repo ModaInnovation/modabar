@@ -19,7 +19,7 @@ for module in ModaAppCore ModaDesign ModaDiagnostics ModaPermissions; do
 done
 shopt -u nullglob
 swiftc "${swift_flags[@]}" \
-    Sources/modaBar/{AccessGuide,Appearance,BarPresentation,Diagnostics,Display,DrawerLayout,FloatingBarPanel,Hover,IconLayout,LiveReadings,Localization,MenuAccess,MenuArtwork,MenuClick,MenuItems,MenuSearch}.swift \
+    Sources/modaBar/{AccessGuide,Appearance,BarPresentation,Diagnostics,Display,DrawerLayout,FloatingBarPanel,Hover,IconLayout,LiveReadings,Localization,MenuAccess,MenuArtwork,MenuClick,MenuItems,MenuSearch,WindowListSampler}.swift \
     Tests/LiveMenu/Stress.swift "${kit_objects[@]}" -o "$work/Stress"
 swiftc Tests/LiveMenu/Fixture.swift -o "$work/BarFixture"
 swiftc Tests/LiveMenu/Verify.swift -o "$work/Verify"
