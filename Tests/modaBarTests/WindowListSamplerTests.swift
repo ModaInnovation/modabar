@@ -27,14 +27,22 @@ private final class SampleClock: @unchecked Sendable {
 private final class WindowCopyProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var copies = 0
+    private var started = 0
     private var mainThreadCopies = 0
     var windows: [[String: Any]] = []
     var delay: TimeInterval = 0
+    var hold: DispatchSemaphore?
 
     var copyCount: Int {
         lock.lock()
         defer { lock.unlock() }
         return copies
+    }
+
+    var startedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return started
     }
 
     var mainThreadCopyCount: Int {
@@ -44,6 +52,15 @@ private final class WindowCopyProbe: @unchecked Sendable {
     }
 
     func copy() -> [[String: Any]] {
+        lock.lock()
+        started += 1
+        let hold = self.hold
+        let delay = self.delay
+        lock.unlock()
+
+        if let hold {
+            _ = hold.wait(timeout: .now() + 5)
+        }
         if delay > 0 {
             Thread.sleep(forTimeInterval: delay)
         }
@@ -56,26 +73,41 @@ private final class WindowCopyProbe: @unchecked Sendable {
     }
 }
 
+private func waitUntil(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+    await InteractionEngine.waitUntil(
+        timeout: .seconds(2),
+        pollInterval: .milliseconds(5),
+        condition: condition
+    )
+}
+
 struct WindowListSamplerTests {
     @Test @MainActor func snapshotCopiesOffMainThreadAndDoesNotBlockCaller() async {
         let probe = WindowCopyProbe()
-        probe.delay = 0.12
+        let hold = DispatchSemaphore(value: 0)
+        probe.hold = hold
+        defer { hold.signal() }
         let sampler = WindowListSampler(copyOnScreenWindows: { probe.copy() })
 
-        let started = ContinuousClock.now
         async let sample = sampler.snapshot()
+        #expect(await waitUntil { probe.startedCount == 1 })
+        #expect(probe.copyCount == 0)
+
         var mainTurns = 0
-        while ContinuousClock.now - started < .milliseconds(80) {
+        while probe.copyCount == 0 && mainTurns < 20 {
             mainTurns += 1
             await Task.yield()
         }
+        #expect(mainTurns > 0)
+        #expect(probe.copyCount == 0)
+
+        hold.signal()
         let snapshot = await sample
 
         #expect(snapshot.windows.isEmpty)
         #expect(probe.copyCount == 1)
         #expect(probe.mainThreadCopyCount == 0)
         #expect(!sampler.lastSampleOnMainThreadForTesting)
-        #expect(mainTurns > 0)
     }
 
     @Test func hoverFoldReuseIntervalCachesAndThrottlesRepeatedSamples() async {
@@ -104,13 +136,23 @@ struct WindowListSamplerTests {
     }
 
     @Test func concurrentSnapshotsCoalesceIntoOneBackgroundCopy() async {
+        let clock = SampleClock()
         let probe = WindowCopyProbe()
-        probe.delay = 0.05
-        let sampler = WindowListSampler(copyOnScreenWindows: { probe.copy() })
+        let hold = DispatchSemaphore(value: 0)
+        probe.hold = hold
+        defer { hold.signal() }
+        let sampler = WindowListSampler(
+            copyOnScreenWindows: { probe.copy() },
+            now: { clock.now() }
+        )
 
         async let first = sampler.snapshot()
         async let second = sampler.snapshot()
         async let third = sampler.snapshot(maxAge: 0.2)
+        #expect(await waitUntil {
+            sampler.pendingWaiterCountForTesting == 3 && probe.startedCount == 1
+        })
+        hold.signal()
         _ = await (first, second, third)
 
         #expect(probe.copyCount == 1)
@@ -118,8 +160,12 @@ struct WindowListSamplerTests {
     }
 
     @Test func freshSnapshotIgnoresCacheWhileHoverFoldPathReusesIt() async {
+        let clock = SampleClock()
         let probe = WindowCopyProbe()
-        let sampler = WindowListSampler(copyOnScreenWindows: { probe.copy() })
+        let sampler = WindowListSampler(
+            copyOnScreenWindows: { probe.copy() },
+            now: { clock.now() }
+        )
 
         _ = await sampler.snapshot(maxAge: 0.2)
         _ = await sampler.snapshot(maxAge: 0.2)
@@ -127,6 +173,11 @@ struct WindowListSamplerTests {
 
         _ = await sampler.snapshot()
         #expect(probe.copyCount == 2)
+
+        clock.advance(0.21)
+        #expect(sampler.cachedSnapshot(maxAge: 0.2) == nil)
+        _ = await sampler.snapshot(maxAge: 0.2)
+        #expect(probe.copyCount == 3)
     }
 
     @Test func menuTrackingReadsSamplerOffMainAndDetectsNewMenu() async {

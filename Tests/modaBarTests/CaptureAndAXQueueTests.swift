@@ -20,6 +20,15 @@ private final class TestCounter: @unchecked Sendable {
     }
 }
 
+private func waitUntil(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+    await InteractionEngine.waitUntil(
+        timeout: .seconds(2),
+        pollInterval: .milliseconds(5),
+        condition: condition
+    )
+}
+
+@Suite(.serialized)
 struct CaptureAndAXQueueTests {
     private func makeEntry(
         _ key: String,
@@ -144,33 +153,44 @@ struct CaptureAndAXQueueTests {
 
         let hang = DispatchSemaphore(value: 0)
         let started = TestCounter()
-        async let first: Int? = AX.runOffMain(timeout: .milliseconds(50), operationQueue: queue) {
+        let finished = TestCounter()
+        defer {
+            hang.signal()
+            hang.signal()
+        }
+
+        async let first: Int? = AX.runOffMain(timeout: .milliseconds(800), operationQueue: queue) {
             started.increment()
-            _ = hang.wait(timeout: .now() + 2)
+            _ = hang.wait(timeout: .now() + 10)
+            finished.increment()
             return 1
         }
-        async let second: Int? = AX.runOffMain(timeout: .milliseconds(50), operationQueue: queue) {
+        async let second: Int? = AX.runOffMain(timeout: .milliseconds(800), operationQueue: queue) {
             started.increment()
-            _ = hang.wait(timeout: .now() + 2)
+            _ = hang.wait(timeout: .now() + 10)
+            finished.increment()
             return 2
         }
+
+        #expect(await waitUntil { started.current == 2 })
 
         let clock = ContinuousClock()
         let began = clock.now
         #expect(await first == nil)
         #expect(await second == nil)
-        #expect(began.duration(to: clock.now) < .milliseconds(600))
+        #expect(began.duration(to: clock.now) < .seconds(2))
 
         let followUpStart = clock.now
-        let followUp = await AX.runOffMain(timeout: .milliseconds(400), operationQueue: queue) {
+        let followUp = await AX.runOffMain(timeout: .seconds(2), operationQueue: queue) {
             42
         }
         #expect(followUp == 42)
-        #expect(followUpStart.duration(to: clock.now) < .milliseconds(400))
+        #expect(followUpStart.duration(to: clock.now) < .seconds(1))
+        #expect(finished.current == 0)
 
         hang.signal()
         hang.signal()
-        try? await Task.sleep(for: .milliseconds(80))
+        #expect(await waitUntil { finished.current == 2 })
         #expect(started.current == 2)
     }
 
@@ -182,25 +202,31 @@ struct CaptureAndAXQueueTests {
         queue.name = "modabar.tests.ax.flight"
         queue.maxConcurrentOperationCount = 2
         let executions = TestCounter()
+        let holdLeader = DispatchSemaphore(value: 0)
+        defer { holdLeader.signal() }
+        let flightKey = "menu-scan:test"
 
         async let leader: Int? = AX.runOffMain(
             timeout: .seconds(2),
             operationQueue: queue,
-            flightKey: "menu-scan:test"
+            flightKey: flightKey
         ) {
             executions.increment()
-            Thread.sleep(forTimeInterval: 0.15)
+            _ = holdLeader.wait(timeout: .now() + 5)
             return 7
         }
-        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await waitUntil { executions.current == 1 })
+
         async let waiter: Int? = AX.runOffMain(
             timeout: .seconds(2),
             operationQueue: queue,
-            flightKey: "menu-scan:test"
+            flightKey: flightKey
         ) {
             executions.increment()
             return 9
         }
+        #expect(await waitUntil { AX.flightWaiterCountForTesting(flightKey) == 1 })
+        holdLeader.signal()
 
         #expect(await leader == 7)
         #expect(await waiter == 7)
@@ -215,12 +241,15 @@ struct CaptureAndAXQueueTests {
         queue.name = "modabar.tests.ax.saturation"
         queue.maxConcurrentOperationCount = 1
         let hang = DispatchSemaphore(value: 0)
+        defer {
+            for _ in 0..<(1 + AX.maxQueuedOperationCount) { hang.signal() }
+        }
 
         var blockers: [Task<Int?, Never>] = []
         for _ in 0..<(1 + AX.maxQueuedOperationCount) {
             blockers.append(Task {
                 await AX.runOffMain(timeout: .seconds(3), operationQueue: queue) {
-                    _ = hang.wait(timeout: .now() + 2)
+                    _ = hang.wait(timeout: .now() + 5)
                     return 1
                 }
             })
@@ -233,11 +262,11 @@ struct CaptureAndAXQueueTests {
 
         let clock = ContinuousClock()
         let began = clock.now
-        let rejected: Int? = await AX.runOffMain(timeout: .milliseconds(300), operationQueue: queue) {
+        let rejected: Int? = await AX.runOffMain(timeout: .seconds(1), operationQueue: queue) {
             99
         }
         #expect(rejected == nil)
-        #expect(began.duration(to: clock.now) < .milliseconds(200))
+        #expect(began.duration(to: clock.now) < .milliseconds(500))
 
         for _ in blockers { hang.signal() }
         for task in blockers { _ = await task.value }

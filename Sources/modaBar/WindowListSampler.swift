@@ -49,6 +49,12 @@ final class WindowListSampler: @unchecked Sendable {
         return lastSampleOnMainThread
     }
 
+    var pendingWaiterCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiters.count
+    }
+
     func cachedSnapshot(maxAge: TimeInterval) -> Snapshot? {
         lock.lock()
         defer { lock.unlock() }
