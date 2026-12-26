@@ -808,7 +808,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let region = display.quartzBar(primaryTop: top)
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let boundary = display.anchorX(self.strip.markerFrame, displays: self.displays)
-            let (end, items, scanStats) = await AX.runOffMain(timeout: .seconds(4)) {
+            let (end, items, scanStats) = await AX.runOffMain(
+                timeout: .seconds(4),
+                flightKey: "evaluateSpace:\(automatic):\(pid ?? 0):\(MenuReader.scanFlightKey(in: region, dividerX: boundary, access: .full))"
+            ) {
                 let end = automatic ? pid.flatMap { MenuReader.menuEnd(pid: $0, region: region) } : nil
                 var capturedStats: MenuScanStats?
                 let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full) { stats in
@@ -1204,7 +1207,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         let boundary = display.anchorX(strip.markerFrame, displays: displays)
         let hidden = all ? MenuSection.validHidden(display.anchorX(strip.hiddenFrame, displays: displays), leftOf: boundary) : nil
         let prior = repository.entries
-        let result = await AX.runOffMain(timeout: .seconds(4)) {
+        let result = await AX.runOffMain(
+            timeout: .seconds(4),
+            flightKey: MenuReader.scanFlightKey(in: region, dividerX: boundary, hiddenX: hidden, access: .full, remembered: prior)
+        ) {
             try? MenuReader.entries(in: region, dividerX: boundary, hiddenX: hidden, access: .full, remembered: prior) { stats in
                 DiagnosticsCenter.shared.recordScan(stats, source: "clickTargets")
             }
@@ -1842,7 +1848,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let hidden = refresh ? MenuSection.validHidden(display.anchorX(self.strip.hiddenFrame, displays: self.displays), leftOf: boundary) : nil
             let region = display.quartzBar(primaryTop: primary.frame.maxY)
             let prior = self.repository.entries
-            let result = await AX.runOffMain(timeout: .seconds(4)) {
+            let result = await AX.runOffMain(
+                timeout: .seconds(4),
+                flightKey: MenuReader.scanFlightKey(
+                    in: region,
+                    dividerX: boundary,
+                    hiddenX: hidden,
+                    access: scope,
+                    remembered: prior
+                )
+            ) {
                 try? MenuReader.entries(
                     in: region,
                     dividerX: boundary,

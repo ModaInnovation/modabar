@@ -353,15 +353,40 @@ enum AX {
     static let minTimeout: Float = 0.05
     static let maxTimeout: Float = 2.0
 
+    static let defaultMaxConcurrentOperationCount = 4
+    static let maxQueuedOperationCount = 4
+    static let maxZombieOperationCount = 4
+
     static let defaultOperationQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "com.modainnovation.modabar.ax"
         queue.qualityOfService = .userInitiated
-        queue.maxConcurrentOperationCount = 4
+        queue.maxConcurrentOperationCount = defaultMaxConcurrentOperationCount
         return queue
     }()
 
     private static let timeoutQueue = DispatchQueue(label: "com.modainnovation.modabar.ax.timeout", qos: .userInitiated)
+    private static let offMainQueueFlag = "com.modainnovation.modabar.ax.offMain"
+    private static let queueStateLock = NSLock()
+    private static let queueStates = NSMapTable<OperationQueue, OffMainQueueState>.weakToStrongObjects()
+    private static let flightLock = NSLock()
+    private static var flights: [String: OffMainFlight] = [:]
+
+    static var isOnOffMainQueue: Bool {
+        Thread.current.threadDictionary[offMainQueueFlag] as? Bool == true
+    }
+
+    static func resetOffMainStateForTesting() {
+        flightLock.withLock { flights.removeAll() }
+        queueStateLock.withLock {
+            if let enumerator = queueStates.objectEnumerator() {
+                for case let state as OffMainQueueState in enumerator {
+                    state.reset()
+                }
+            }
+        }
+        defaultOperationQueue.maxConcurrentOperationCount = defaultMaxConcurrentOperationCount
+    }
 
     static func clampedTimeout(_ seconds: Float) -> Float {
         guard seconds.isFinite && seconds > 0 else { return defaultTimeout }
@@ -401,16 +426,23 @@ enum AX {
         private var continuation: CheckedContinuation<T?, Never>?
         private var timeoutWorkItem: DispatchWorkItem?
         private var operation: Operation?
+        private var abandonHandler: ((Operation?) -> Void)?
         private var completed = false
 
         var isCompleted: Bool { lock.withLock { completed } }
 
-        func install(_ continuation: CheckedContinuation<T?, Never>, timeout: Duration, on queue: DispatchQueue) -> Bool {
-            let work = DispatchWorkItem { [weak self] in self?.resume(nil) }
+        func install(
+            _ continuation: CheckedContinuation<T?, Never>,
+            timeout: Duration,
+            on queue: DispatchQueue,
+            onAbandoned: ((Operation?) -> Void)? = nil
+        ) -> Bool {
+            let work = DispatchWorkItem { [weak self] in self?.resume(nil, abandoned: true) }
             let installed = lock.withLock { () -> Bool in
                 guard !completed else { return false }
                 self.continuation = continuation
                 self.timeoutWorkItem = work
+                self.abandonHandler = onAbandoned
                 return true
             }
             guard installed else { return false }
@@ -429,45 +461,228 @@ enum AX {
         }
 
         func cancel() {
-            let (cont, work, op) = lock.withLock { () -> (CheckedContinuation<T?, Never>?, DispatchWorkItem?, Operation?) in
-                guard !completed else { return (nil, nil, nil) }
-                completed = true
-                defer { continuation = nil; timeoutWorkItem = nil; operation = nil }
-                return (continuation, timeoutWorkItem, operation)
-            }
-            work?.cancel()
-            op?.cancel()
-            cont?.resume(returning: nil)
+            resume(nil, abandoned: true)
         }
 
-        func resume(_ value: T?) {
-            let (cont, work) = lock.withLock { () -> (CheckedContinuation<T?, Never>?, DispatchWorkItem?) in
-                guard !completed else { return (nil, nil) }
+        func resume(_ value: T?, abandoned: Bool = false) {
+            let (cont, work, op, handler) = lock.withLock { () -> (CheckedContinuation<T?, Never>?, DispatchWorkItem?, Operation?, ((Operation?) -> Void)?) in
+                guard !completed else { return (nil, nil, nil, nil) }
                 completed = true
-                defer { continuation = nil; timeoutWorkItem = nil; operation = nil }
-                return (continuation, timeoutWorkItem)
+                defer {
+                    continuation = nil
+                    timeoutWorkItem = nil
+                    operation = nil
+                    abandonHandler = nil
+                }
+                return (continuation, timeoutWorkItem, operation, abandonHandler)
             }
             work?.cancel()
+            if abandoned || value == nil { op?.cancel() }
+            if abandoned { handler?(op) }
             cont?.resume(returning: value)
         }
+    }
+
+    private final class OffMainQueueState: @unchecked Sendable {
+        private let lock = NSLock()
+        let baseConcurrency: Int
+        private var zombieOps: Set<ObjectIdentifier> = []
+
+        init(baseConcurrency: Int) {
+            self.baseConcurrency = max(1, baseConcurrency)
+        }
+
+        var zombieCount: Int { lock.withLock { zombieOps.count } }
+
+        func reset() {
+            lock.withLock { zombieOps.removeAll() }
+        }
+
+        func markZombie(_ operation: Operation, on queue: OperationQueue) {
+            lock.withLock {
+                zombieOps.insert(ObjectIdentifier(operation))
+                applyConcurrency(on: queue)
+            }
+        }
+
+        func finish(_ operation: Operation, on queue: OperationQueue) {
+            lock.withLock {
+                zombieOps.remove(ObjectIdentifier(operation))
+                applyConcurrency(on: queue)
+            }
+        }
+
+        private func applyConcurrency(on queue: OperationQueue) {
+            let cap = baseConcurrency + AX.maxZombieOperationCount
+            queue.maxConcurrentOperationCount = min(baseConcurrency + zombieOps.count, cap)
+        }
+    }
+
+    private final class OffMainFlight: @unchecked Sendable {
+        private let lock = NSLock()
+        private var completed = false
+        private var result: Any?
+        private var waiters: [CheckedContinuation<Any?, Never>] = []
+
+        func wait() async -> Any? {
+            await withCheckedContinuation { continuation in
+                let snapshot: (Bool, Any?) = lock.withLock {
+                    if completed { return (true, result) }
+                    waiters.append(continuation)
+                    return (false, nil)
+                }
+                if snapshot.0 {
+                    continuation.resume(returning: snapshot.1)
+                }
+            }
+        }
+
+        func finish(_ value: Any?) {
+            let pending: [CheckedContinuation<Any?, Never>] = lock.withLock {
+                guard !completed else { return [] }
+                completed = true
+                result = value
+                defer { waiters.removeAll() }
+                return waiters
+            }
+            pending.forEach { $0.resume(returning: value) }
+        }
+    }
+
+    private static func queueState(for queue: OperationQueue) -> OffMainQueueState {
+        queueStateLock.lock()
+        defer { queueStateLock.unlock() }
+        if let existing = queueStates.object(forKey: queue) { return existing }
+        let created = OffMainQueueState(baseConcurrency: queue.maxConcurrentOperationCount)
+        queueStates.setObject(created, forKey: queue)
+        return created
+    }
+
+    private static func isQueueSaturated(_ queue: OperationQueue) -> Bool {
+        let state = queueState(for: queue)
+        if state.zombieCount >= maxZombieOperationCount &&
+            queue.operationCount >= queue.maxConcurrentOperationCount {
+            return true
+        }
+        return queue.operationCount >= state.baseConcurrency + maxQueuedOperationCount
+    }
+
+    private static func beginFlight(_ key: String) -> (OffMainFlight, Bool) {
+        flightLock.lock()
+        defer { flightLock.unlock() }
+        if let existing = flights[key] { return (existing, false) }
+        let flight = OffMainFlight()
+        flights[key] = flight
+        return (flight, true)
+    }
+
+    private static func endFlight(_ key: String, flight: OffMainFlight, value: Any?) {
+        flight.finish(value)
+        flightLock.withLock {
+            if flights[key] === flight { flights[key] = nil }
+        }
+    }
+
+    private static func enterOffMainQueue() {
+        Thread.current.threadDictionary[offMainQueueFlag] = true
+    }
+
+    private static func leaveOffMainQueue() {
+        Thread.current.threadDictionary[offMainQueueFlag] = nil
     }
 
     static func runOffMain<T>(
         timeout: Duration = .milliseconds(600),
         operationQueue: OperationQueue = defaultOperationQueue,
+        flightKey: String? = nil,
         _ work: @escaping () -> T
     ) async -> T? {
         guard !Task.isCancelled else { return nil }
+        if let flightKey {
+            let (flight, isLeader) = beginFlight(flightKey)
+            if !isLeader {
+                let waiter = OnceResume<T>()
+                return await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        guard waiter.install(continuation, timeout: timeout, on: timeoutQueue) else {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        Task {
+                            let value = await flight.wait() as? T
+                            waiter.resume(value)
+                        }
+                    }
+                } onCancel: {
+                    waiter.cancel()
+                }
+            }
+            let value: T? = await executeOffMain(timeout: timeout, operationQueue: operationQueue, work)
+            endFlight(flightKey, flight: flight, value: value)
+            return value
+        }
+        return await executeOffMain(timeout: timeout, operationQueue: operationQueue, work)
+    }
+
+    private static func executeOffMain<T>(
+        timeout: Duration,
+        operationQueue: OperationQueue,
+        _ work: @escaping () -> T
+    ) async -> T? {
+        guard !Task.isCancelled else { return nil }
+        if isQueueSaturated(operationQueue) {
+            DiagnosticsCenter.shared.log(
+                level: .warning,
+                category: "ax",
+                event: "queue_saturated",
+                fields: [
+                    "operationCount": String(operationQueue.operationCount),
+                    "maxConcurrent": String(operationQueue.maxConcurrentOperationCount),
+                    "queuedLimit": String(maxQueuedOperationCount),
+                    "zombies": String(queueState(for: operationQueue).zombieCount),
+                ]
+            )
+            return nil
+        }
         let state = OnceResume<T>()
+        let queueState = queueState(for: operationQueue)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                guard state.install(continuation, timeout: timeout, on: timeoutQueue) else {
+                let op = BlockOperation {
+                    enterOffMainQueue()
+                    defer { leaveOffMainQueue() }
+                    guard !state.isCompleted else { return }
+                    let value = work()
+                    if state.isCompleted {
+                        DiagnosticsCenter.shared.log(
+                            level: .info,
+                            category: "ax",
+                            event: "late_result_discarded",
+                            fields: ["reason": "completed"]
+                        )
+                        return
+                    }
+                    state.resume(value)
+                }
+                op.completionBlock = { [weak op] in
+                    guard let op else { return }
+                    queueState.finish(op, on: operationQueue)
+                }
+                guard state.install(continuation, timeout: timeout, on: timeoutQueue, onAbandoned: { abandoned in
+                    guard let abandoned, abandoned.isExecuting else { return }
+                    queueState.markZombie(abandoned, on: operationQueue)
+                    DiagnosticsCenter.shared.log(
+                        level: .warning,
+                        category: "ax",
+                        event: "offmain_timeout",
+                        fields: [
+                            "zombies": String(queueState.zombieCount),
+                            "operationCount": String(operationQueue.operationCount),
+                        ]
+                    )
+                }) else {
                     continuation.resume(returning: nil)
                     return
-                }
-                let op = BlockOperation {
-                    guard !state.isCompleted else { return }
-                    state.resume(work())
                 }
                 state.setOperation(op)
                 operationQueue.addOperation(op)
@@ -509,6 +724,29 @@ enum AX {
 }
 
 enum MenuReader {
+    static func scanFlightKey(
+        in region: CGRect,
+        dividerX: CGFloat?,
+        hiddenX: CGFloat? = nil,
+        access: MenuAccess,
+        remembered: [MenuEntry] = [],
+        probeUnrecordedInOverflow: Bool = false
+    ) -> String {
+        let rememberedKeys = remembered.map(\.key).sorted().joined(separator: ",")
+        return [
+            "menu-scan",
+            String(Int(region.minX.rounded())),
+            String(Int(region.minY.rounded())),
+            String(Int(region.width.rounded())),
+            String(Int(region.height.rounded())),
+            dividerX.map { String(Int($0.rounded())) } ?? "-",
+            hiddenX.map { String(Int($0.rounded())) } ?? "-",
+            String(describing: access),
+            probeUnrecordedInOverflow ? "probe" : "noprobe",
+            rememberedKeys,
+        ].joined(separator: ":")
+    }
+
     static func menuEnd(pid: pid_t, region: CGRect) -> CGFloat? {
         let app = AXUIElementCreateApplication(pid)
         AX.setTimeout(app, seconds: 0.12)
@@ -818,6 +1056,13 @@ enum MenuReader {
         collector?.addCandidateApps(owners.count)
         guard !owners.isEmpty else { return [] }
         var result: [MenuEntry] = []
+        // 已在 AX 离主线程队列上时改为串行，避免与外层并发上限叠成嵌套并发。
+        if AX.isOnOffMainQueue || owners.count == 1 {
+            for pid in owners {
+                result += items(of: pid, in: region, dividerX: dividerX, hiddenX: hiddenX, collector: collector)
+            }
+            return result.sorted { $0.frame.minX < $1.frame.minX }
+        }
         // 每组串行查询，限制并发，避免一个无响应的进程挡住后面的菜单项。
         let lock = NSLock()
         let groups = min(6, owners.count)

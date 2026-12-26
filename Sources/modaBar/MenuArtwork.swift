@@ -22,6 +22,190 @@ struct MenuArtwork {
         isDark ? onDarkSurface : onLightSurface
     }
 
+    static let shareableContentTTL: TimeInterval = 1.5
+    static let artworkCacheTTL: TimeInterval = 8
+
+    private struct CachedShareableContent {
+        let content: SCShareableContent
+        let fetchedAt: TimeInterval
+    }
+
+    private struct ArtworkCacheEntry {
+        let fingerprint: String
+        let capturedAt: TimeInterval
+        let imagesByIdentity: [String: MenuArtwork]
+    }
+
+    @MainActor private static var shareableCache: CachedShareableContent?
+    @MainActor private static var artworkCache: ArtworkCacheEntry?
+    @MainActor private static var screenObserver: NSObjectProtocol?
+    @MainActor private(set) static var shareableFetchCountForTesting = 0
+    @MainActor private(set) static var fullCaptureAttemptCountForTesting = 0
+    @MainActor private(set) static var skippedFullCaptureCountForTesting = 0
+    @MainActor private(set) static var recaptureEnumerationCountForTesting = 0
+    @MainActor static var shareableContentTTLForTesting: TimeInterval?
+    @MainActor static var nowForTesting: (() -> TimeInterval)?
+    @MainActor static var screenCapturePreflightForTesting: (() -> Bool)?
+
+    static func layoutFingerprint(_ entries: [MenuEntry], region: CGRect) -> String {
+        let items = entries
+            .filter { !$0.obscured && !$0.isOverflow && !$0.recovered && $0.systemSymbol != "clock" }
+            .map { item in
+                let frame = item.frame
+                return [
+                    String(item.pid),
+                    item.key,
+                    item.reading?.token ?? "",
+                    String(Int(frame.minX.rounded())),
+                    String(Int(frame.minY.rounded())),
+                    String(Int(frame.width.rounded())),
+                    String(Int(frame.height.rounded())),
+                    item.isSystem ? "1" : "0",
+                    item.artworkGroup == nil ? "0" : "1",
+                ].joined(separator: "|")
+            }
+            .sorted()
+        return ([
+            String(Int(region.minX.rounded())),
+            String(Int(region.minY.rounded())),
+            String(Int(region.width.rounded())),
+            String(Int(region.height.rounded())),
+        ] + items).joined(separator: ";")
+    }
+
+    static func identityKey(for item: MenuEntry) -> String {
+        "\(item.pid)|\(item.key)|\(item.reading?.token ?? "")|\(item.isSystem)"
+    }
+
+    static func shouldReuseCachedArtwork(
+        cachedFingerprint: String?,
+        cachedAt: TimeInterval?,
+        currentFingerprint: String,
+        now: TimeInterval,
+        ttl: TimeInterval = artworkCacheTTL
+    ) -> Bool {
+        guard let cachedFingerprint, let cachedAt else { return false }
+        return cachedFingerprint == currentFingerprint && now - cachedAt <= ttl
+    }
+
+    static func shouldRefreshShareableContent(
+        cachedAt: TimeInterval?,
+        now: TimeInterval,
+        ttl: TimeInterval = shareableContentTTL
+    ) -> Bool {
+        guard let cachedAt else { return true }
+        return now - cachedAt > ttl
+    }
+
+    static func shouldReenumerateForRecapture(revealOverflow: Bool, entries: [MenuEntry]) -> Bool {
+        revealOverflow && entries.contains(where: \.obscured)
+    }
+
+    @MainActor static func resetCaptureCacheForTesting() {
+        shareableCache = nil
+        artworkCache = nil
+        shareableFetchCountForTesting = 0
+        fullCaptureAttemptCountForTesting = 0
+        skippedFullCaptureCountForTesting = 0
+        recaptureEnumerationCountForTesting = 0
+        shareableContentTTLForTesting = nil
+        nowForTesting = nil
+        screenCapturePreflightForTesting = nil
+    }
+
+    @MainActor static func storeCachedArtworkForTesting(
+        _ entries: [MenuEntry],
+        region: CGRect,
+        images: [UUID: MenuArtwork]
+    ) {
+        var byIdentity: [String: MenuArtwork] = [:]
+        for item in entries {
+            if let image = images[item.id] {
+                byIdentity[identityKey(for: item)] = image
+            }
+        }
+        artworkCache = ArtworkCacheEntry(
+            fingerprint: layoutFingerprint(entries, region: region),
+            capturedAt: currentUptime(),
+            imagesByIdentity: byIdentity
+        )
+    }
+
+    @MainActor private static func currentUptime() -> TimeInterval {
+        nowForTesting?() ?? ProcessInfo.processInfo.systemUptime
+    }
+
+    @MainActor private static func canCaptureScreen() -> Bool {
+        screenCapturePreflightForTesting?() ?? ScreenCaptureAccess.preflight()
+    }
+
+    @MainActor static func invalidateCaptureCaches() {
+        shareableCache = nil
+        artworkCache = nil
+    }
+
+    @MainActor private static func installScreenObserverIfNeeded() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                invalidateCaptureCaches()
+            }
+        }
+    }
+
+    @MainActor private static func shareableContent() async throws -> SCShareableContent {
+        installScreenObserverIfNeeded()
+        let now = currentUptime()
+        let ttl = shareableContentTTLForTesting ?? shareableContentTTL
+        if let cache = shareableCache, !shouldRefreshShareableContent(cachedAt: cache.fetchedAt, now: now, ttl: ttl) {
+            return cache.content
+        }
+        shareableFetchCountForTesting += 1
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        shareableCache = CachedShareableContent(content: content, fetchedAt: now)
+        return content
+    }
+
+    @MainActor private static func cachedArtwork(for entries: [MenuEntry], region: CGRect) -> [UUID: MenuArtwork]? {
+        let fingerprint = layoutFingerprint(entries, region: region)
+        guard shouldReuseCachedArtwork(
+            cachedFingerprint: artworkCache?.fingerprint,
+            cachedAt: artworkCache?.capturedAt,
+            currentFingerprint: fingerprint,
+            now: currentUptime()
+        ), let cache = artworkCache else { return nil }
+        var result: [UUID: MenuArtwork] = [:]
+        for item in entries {
+            if let image = cache.imagesByIdentity[identityKey(for: item)] {
+                result[item.id] = image
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    @MainActor private static func storeArtworkCache(
+        _ entries: [MenuEntry],
+        region: CGRect,
+        images: [UUID: MenuArtwork]
+    ) {
+        guard !images.isEmpty else { return }
+        var byIdentity: [String: MenuArtwork] = [:]
+        for item in entries {
+            if let image = images[item.id] {
+                byIdentity[identityKey(for: item)] = image
+            }
+        }
+        artworkCache = ArtworkCacheEntry(
+            fingerprint: layoutFingerprint(entries, region: region),
+            capturedAt: currentUptime(),
+            imagesByIdentity: byIdentity
+        )
+    }
+
     private static func recolorNeutral(
         _ source: CGImage,
         original image: NSImage,
@@ -77,15 +261,24 @@ struct MenuArtwork {
     // 只在用户主动刷新时临时打开系统溢出区。重新枚举后按状态项身份回填，保留原有点击目标和顺序。
     @MainActor static func recapture(_ entries: [MenuEntry], in region: CGRect,
                                      revealOverflow: Bool = false) async -> [UUID: MenuArtwork] {
-        guard !entries.isEmpty, !Task.isCancelled, ScreenCaptureAccess.preflight(), MenuAccess.current() == .full else { return [:] }
+        guard !entries.isEmpty, !Task.isCancelled, canCaptureScreen(), MenuAccess.current() == .full else { return [:] }
         let overflow = SystemOverflow()
         defer { overflow.restore() }
         if revealOverflow && entries.contains(where: \.obscured) {
             _ = await overflow.reveal(in: region)
         }
-        guard !Task.isCancelled, let live = await AX.runOffMain(timeout: .seconds(4), {
-            try? MenuReader.entries(in: region, dividerX: nil, access: .full)
-        }) ?? nil, !Task.isCancelled else { return [:] }
+        guard !Task.isCancelled else { return [:] }
+        if !shouldReenumerateForRecapture(revealOverflow: revealOverflow, entries: entries) {
+            return await capture(entries, in: region)
+        }
+        recaptureEnumerationCountForTesting += 1
+        guard let live = await AX.runOffMain(
+            timeout: .seconds(4),
+            flightKey: MenuReader.scanFlightKey(in: region, dividerX: nil, access: .full),
+            {
+                try? MenuReader.entries(in: region, dividerX: nil, access: .full)
+            }
+        ) ?? nil, !Task.isCancelled else { return [:] }
         let images = await capture(live, in: region)
         var snapshot = DrawerSnapshot()
         snapshot.update(live, images: images)
@@ -114,7 +307,17 @@ struct MenuArtwork {
         }
         guard !Task.isCancelled else { return (entries, [:]) }
         let (divider, hidden) = boundaries?() ?? (nil, nil)
-        let live = await AX.runOffMain(timeout: .seconds(4)) {
+        let live = await AX.runOffMain(
+            timeout: .seconds(4),
+            flightKey: MenuReader.scanFlightKey(
+                in: region,
+                dividerX: divider,
+                hiddenX: hidden,
+                access: .full,
+                remembered: entries,
+                probeUnrecordedInOverflow: probeUnrecorded
+            )
+        ) {
             try? MenuReader.entries(
                 in: region,
                 dividerX: divider,
@@ -127,7 +330,7 @@ struct MenuArtwork {
         } ?? nil
         guard !Task.isCancelled else { return (entries, [:]) }
         let merged = live.map { MenuReader.mergeExpandedEntries(expanded: $0, fallback: entries) } ?? entries
-        guard captureArtwork && ScreenCaptureAccess.preflight() && !Task.isCancelled else {
+        guard captureArtwork && canCaptureScreen() && !Task.isCancelled else {
             return (merged, [:])
         }
         let images = await capture(merged, in: region)
@@ -135,7 +338,10 @@ struct MenuArtwork {
     }
 
     private static func positions(_ items: [MenuEntry], region: CGRect) async -> [UUID: CGRect] {
-        await AX.runOffMain(timeout: .seconds(2)) {
+        await AX.runOffMain(
+            timeout: .seconds(2),
+            flightKey: "artwork-positions:\(Int(region.minX.rounded())):\(Int(region.width.rounded())):\(items.map(\.key).sorted().joined(separator: ","))"
+        ) {
             var positions: [UUID: CGRect] = [:]
             let overflow = MenuReader.overflow(in: region)
             for item in items {
@@ -159,8 +365,14 @@ struct MenuArtwork {
 
     @MainActor static func capture(_ entries: [MenuEntry], in region: CGRect) async -> [UUID: MenuArtwork] {
         let visible = entries.filter { !$0.obscured && !$0.isOverflow && !$0.recovered && $0.systemSymbol != "clock" }
-        guard !visible.isEmpty, ScreenCaptureAccess.preflight(), !Task.isCancelled,
-              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
+        guard !visible.isEmpty, !Task.isCancelled else { return [:] }
+        if let cached = cachedArtwork(for: visible, region: region) {
+            skippedFullCaptureCountForTesting += 1
+            return cached
+        }
+        fullCaptureAttemptCountForTesting += 1
+        guard canCaptureScreen(),
+              let content = try? await shareableContent(),
               let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: region.midX, y: region.midY)) })
         else { return [:] }
         // 自动隐藏的外屏可能没有 visibleFrame 顶部保留区，按实际菜单栏窗口确定高度。
@@ -197,7 +409,7 @@ struct MenuArtwork {
               !Task.isCancelled else { return [:] }
         let after = await positions(visible, region: bar)
         guard !Task.isCancelled else { return [:] }
-        return await Task.detached(priority: .userInitiated) {
+        let captured = await Task.detached(priority: .userInitiated) {
             var result: [UUID: MenuArtwork] = [:]
             for item in visible {
                 guard let rect = before[item.id], rect == after[item.id],
@@ -209,5 +421,7 @@ struct MenuArtwork {
             }
             return result
         }.value
+        storeArtworkCache(visible, region: region, images: captured)
+        return captured
     }
 }
