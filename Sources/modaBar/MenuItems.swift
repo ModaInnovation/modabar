@@ -375,6 +375,11 @@ enum AX {
         Thread.current.threadDictionary[offMainQueueFlag] as? Bool == true
     }
 
+    static func flightWaiterCountForTesting(_ key: String) -> Int {
+        let flight = flightLock.withLock { flights[key] }
+        return flight?.waiterCount ?? 0
+    }
+
     static func resetOffMainStateForTesting() {
         flightLock.withLock { flights.removeAll() }
         queueStateLock.withLock {
@@ -546,6 +551,8 @@ enum AX {
             }
             pending.forEach { $0.resume(returning: value) }
         }
+
+        var waiterCount: Int { lock.withLock { waiters.count } }
     }
 
     private static func queueState(for queue: OperationQueue) -> OffMainQueueState {
