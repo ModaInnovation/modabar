@@ -142,6 +142,7 @@ struct MenuArtwork {
     @MainActor static func invalidateCaptureCaches() {
         shareableCache = nil
         artworkCache = nil
+        ScanSession.shared.invalidate(.screenChange)
     }
 
     @MainActor private static func installScreenObserverIfNeeded() {
@@ -281,13 +282,15 @@ struct MenuArtwork {
             return await capture(entries, in: region)
         }
         recaptureEnumerationCountForTesting += 1
-        guard let live = await AX.runOffMain(
-            timeout: .seconds(4),
-            flightKey: MenuReader.scanFlightKey(in: region, dividerX: nil, access: .full),
-            {
-                try? MenuReader.entries(in: region, dividerX: nil, access: .full)
-            }
-        ) ?? nil, !Task.isCancelled else { return [:] }
+        ScanSession.shared.invalidate(.geometryChanged)
+        guard let live = await ScanSession.shared.scanEntries(
+            in: region,
+            dividerX: nil,
+            access: .full,
+            source: "artwork.recapture",
+            force: true,
+            recordDiagnostics: false
+        ), !Task.isCancelled else { return [:] }
         let images = await capture(live, in: region)
         var snapshot = DrawerSnapshot()
         snapshot.update(live, images: images)
@@ -316,27 +319,21 @@ struct MenuArtwork {
         }
         guard !Task.isCancelled else { return (entries, [:]) }
         let (divider, hidden) = boundaries?() ?? (nil, nil)
-        let live = await AX.runOffMain(
-            timeout: .seconds(4),
-            flightKey: MenuReader.scanFlightKey(
-                in: region,
-                dividerX: divider,
-                hiddenX: hidden,
-                access: .full,
-                remembered: entries,
-                probeUnrecordedInOverflow: probeUnrecorded
-            )
-        ) {
-            try? MenuReader.entries(
-                in: region,
-                dividerX: divider,
-                hiddenX: hidden,
-                access: .full,
-                remembered: entries,
-                probeUnrecordedInOverflow: probeUnrecorded,
-                onStats: onStats
-            )
-        } ?? nil
+        ScanSession.shared.invalidate(.geometryChanged)
+        let live = await ScanSession.shared.scanEntries(
+            in: region,
+            dividerX: divider,
+            hiddenX: hidden,
+            access: .full,
+            remembered: entries,
+            probeUnrecordedInOverflow: probeUnrecorded,
+            source: "artwork.recaptureExpanded",
+            force: true,
+            recordDiagnostics: onStats == nil,
+            onStats: onStats.map { callback in
+                { stats in callback(stats) }
+            }
+        )
         guard !Task.isCancelled else { return (entries, [:]) }
         let merged = live.map { MenuReader.mergeExpandedEntries(expanded: $0, fallback: entries) } ?? entries
         guard captureArtwork && canCaptureScreen() && !Task.isCancelled else {

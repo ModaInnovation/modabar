@@ -559,6 +559,15 @@ final class FloatingBarModel: ObservableObject {
         search.busy = false
         search.awaitingGrant = false
         search.showingGuide = false
+        releaseArtworkCache()
+    }
+
+    /// 面板隐藏后释放本侧图像与读数缓存；再次弹出时由 `presentIcons` 从整理器快照恢复。
+    func releaseArtworkCache() {
+        updateSnapshot { next in
+            next.images = [:]
+            next.readings = [:]
+        }
     }
 }
 
@@ -760,6 +769,7 @@ final class FloatingBarPanel: ModaFloatingPanel {
         model.isPanelVisible = false
         orderOut(nil)
         model.reset()
+        model.releaseArtworkCache()
     }
 
     private func installKeyMonitorIfNeeded() {

@@ -272,13 +272,26 @@ struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
     static func mainActor(
         _ provider: @escaping @Sendable @MainActor () -> SnapshotPair
     ) -> MenuBarDiagnosticContributor {
-        MenuBarDiagnosticContributor {
+        let box = DiagnosticSnapshotBox()
+        if Thread.isMainThread {
+            box.publish(MainActor.assumeIsolated(provider))
+        } else {
+            Task { @MainActor in
+                box.publish(provider())
+            }
+        }
+        return MenuBarDiagnosticContributor {
             if Thread.isMainThread {
-                return MainActor.assumeIsolated(provider)
+                let pair = MainActor.assumeIsolated(provider)
+                box.publish(pair)
+                return pair
             }
-            return DispatchQueue.main.sync {
-                MainActor.assumeIsolated(provider)
+            if box.markRefreshScheduled() {
+                Task { @MainActor in
+                    box.publish(provider())
+                }
             }
+            return box.read()
         }
     }
 
@@ -392,6 +405,34 @@ struct MenuBarDiagnosticContributor: DiagnosticContributor, Sendable {
             attachments.append(attachment)
         }
         return attachments
+    }
+}
+
+/// 诊断快照盒：主线程写入，任意线程无阻塞读取，避免 `DispatchQueue.main.sync`。
+final class DiagnosticSnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pair: MenuBarDiagnosticContributor.SnapshotPair = (nil, nil)
+    private var refreshScheduled = false
+
+    func publish(_ pair: MenuBarDiagnosticContributor.SnapshotPair) {
+        lock.lock()
+        self.pair = pair
+        refreshScheduled = false
+        lock.unlock()
+    }
+
+    func read() -> MenuBarDiagnosticContributor.SnapshotPair {
+        lock.lock()
+        defer { lock.unlock() }
+        return pair
+    }
+
+    func markRefreshScheduled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if refreshScheduled { return false }
+        refreshScheduled = true
+        return true
     }
 }
 

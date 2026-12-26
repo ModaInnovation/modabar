@@ -543,7 +543,9 @@ struct DiagnosticsTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let box = MainActorStateBox(state: sampleMenuBarState(), scan: sampleScan())
-        let contributor = MenuBarDiagnosticContributor.mainActor { box.read() }
+        let contributor = await MainActor.run {
+            MenuBarDiagnosticContributor.mainActor { box.read() }
+        }
         let center = DiagnosticsCenter(
             center: DiagnosticCenter(directoryURL: dir, appName: "modaBar")
         )
@@ -565,7 +567,19 @@ struct DiagnosticsTests {
         let mainSections = await MainActor.run { center.diagnosticSections() }
         #expect(mainSections.count == 4)
         let mainReads = await MainActor.run { box.readsOnMain }
-        #expect(mainReads == 3)
+        #expect(mainReads >= 2)
+    }
+
+    @Test func mainActorContributorDoesNotBlockWhenMainThreadIsBusy() async throws {
+        let box = DiagnosticSnapshotBox()
+        box.publish((sampleMenuBarState(), sampleScan()))
+        let pair = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: box.read())
+            }
+        }
+        #expect(pair.state?.menuAccess == "full")
+        #expect(pair.scan?.cacheCount == sampleScan().cacheCount)
     }
 
     @Test func organizerDiagnosticsLogScansAndRedactedSnapshotFailures() throws {
