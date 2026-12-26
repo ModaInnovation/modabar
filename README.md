@@ -65,8 +65,8 @@ Arrange icons visually in **Settings → Menu Bar** (or hold `⌘` and drag dire
 ### Second Menu Bar for Notched MacBooks
 
 - **Floating panel below the notch**: Displays hidden icons cleanly below the MacBook camera housing without colliding with the active app's menus.
-- **Single row or Grid layout**: Switch per display between a horizontally scrollable **Single row** and a **Grid** (`2–16` icons per row, default `5`), in **Full (with names)** or **Compact (icons only)** mode.
-- **Flexible icon rendering**: Choose **Original**, **Monochrome**, or **App icons** for the Second Menu Bar and layout editor. **App icons** work without Screen Recording; **Original** captures crisp status-bar artwork strictly in local memory.
+- **Single row or Grid layout**: Switch per display between **Single row** (automatically wraps to multiple rows when icons exceed screen width) and **Grid** (`2–16` icons per row, default `5`, in **Full (with names)** or **Compact (icons only)** mode).
+- **Flexible icon rendering**: Choose **Original**, **Monochrome**, or **App icons** for the Second Menu Bar and layout editor. **App icons** work without Screen Recording; **Original** and **Monochrome** capture crisp status-bar artwork strictly in local memory.
 - **Live numeric readings**: Refreshes once per second while the Second Menu Bar is open, with built-in module recognition for **iStat Menus** (CPU, Memory Pressure, Combined, Network, Temperature, Disks, Battery, Weather, Clock, GPU, Fans—across both standalone and Setapp editions) plus short live metrics (timers, percentages, transfer rates) exposed by other apps.
 - **Pin or auto-hide**: Pin the Second Menu Bar open, or let it close automatically on pointer leave (default `400 ms`) or inactivity (`5 / 10 / 15 / 30 / 60 s` or `Never`).
 
@@ -94,10 +94,10 @@ Arrange icons visually in **Settings → Menu Bar** (or hold `⌘` and drag dire
 | Show or hide icons | `⌃⌥B` or click the menu bar arrow |
 | Search all menu bar sections | `⌃⌥F` or `⌥`-click the arrow |
 | Open item (left-click) | `Return` in Search or Second Menu Bar |
-| Open context menu (right-click) | `⌘Return` in Search (or right-click / Control-click) |
+| Open context menu (right-click) | `⌘Return` in Search (or right-click / Control-click in Second Menu Bar) |
 | Toggle Always Visible ↔ Hidden | `⌥Return` in Search |
 | Quick-manage item in Second Menu Bar | `⌥` + Right-click |
-| Navigate icons | `←` / `→` in Second Menu Bar, `↑` / `↓` in Search |
+| Navigate icons | `←` / `→` in Second Menu Bar (`↑` / `↓` also in Grid mode), `↑` / `↓` in Search |
 | Close panel | `Esc` |
 | Open Settings & quick menu | Right-click (or `⌃`-click) the arrow |
 | Switch Settings tabs | `⌘1` through `⌘5` |
@@ -110,11 +110,11 @@ Objective comparison of **modaBar** alongside popular macOS menu bar managers:
 
 | Feature | modaBar | Bartender | Ice | Hidden Bar |
 | --- | --- | --- | --- | --- |
-| **Pricing & License** | Free, open source (Apache 2.0) | Paid commercial (closed source; also on Setapp) | Free, open source (MIT) | Free, open source (MIT) |
+| **Pricing & License** | Free, open source (Apache 2.0) | Paid commercial (closed source; also on Setapp) | Free, open source (GPL-3.0) | Free, open source (MIT) |
 | **Notch Second Bar** | Yes (single row or 2–16 col grid, live readings) | Yes (Bartender Bar below menu bar) | Yes (Ice Bar below menu bar) | No (inline divider only) |
 | **External Display Adaptation** | Per-display Auto (inline on monitors, auto-fallback to second bar) + Built-in / External layouts | Presets & trigger rules | Configurable bar reveal behavior | Inline divider across displays |
-| **Keyboard Icon Search** | Yes (`⌃⌥F`, name/pinyin/initials, `⌘↩` menu, `⌥↩` toggle) | Yes (built-in search) | Yes (built-in search) | No |
-| **System Requirements** | macOS 15 (Sequoia)+, Apple Silicon | macOS (Intel & Apple Silicon; varies by version) | macOS 14+, Intel & Apple Silicon | macOS 10.15+, Intel & Apple Silicon |
+| **Keyboard Icon Search** | Yes (`⌃⌥F`, name/pinyin/initials, `⌘↩` menu, `⌥↩` toggle) | Yes (built-in search) | Yes (built-in search) | Limited (macOS 27+) |
+| **System Requirements** | macOS 15 (Sequoia)+, Apple Silicon | macOS (Intel & Apple Silicon; varies by version) | macOS 14+, Intel & Apple Silicon | macOS 13+ (legacy v1.10 for 10.13–12), Intel & Apple Silicon |
 
 Need Intel Mac or pre-Sequoia macOS support? Consider **Ice** or **Bartender**. Looking for a free, Apache 2.0 native manager tailored to Apple Silicon Macs running macOS 15+ with notched MacBook and external monitor switching? **modaBar** is built for that workflow. See the [MacBook Notch Menu Bar Guide](https://modainnovation.com/guides/macbook-notch-menu-bar) for a full walkthrough.
 
