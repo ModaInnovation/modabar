@@ -6,6 +6,16 @@ struct MenuIconBitmap {
     let bounds: CGRect
     let lightGlyph: Bool
 
+    struct Scan: Equatable {
+        var opaque: Bool
+        var ink: Int
+        var brightness: Int
+        var left: Int
+        var top: Int
+        var right: Int
+        var bottom: Int
+    }
+
     init?(_ source: CGImage, composite: Bool, tightEdges: Bool) {
         let width = source.width
         let height = source.height
@@ -17,12 +27,29 @@ struct MenuIconBitmap {
               let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         defer { withExtendedLifetime(context) {} }
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let opaque = stride(from: 3, to: width * height * 4, by: 4).allSatisfy { data[$0] >= 250 }
-        if opaque {
+        var scan = Self.scan(data, width: width, height: height)
+        let capturedOpaque = scan.opaque
+        if capturedOpaque {
             guard composite else { return nil }
             Self.removeBackground(data, width: width, height: height)
+            scan = Self.scan(data, width: width, height: height)
         }
 
+        // 系统电池等图标没有横向留白。拒绝空图、背景块和明显偏向一侧的相邻图标残片。
+        guard scan.ink >= 4 * 255, scan.ink < width * height * 190,
+              !capturedOpaque || (scan.top > 0 && scan.bottom < height - 1),
+              tightEdges || (scan.left > 0 && scan.right < width - 1),
+              let output = capturedOpaque ? context.makeImage() : source else { return nil }
+        pixels = output
+        lightGlyph = scan.brightness > 2 * scan.ink
+        // 位图上下文的原点在左下，CGImage 的裁切原点在左上。
+        bounds = CGRect(x: scan.left, y: height - 1 - scan.bottom, width: scan.right - scan.left + 1, height: scan.bottom - scan.top + 1)
+            .insetBy(dx: -1, dy: -1).intersection(CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// One pass records both full opacity and the visible-ink metrics used for cropping.
+    static func scan(_ data: UnsafePointer<UInt8>, width: Int, height: Int) -> Scan {
+        var opaque = true
         var left = width, top = height, right = -1, bottom = -1
         var ink = 0
         var brightness = 0
@@ -30,6 +57,7 @@ struct MenuIconBitmap {
             for x in 0..<width {
                 let index = (y * width + x) * 4
                 let alpha = Int(data[index + 3])
+                if alpha < 250 { opaque = false }
                 guard alpha > 24 else { continue }
                 ink += alpha
                 brightness += Int(data[index]) + 2 * Int(data[index + 1]) + Int(data[index + 2])
@@ -39,16 +67,7 @@ struct MenuIconBitmap {
                 bottom = max(bottom, y)
             }
         }
-        // 系统电池等图标没有横向留白。拒绝空图、背景块和明显偏向一侧的相邻图标残片。
-        guard ink >= 4 * 255, ink < width * height * 190,
-              !opaque || (top > 0 && bottom < height - 1),
-              tightEdges || (left > 0 && right < width - 1),
-              let output = opaque ? context.makeImage() : source else { return nil }
-        pixels = output
-        lightGlyph = brightness > 2 * ink
-        // 位图上下文的原点在左下，CGImage 的裁切原点在左上。
-        bounds = CGRect(x: left, y: height - 1 - bottom, width: right - left + 1, height: bottom - top + 1)
-            .insetBy(dx: -1, dy: -1).intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        return Scan(opaque: opaque, ink: ink, brightness: brightness, left: left, top: top, right: right, bottom: bottom)
     }
 
     private typealias RGB = SIMD3<Double>

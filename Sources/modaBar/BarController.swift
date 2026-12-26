@@ -133,10 +133,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         self.accessProvider = accessProvider
         self.access = accessProvider()
         super.init()
-        self.preferences.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        coordinator.objectWillChange
+        // Settings only needs presentation (folded / drawer preview). Hover, pin, and
+        // context-menu changes stay on the coordinator so the settings window does not refresh.
+        coordinator.$presentation
+            .dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         self.preferences.onDelayChanged = { [weak self] in self?.scheduleFold() }
@@ -1296,15 +1296,33 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func refreshReadings(_ shown: [MenuEntry]) {
-        guard shown.contains(where: { $0.reading != nil || $0.metric != nil }) else { return }
+        guard !LiveReadingsRefresh.visibleTargets(shown).isEmpty else { return }
         startPendingScan { [weak self] in
+            var previous: [UUID: LiveReading] = [:]
+            var unchangedStreak = 0
             while !Task.isCancelled {
                 guard let self else { return }
+                guard LiveReadingsRefresh.shouldContinue(
+                    panelVisible: self.floatingBar.isVisible,
+                    mode: self.floatingBar.model.mode
+                ) else { return }
                 guard self.accessProvider() == .full else { self.refreshAccess(); return }
-                let readings = await AX.runOffMain(timeout: .milliseconds(800)) { LiveReading.sample(shown) } ?? [:]
+                let targets = LiveReadingsRefresh.visibleTargets(self.floatingBar.model.entries)
+                guard !targets.isEmpty else { return }
+                let readings = await AX.runOffMain(timeout: .milliseconds(800)) { LiveReading.sample(targets) } ?? [:]
                 guard !Task.isCancelled else { return }
+                guard LiveReadingsRefresh.shouldContinue(
+                    panelVisible: self.floatingBar.isVisible,
+                    mode: self.floatingBar.model.mode
+                ) else { return }
+                unchangedStreak = LiveReadingsRefresh.unchangedStreak(
+                    previous: unchangedStreak,
+                    before: previous,
+                    after: readings
+                )
+                previous = readings
                 self.floatingBar.refresh(readings)
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: LiveReadingsRefresh.interval(unchangedStreak: unchangedStreak))
             }
         }
     }

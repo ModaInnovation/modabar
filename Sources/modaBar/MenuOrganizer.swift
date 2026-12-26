@@ -20,10 +20,7 @@ final class MenuOrganizer: ObservableObject {
     var items: [MenuEntry] { repository.entries }
     // 第二菜单栏、搜索和整理页共用。去掉系统的「更多图标」，并补上系统略掉的图标。
     var displayItems: [MenuEntry] {
-        let apps = NSWorkspace.shared.runningApplications
-        let running = Dictionary(apps.compactMap { app in
-            app.bundleIdentifier.map { ($0, app.processIdentifier) }
-        }, uniquingKeysWith: { first, _ in first })
+        let running = runningBundlePIDs
         let unseen = (layout.newItems != .hidden && items.contains(where: { $0.isOverflow || $0.obscured }))
             ? cachedUnseenOmitted
             : []
@@ -95,6 +92,9 @@ final class MenuOrganizer: ObservableObject {
     private var unseenDiscoveryGeneration = 0
     private var lastArtworkRequest: (region: CGRect, time: TimeInterval)?
     private let unseenOmittedProvider: @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry]
+    private let runningBundlePIDsProvider: @MainActor () -> [String: pid_t]
+    private var cachedRunningBundlePIDs: [String: pid_t]?
+    private(set) var runningApplicationsLookupCount = 0
 
     init(
         preferences: PreferencesStore? = nil,
@@ -106,9 +106,11 @@ final class MenuOrganizer: ObservableObject {
         unseenOmittedProvider: @escaping @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
             OverflowAppDiscovery.unseenOmitted(entries: $0, layout: $1, runningApps: $2)
         },
-        accessProvider: @escaping () -> MenuAccess = { MenuAccess.current() }
+        accessProvider: @escaping () -> MenuAccess = { MenuAccess.current() },
+        runningBundlePIDsProvider: @escaping @MainActor () -> [String: pid_t] = { MenuOrganizer.liveRunningBundlePIDs() }
     ) {
         self.unseenOmittedProvider = unseenOmittedProvider
+        self.runningBundlePIDsProvider = runningBundlePIDsProvider
         let resolvedPreferences = preferences ?? PreferencesStore(defaults: defaults)
         let resolvedRepository = repository ?? MenuBarRepository()
         let topology = initialTopology ?? DisplayTopology.current(for: Display.current())
@@ -326,8 +328,28 @@ final class MenuOrganizer: ObservableObject {
         return task
     }
 
-    @discardableResult
+    func invalidateRunningApplicationsCache() {
+        let wasWarm = cachedRunningBundlePIDs != nil
+        cachedRunningBundlePIDs = nil
+        if wasWarm { objectWillChange.send() }
+    }
+
+    static func liveRunningBundlePIDs() -> [String: pid_t] {
+        Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
+            app.bundleIdentifier.map { ($0, app.processIdentifier) }
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var runningBundlePIDs: [String: pid_t] {
+        if let cachedRunningBundlePIDs { return cachedRunningBundlePIDs }
+        runningApplicationsLookupCount += 1
+        let running = runningBundlePIDsProvider()
+        cachedRunningBundlePIDs = running
+        return running
+    }
+
     func handleRunningApplicationsChanged(livePIDs: Set<pid_t>, hasAdded: Bool, runningApps: [RunningAppInfo]? = nil) -> Bool {
+        invalidateRunningApplicationsCache()
         let filtered = cachedUnseenOmitted.filter { livePIDs.contains($0.pid) }
         let pruned = filtered.count != cachedUnseenOmitted.count
         if pruned {
