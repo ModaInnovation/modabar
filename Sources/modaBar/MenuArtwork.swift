@@ -206,11 +206,12 @@ struct MenuArtwork {
         )
     }
 
-    private static func recolorNeutral(
+    /// Recolors neutral strokes in one pixel pass. Light glyphs darken for light surfaces;
+    /// dark glyphs lighten for dark surfaces.
+    static func recolorNeutral(
         _ source: CGImage,
         original image: NSImage,
-        targetRGB: (Int, Int, Int),
-        matches: (_ low: Int, _ high: Int, _ alpha: Int) -> Bool
+        lightGlyph: Bool
     ) -> NSImage {
         let width = source.width
         let height = source.height
@@ -219,30 +220,38 @@ struct MenuArtwork {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return image }
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        recolorNeutral(bytes, width: width, height: height, lightGlyph: lightGlyph)
+        guard let output = context.makeImage() else { return image }
+        return NSImage(cgImage: output, size: image.size)
+    }
+
+    static func recolorNeutral(
+        _ bytes: UnsafeMutablePointer<UInt8>,
+        width: Int,
+        height: Int,
+        lightGlyph: Bool
+    ) {
+        let targetRGB = lightGlyph ? (37, 41, 57) : (242, 244, 248)
         for offset in stride(from: 0, to: width * height * 4, by: 4) {
             let alpha = Int(bytes[offset + 3])
             guard alpha > 0 else { continue }
             let low = Int(min(bytes[offset], bytes[offset + 1], bytes[offset + 2]))
             let high = Int(max(bytes[offset], bytes[offset + 1], bytes[offset + 2]))
-            guard (high - low) * 5 < alpha, matches(low, high, alpha) else { continue }
+            guard (high - low) * 5 < alpha else { continue }
+            let matches = lightGlyph ? low * 2 > alpha : high * 2 < alpha
+            guard matches else { continue }
             bytes[offset] = UInt8(alpha * targetRGB.0 / 255)
             bytes[offset + 1] = UInt8(alpha * targetRGB.1 / 255)
             bytes[offset + 2] = UInt8(alpha * targetRGB.2 / 255)
         }
-        guard let output = context.makeImage() else { return image }
-        return NSImage(cgImage: output, size: image.size)
     }
 
     private static func darken(_ source: CGImage, original image: NSImage) -> NSImage {
-        recolorNeutral(source, original: image, targetRGB: (37, 41, 57)) { low, _, alpha in
-            low * 2 > alpha
-        }
+        recolorNeutral(source, original: image, lightGlyph: true)
     }
 
     private static func lighten(_ source: CGImage, original image: NSImage) -> NSImage {
-        recolorNeutral(source, original: image, targetRGB: (242, 244, 248)) { _, high, alpha in
-            high * 2 < alpha
-        }
+        recolorNeutral(source, original: image, lightGlyph: false)
     }
 
     init?(pixels: CGImage, size: CGSize, composite: Bool = false, tightEdges: Bool = false) {

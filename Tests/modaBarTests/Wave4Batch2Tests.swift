@@ -373,7 +373,7 @@ struct Wave4Batch2Tests {
         #expect(repo.entries(in: .drawer).map(\.key) == ["k/beta"])
     }
 
-    @Test func barControllerForwardsPreferencesAndCoordinatorChanges() {
+    @Test func barControllerPublishesPresentationWithoutHoverOrPreferenceNoise() {
         let bar = BarController()
         var changeCount = 0
         let cancellable = bar.objectWillChange.sink { _ in
@@ -384,11 +384,13 @@ struct Wave4Batch2Tests {
         let originalHoverDelay = bar.preferences.hoverDelay
         bar.preferences.hoverDelay = originalHoverDelay == 250 ? 400 : 250
         bar.preferences.hoverDelay = originalHoverDelay
-        #expect(changeCount >= 2)
+        #expect(changeCount == 0)
 
-        let beforeCoordinator = changeCount
+        bar.coordinator.setHover(HoverTarget(displayID: "test", zone: .arrow, region: CGRect(x: 0, y: 0, width: 10, height: 10)))
+        #expect(changeCount == 0)
+
         bar.coordinator.setPresentation(.folded)
-        #expect(changeCount > beforeCoordinator)
+        #expect(changeCount > 0)
     }
 
     // MARK: - ShortcutIconPickerModel

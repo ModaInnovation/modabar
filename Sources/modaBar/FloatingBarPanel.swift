@@ -182,28 +182,111 @@ struct FloatingBarNotice: Identifiable, Equatable {
     let tone: ModaBannerTone
 }
 
+struct FloatingBarSnapshot {
+    var mode: FloatingBarMode = .icons
+    var entries: [MenuEntry] = []
+    var images: [UUID: MenuArtwork] = [:]
+    var iconStyle: MenuIconStyle = .menuBar
+    var readings: [UUID: LiveReading] = [:]
+    var favoritesCount: Int = 0
+    var recentCount: Int = 0
+    var favoriteKeys: Set<String> = []
+    var message: String = tr("收纳区为空")
+    var hovering: Bool = false
+    var pinned: Bool = false
+    var passive: Bool = false
+    var isRefreshing: Bool = false
+    var layout: DrawerLayout = DrawerLayout(stored: nil)
+    var selectedIndex: Int?
+    var notice: FloatingBarNotice?
+    var focusSearchTrigger: Int = 0
+    var isPanelVisible: Bool = false
+}
+
 @MainActor
 final class FloatingBarModel: ObservableObject {
     let search = MenuSearch()
 
-    @Published var mode: FloatingBarMode = .icons
-    @Published var entries: [MenuEntry] = []
-    @Published var images: [UUID: MenuArtwork] = [:]
-    @Published var iconStyle: MenuIconStyle = .menuBar
-    @Published var readings: [UUID: LiveReading] = [:]
-    @Published var favoritesCount: Int = 0
-    @Published var recentCount: Int = 0
-    @Published var favoriteKeys: Set<String> = []
-    @Published var message: String = tr("收纳区为空")
-    @Published var hovering: Bool = false
-    @Published var pinned: Bool = false
-    @Published var passive: Bool = false
-    @Published var isRefreshing: Bool = false
-    @Published var layout: DrawerLayout = DrawerLayout(stored: nil)
-    @Published var selectedIndex: Int?
-    @Published var notice: FloatingBarNotice?
-    @Published var focusSearchTrigger: Int = 0
-    @Published var isPanelVisible: Bool = false
+    @Published private(set) var snapshot = FloatingBarSnapshot()
+
+    var mode: FloatingBarMode {
+        get { snapshot.mode }
+        set { snapshot.mode = newValue }
+    }
+    var entries: [MenuEntry] {
+        get { snapshot.entries }
+        set { snapshot.entries = newValue }
+    }
+    var images: [UUID: MenuArtwork] {
+        get { snapshot.images }
+        set { snapshot.images = newValue }
+    }
+    var iconStyle: MenuIconStyle {
+        get { snapshot.iconStyle }
+        set { snapshot.iconStyle = newValue }
+    }
+    var readings: [UUID: LiveReading] {
+        get { snapshot.readings }
+        set { snapshot.readings = newValue }
+    }
+    var favoritesCount: Int {
+        get { snapshot.favoritesCount }
+        set { snapshot.favoritesCount = newValue }
+    }
+    var recentCount: Int {
+        get { snapshot.recentCount }
+        set { snapshot.recentCount = newValue }
+    }
+    var favoriteKeys: Set<String> {
+        get { snapshot.favoriteKeys }
+        set { snapshot.favoriteKeys = newValue }
+    }
+    var message: String {
+        get { snapshot.message }
+        set { snapshot.message = newValue }
+    }
+    var hovering: Bool {
+        get { snapshot.hovering }
+        set { snapshot.hovering = newValue }
+    }
+    var pinned: Bool {
+        get { snapshot.pinned }
+        set { snapshot.pinned = newValue }
+    }
+    var passive: Bool {
+        get { snapshot.passive }
+        set { snapshot.passive = newValue }
+    }
+    var isRefreshing: Bool {
+        get { snapshot.isRefreshing }
+        set { snapshot.isRefreshing = newValue }
+    }
+    var layout: DrawerLayout {
+        get { snapshot.layout }
+        set { snapshot.layout = newValue }
+    }
+    var selectedIndex: Int? {
+        get { snapshot.selectedIndex }
+        set { snapshot.selectedIndex = newValue }
+    }
+    var notice: FloatingBarNotice? {
+        get { snapshot.notice }
+        set { snapshot.notice = newValue }
+    }
+    var focusSearchTrigger: Int {
+        get { snapshot.focusSearchTrigger }
+        set { snapshot.focusSearchTrigger = newValue }
+    }
+    var isPanelVisible: Bool {
+        get { snapshot.isPanelVisible }
+        set { snapshot.isPanelVisible = newValue }
+    }
+
+    private func updateSnapshot(_ body: (inout FloatingBarSnapshot) -> Void) {
+        var next = snapshot
+        body(&next)
+        snapshot = next
+    }
 
     var searchEntriesProvider: (() -> [MenuEntry])?
     var onActivate: ((MenuEntry, MenuClickIntent) -> Void)?
@@ -277,24 +360,26 @@ final class FloatingBarModel: ObservableObject {
         layout: DrawerLayout,
         bounds: CGSize
     ) {
-        self.entries = entries
-        self.images = images
-        self.favoritesCount = favorites
-        self.recentCount = recent
-        self.favoriteKeys = favoriteKeys
-        self.message = message
-        self.hovering = hovering
-        self.pinned = pinned
-        self.passive = passive
-        self.layout = layout
-        self.availableBounds = bounds
-        self.isRefreshing = false
-        self.selectedIndex = nil
-        self.readings = Dictionary(uniqueKeysWithValues: entries.map { entry in
-            (entry.id, LiveReading(entry: entry, title: entry.metric ?? entry.detail))
-        })
         let previous = mode
-        mode = .icons
+        availableBounds = bounds
+        updateSnapshot { next in
+            next.entries = entries
+            next.images = images
+            next.favoritesCount = favorites
+            next.recentCount = recent
+            next.favoriteKeys = favoriteKeys
+            next.message = message
+            next.hovering = hovering
+            next.pinned = pinned
+            next.passive = passive
+            next.layout = layout
+            next.isRefreshing = false
+            next.selectedIndex = nil
+            next.readings = Dictionary(uniqueKeysWithValues: entries.map { entry in
+                (entry.id, LiveReading(entry: entry, title: entry.metric ?? entry.detail))
+            })
+            next.mode = .icons
+        }
         search.showingGuide = false
         search.query = ""
         if previous != .icons { onModeChanged?(.icons) }
@@ -313,8 +398,10 @@ final class FloatingBarModel: ObservableObject {
         }
         let nextMode: FloatingBarMode = search.showingGuide ? .guide : .search
         let changed = mode != nextMode
-        mode = nextMode
-        focusSearchTrigger += 1
+        updateSnapshot { next in
+            next.mode = nextMode
+            next.focusSearchTrigger += 1
+        }
         if changed { onModeChanged?(nextMode) }
         onSizeInvalidated?()
     }
@@ -335,16 +422,18 @@ final class FloatingBarModel: ObservableObject {
         favoriteKeys: Set<String>,
         layout: DrawerLayout
     ) {
-        self.entries = entries
-        self.images = images
-        self.favoritesCount = favorites
-        self.recentCount = recent
-        self.favoriteKeys = favoriteKeys
-        self.layout = layout
-        self.isRefreshing = false
-        self.readings = Dictionary(uniqueKeysWithValues: entries.map { entry in
-            (entry.id, LiveReading(entry: entry, title: entry.metric ?? entry.detail))
-        })
+        updateSnapshot { next in
+            next.entries = entries
+            next.images = images
+            next.favoritesCount = favorites
+            next.recentCount = recent
+            next.favoriteKeys = favoriteKeys
+            next.layout = layout
+            next.isRefreshing = false
+            next.readings = Dictionary(uniqueKeysWithValues: entries.map { entry in
+                (entry.id, LiveReading(entry: entry, title: entry.metric ?? entry.detail))
+            })
+        }
         onSizeInvalidated?()
     }
 
@@ -375,8 +464,10 @@ final class FloatingBarModel: ObservableObject {
         onRequestKeyFocus?()
         let nextMode: FloatingBarMode = search.showingGuide ? .guide : .search
         let changed = mode != nextMode
-        mode = nextMode
-        focusSearchTrigger += 1
+        updateSnapshot { next in
+            next.mode = nextMode
+            next.focusSearchTrigger += 1
+        }
         if changed { onModeChanged?(nextMode) }
         onSizeInvalidated?()
     }
@@ -391,8 +482,10 @@ final class FloatingBarModel: ObservableObject {
             search.query = ""
             search.selected = 0
             search.showingGuide = false
-            mode = .icons
-            selectedIndex = nil
+            updateSnapshot { next in
+                next.mode = .icons
+                next.selectedIndex = nil
+            }
             onModeChanged?(.icons)
             onSizeInvalidated?()
             return .returnedToIcons
@@ -418,9 +511,14 @@ final class FloatingBarModel: ObservableObject {
     }
 
     func updateReadings(_ next: [UUID: LiveReading]) {
-        for (id, reading) in next where readings[id] != reading {
-            readings[id] = reading
+        var merged = readings
+        var changed = false
+        for (id, reading) in next where merged[id] != reading {
+            merged[id] = reading
+            changed = true
         }
+        guard changed else { return }
+        readings = merged
     }
 
     func showNotice(_ text: String, tone: ModaBannerTone = .warning, duration: TimeInterval = 2.0) {
@@ -447,13 +545,15 @@ final class FloatingBarModel: ObservableObject {
     func reset() {
         noticeTask?.cancel()
         noticeTask = nil
-        notice = nil
-        selectedIndex = nil
-        isRefreshing = false
-        hovering = false
-        pinned = false
-        passive = false
-        mode = .icons
+        updateSnapshot { next in
+            next.notice = nil
+            next.selectedIndex = nil
+            next.isRefreshing = false
+            next.hovering = false
+            next.pinned = false
+            next.passive = false
+            next.mode = .icons
+        }
         search.choices = []
         search.query = ""
         search.busy = false

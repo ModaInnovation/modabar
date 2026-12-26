@@ -35,7 +35,13 @@ enum SettingsPage: String, CaseIterable, Hashable {
 
 struct SettingsView: View {
     @ObservedObject var bar: BarController
+    @ObservedObject private var preferences: PreferencesStore
     @ObservedObject private var updates = UpdateCenter.shared
+
+    init(bar: BarController) {
+        self.bar = bar
+        self.preferences = bar.preferences
+    }
 
     private var navItems: [ModaSettingsNavItem<SettingsPage>] {
         SettingsPage.allCases.map { page in
@@ -50,6 +56,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let _ = preferences.iconStyle
         ModaSettingsContainer(
             productSuffix: "Bar",
             appIcon: ModaTheme.appIcon,

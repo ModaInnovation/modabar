@@ -49,8 +49,7 @@ struct MenuEntry: Identifiable {
     }
 
     var icon: NSImage? {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
-        return AppOwner.url(of: app).map { NSWorkspace.shared.icon(forFile: $0.path) } ?? app.icon
+        AppIconCache.shared.icon(forPID: pid)
     }
 
     // MenuBarAgent 的外层分组对应实际绘制区域，内层按钮的命中区域可能越过边界。
