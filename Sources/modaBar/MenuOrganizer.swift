@@ -702,12 +702,14 @@ final class MenuOrganizer: ObservableObject {
         let usesAgent = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").isEmpty
         let wideDivider = usesAgent ? nil : wider.anchorX(strip.markerFrame ?? strip.anchorFrame, displays: screens)
         let wideHidden = usesAgent ? nil : MenuSection.validHidden(wider.anchorX(strip.hiddenFrame, displays: screens), leftOf: wideDivider)
-        let wideEntries = await AX.runOffMain(
-            timeout: .seconds(4),
-            flightKey: MenuReader.scanFlightKey(in: wideRegion, dividerX: wideDivider, hiddenX: wideHidden, access: .full)
-        ) {
-            try? MenuReader.entries(in: wideRegion, dividerX: wideDivider, hiddenX: wideHidden, access: .full)
-        } ?? nil
+        let wideEntries = await ScanSession.shared.scanEntries(
+            in: wideRegion,
+            dividerX: wideDivider,
+            hiddenX: wideHidden,
+            access: .full,
+            source: "organizer.supplement",
+            recordDiagnostics: false
+        )
         guard !Task.isCancelled, let wideEntries, !wideEntries.isEmpty else { return entries }
         return MenuReader.mergeSupplementaryEntries(primary: entries, supplementary: wideEntries)
     }
@@ -721,6 +723,8 @@ final class MenuOrganizer: ObservableObject {
         allowRecompact: Bool = true
     ) async -> SnapshotOutcome? {
         guard !Task.isCancelled else { return nil }
+        ScanSession.shared.beginCycle()
+        defer { ScanSession.shared.endCycle() }
         strip.syncOrder()
         let screens = Display.current()
         let anchorFrame = strip.anchorFrame
@@ -768,23 +772,48 @@ final class MenuOrganizer: ObservableObject {
         }
         if expanded {
             let remembered = probeUnrecorded ? repository.entries : []
-            let outcome = await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):expanded") {
-                Self.scanExpandedDisplays(
-                    screens: screens,
-                    anchorFrame: anchorFrame,
-                    markerFrame: markerFrame,
-                    hiddenFrame: hiddenFrame,
-                    isModern: isModern,
-                    allowReadOnlyFallback: allowReadOnlyFallback,
-                    markerVisible: markerVisible,
-                    hiddenVisible: hiddenVisible,
-                    hasOverflow: { MenuReader.overflow(in: $0) != nil },
-                    readGeometry: { geom in
-                        if probeUnrecorded || !owners.isEmpty {
-                            return try? MenuReader.entries(
-                                in: geom.region,
-                                dividerX: geom.divider.midX,
-                                hiddenX: geom.hidden?.midX,
+            let scanKey = [
+                "organizer-expanded",
+                source,
+                screens.map(\.id).joined(separator: ","),
+                String(describing: anchorFrame),
+                String(describing: markerFrame),
+                String(describing: hiddenFrame),
+                probeUnrecorded ? "probe" : "noprobe",
+                owners.sorted().map(String.init).joined(separator: ","),
+            ].joined(separator: ":")
+            let outcome = await ScanSession.shared.run(key: scanKey, force: !allowRecompact) {
+                await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):expanded") {
+                    Self.scanExpandedDisplays(
+                        screens: screens,
+                        anchorFrame: anchorFrame,
+                        markerFrame: markerFrame,
+                        hiddenFrame: hiddenFrame,
+                        isModern: isModern,
+                        allowReadOnlyFallback: allowReadOnlyFallback,
+                        markerVisible: markerVisible,
+                        hiddenVisible: hiddenVisible,
+                        hasOverflow: { MenuReader.overflow(in: $0) != nil },
+                        readGeometry: { geom in
+                            if probeUnrecorded || !owners.isEmpty {
+                                return try? MenuReader.entries(
+                                    in: geom.region,
+                                    dividerX: geom.divider.midX,
+                                    hiddenX: geom.hidden?.midX,
+                                    access: .full,
+                                    remembered: remembered,
+                                    probeOwners: owners,
+                                    probeUnrecordedInOverflow: probeUnrecorded,
+                                    onStats: onStats
+                                )
+                            }
+                            return try? geom.read(onStats: onStats)
+                        },
+                        readFallback: { region, dividerX, hiddenX in
+                            try? MenuReader.entries(
+                                in: region,
+                                dividerX: dividerX,
+                                hiddenX: hiddenX,
                                 access: .full,
                                 remembered: remembered,
                                 probeOwners: owners,
@@ -792,21 +821,8 @@ final class MenuOrganizer: ObservableObject {
                                 onStats: onStats
                             )
                         }
-                        return try? geom.read(onStats: onStats)
-                    },
-                    readFallback: { region, dividerX, hiddenX in
-                        try? MenuReader.entries(
-                            in: region,
-                            dividerX: dividerX,
-                            hiddenX: hiddenX,
-                            access: .full,
-                            remembered: remembered,
-                            probeOwners: owners,
-                            probeUnrecordedInOverflow: probeUnrecorded,
-                            onStats: onStats
-                        )
-                    }
-                )
+                    )
+                }
             }
             guard !Task.isCancelled else { return nil }
             guard accessProvider() == .full else {
@@ -866,6 +882,7 @@ final class MenuOrganizer: ObservableObject {
                                 ]
                             )
                             await waitForBarStabilization(timeout: .milliseconds(500), initialDelay: .milliseconds(60))
+                            ScanSession.shared.invalidate(.geometryChanged)
                             return await snapshot(
                                 expanded: true,
                                 owners: owners,
@@ -892,26 +909,34 @@ final class MenuOrganizer: ObservableObject {
         let remembered = repository.entries
         let candidates = Self.candidateDisplays(screens: screens, anchorFrame: anchorFrame)
         let searchDisplays = isModern ? Array(candidates.prefix(1)) : candidates
-        let outcome = await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):collapsed") { () -> ExpandedSnapshotResult? in
-            for display in searchDisplays {
-                let region = display.quartzBar(primaryTop: primaryTop)
-                let divider = display.anchorX(anchorFrame, displays: screens)
-                let hidden = MenuSection.validHidden(display.anchorX(hiddenFrame, displays: screens), leftOf: divider)
-                if let entries = try? MenuReader.entries(
-                    in: region,
-                    dividerX: divider,
-                    hiddenX: hidden,
-                    access: .full,
-                    remembered: remembered,
-                    probeOwners: owners,
-                    probeUnrecordedInOverflow: probeUnrecorded,
-                    onStats: onStats
-                ), !entries.isEmpty {
-                    return ExpandedSnapshotResult(entries: entries, display: display)
+        let collapsedKey = [
+            "organizer-collapsed",
+            source,
+            searchDisplays.map(\.id).joined(separator: ","),
+            probeUnrecorded ? "probe" : "noprobe",
+        ].joined(separator: ":")
+        let outcome = await ScanSession.shared.run(key: collapsedKey) {
+            await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):collapsed") { () -> ExpandedSnapshotResult? in
+                for display in searchDisplays {
+                    let region = display.quartzBar(primaryTop: primaryTop)
+                    let divider = display.anchorX(anchorFrame, displays: screens)
+                    let hidden = MenuSection.validHidden(display.anchorX(hiddenFrame, displays: screens), leftOf: divider)
+                    if let entries = try? MenuReader.entries(
+                        in: region,
+                        dividerX: divider,
+                        hiddenX: hidden,
+                        access: .full,
+                        remembered: remembered,
+                        probeOwners: owners,
+                        probeUnrecordedInOverflow: probeUnrecorded,
+                        onStats: onStats
+                    ), !entries.isEmpty {
+                        return ExpandedSnapshotResult(entries: entries, display: display)
+                    }
                 }
-            }
-            return nil
-        } ?? nil
+                return nil
+            } ?? nil
+        }
         guard !Task.isCancelled else { return nil }
         guard accessProvider() == .full else {
             recordSnapshotFailure(reason: "accessDenied", source: source, screens: screens,
@@ -1446,6 +1471,7 @@ final class MenuOrganizer: ObservableObject {
             }
             let move = LayoutMove(key: key, section: section, before: nil)
             let before = self.layout
+            ScanSession.shared.invalidate(.itemsChanged)
             guard let updated = await self.apply(move, source: "organizer.flush"), !Task.isCancelled else {
                 if !Task.isCancelled {
                     finished(false, tr("无法确认位置，请刷新后重试。"))
@@ -1467,6 +1493,7 @@ final class MenuOrganizer: ObservableObject {
     }
 
     private func apply(_ move: LayoutMove, source: String = "organizer.flush") async -> [MenuEntry]? {
+        ScanSession.shared.invalidate(.itemsChanged)
         guard let initial = await snapshot(source: source, allowReadOnlyFallback: false) else { return nil }
         var result = initial.entries
         defer { overflow.restore() }
