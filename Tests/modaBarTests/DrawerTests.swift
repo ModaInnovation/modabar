@@ -530,7 +530,32 @@ struct DrawerTests {
         #expect(AX.identifier(status: .success, value: NSNumber(value: 7)) == nil)
         for status in [AXError.cannotComplete, .invalidUIElement, .apiDisabled] {
             #expect(AX.identifier(status: status, value: nil) == nil)
+            #expect(AX.supportsPress(status: status, actions: nil) == nil)
         }
+        #expect(AX.supportsPress(status: .success, actions: [kAXPressAction]) == true)
+        #expect(AX.supportsPress(status: .success, actions: []) == false)
+        #expect(AX.supportsPress(status: .actionUnsupported, actions: nil) == false)
+    }
+
+    @Test func aFailedIdentifierReadDoesNotMakeItsAnonymousSiblingUnique() {
+        func item(_ key: String, pid: pid_t, proxy: pid_t) -> MenuEntry {
+            MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: .zero,
+                      element: AXUIElementCreateApplication(proxy), isOverflow: false,
+                      inDrawer: true, key: key, canMove: true)
+        }
+        let original = item("app/", pid: 42, proxy: 100)
+        let sibling = item("app/", pid: 42, proxy: 101)
+        let identified = item("app/module", pid: 42, proxy: 102)
+        let other = item("other/", pid: 43, proxy: 103)
+        let scan = MenuScanCollector()
+        scan.recordUnresolvedOwner(original.pid, bundle: original.bundlePrefix)
+        let entries = MenuReader.resolvedEntries([sibling, identified, other], unresolvedOwners: scan.unresolvedOwners)
+        #expect(entries.map(\.canMove) == [false, true, true])
+        #expect(ItemLink.resolve(original.key, in: entries, running: ["app"]) == nil)
+        #expect(original.drawerTarget(in: entries) == nil)
+        #expect(original.resolveOmittedTarget(in: entries) == nil)
+        let complete = MenuReader.resolvedEntries([sibling, identified, other])
+        #expect(ItemLink.resolve(original.key, in: complete, running: ["app"])?.id == sibling.id)
     }
 
     @Test func aReusedAccessibilityProxyMustStillMatchTheScannedItem() {

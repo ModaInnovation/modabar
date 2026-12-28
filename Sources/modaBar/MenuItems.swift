@@ -113,6 +113,7 @@ struct MenuEntry: Identifiable {
     ) -> MenuEntry? {
         let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow && $0.reading == reading }
         if let exact = matches.first(where: { CFEqual($0.element, element) }) {
+            if exact.ambiguous && key.hasSuffix("/") { return nil }
             return exact.section == expected ? exact : nil
         }
         // 应用可以在进程不退出时重建状态项。只有当前仍唯一的同一模块可以重新绑定。
@@ -146,11 +147,11 @@ struct MenuEntry: Identifiable {
 
     func resolveOmittedTarget(in entries: [MenuEntry]) -> MenuEntry? {
         let exact = entries.filter { !$0.isOverflow && $0.key == key }
-        if exact.count == 1 { return exact[0] }
+        if exact.count == 1 { return exact[0].ambiguous ? nil : exact[0] }
         guard exact.isEmpty, ephemeral, key.hasSuffix("/") else { return nil }
         guard !entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) else { return nil }
         let byPID = entries.filter { !$0.isOverflow && !$0.isSystem && $0.pid == pid && $0.key.hasPrefix(key) }
-        return byPID.count == 1 ? byPID[0] : nil
+        return byPID.count == 1 && !byPID[0].ambiguous ? byPID[0] : nil
     }
 
     static func framesMatchTarget(hitBounds: CGRect, targetFrame: CGRect, point: CGPoint) -> Bool {
@@ -246,7 +247,7 @@ struct MenuEntry: Identifiable {
         let unwrapped = Self.unwrapSingleChildGroup(
             from: hit,
             maxDepth: 2,
-            matchesRoot: matchesElementOrGroup,
+            matchesRoot: { CFEqual($0, element) },
             matchesElement: { CFEqual($0, element) },
             roleOf: { AX.read($0, kAXRoleAttribute, timeout: AX.defaultTimeout) as? String },
             childrenOf: { AX.children($0, timeout: AX.defaultTimeout) }
@@ -750,12 +751,20 @@ enum AX {
         return frame
     }
 
-    static func supportsPress(_ element: AXUIElement, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> Bool {
+    static func supportsPress(_ element: AXUIElement, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> Bool? {
         setTimeout(element, seconds: timeout)
         var actions: CFArray?
         let status = AXUIElementCopyActionNames(element, &actions)
         if status != .success { collector?.recordAXError(status) }
-        return (actions as? [String])?.contains(kAXPressAction) == true
+        return supportsPress(status: status, actions: actions as? [String])
+    }
+
+    static func supportsPress(status: AXError, actions: [String]?) -> Bool? {
+        switch status {
+        case .success: actions?.contains(kAXPressAction) == true
+        case .actionUnsupported, .attributeUnsupported, .noValue, .notImplemented: false
+        default: nil
+        }
     }
 }
 
@@ -831,7 +840,7 @@ enum MenuReader {
                   element: element, isOverflow: true, inDrawer: true, overflowExpanded: name.hasSuffix("-expanded"))
     }
 
-    enum ReadError: Error { case accessDenied }
+    enum ReadError: Error { case accessDenied, incomplete }
 
     static func hasMenu(in pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
@@ -853,8 +862,9 @@ enum MenuReader {
     static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess,
                         remembered: [MenuEntry] = [], probeOwners: Set<pid_t> = [],
                         probeUnrecordedInOverflow: Bool = false,
+                        requireComplete: Bool = false,
                         onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
-        let collector = onStats != nil ? MenuScanCollector() : nil
+        let collector = MenuScanCollector()
         do {
             var items = try read(in: region, dividerX: dividerX, hiddenX: hiddenX, access: access, collector: collector)
             if access == .full {
@@ -910,11 +920,13 @@ enum MenuReader {
             }
             // 命中测试只用于挑选副本。系统无响应时，本次扫描余下的项目按可见性回退。
             var hitTestingAvailable = true
-            items = resolvedEntries(items) { point in
+            let unresolved = collector.unresolvedOwners
+            if requireComplete && !unresolved.isEmpty { throw ReadError.incomplete }
+            items = resolvedEntries(items, unresolvedOwners: unresolved) { point in
                 guard hitTestingAvailable, !Task.isCancelled else { return nil }
                 let (status, hit) = AX.elementAtPosition(point, timeout: AX.minTimeout)
                 guard status == .success else {
-                    collector?.recordAXError(status)
+                    collector.recordAXError(status)
                     if status == .cannotComplete || status == .apiDisabled { hitTestingAvailable = false }
                     return nil
                 }
@@ -926,16 +938,14 @@ enum MenuReader {
                     items[index].alwaysHidden = true
                 }
             }
-            if let collector { onStats?(collector.finish(entries: items)) }
+            onStats?(collector.finish(entries: items))
             return items
         } catch ReadError.accessDenied {
-            if let collector {
-                collector.markAccessDenied()
-                onStats?(collector.finish(entries: []))
-            }
+            collector.markAccessDenied()
+            onStats?(collector.finish(entries: []))
             throw ReadError.accessDenied
         } catch {
-            if let collector { onStats?(collector.finish(entries: [])) }
+            onStats?(collector.finish(entries: []))
             throw error
         }
     }
@@ -1030,18 +1040,21 @@ enum MenuReader {
     }
 
     static func resolvedEntries(
-        _ entries: [MenuEntry], hitTest: ((CGPoint) -> AXUIElement?)? = nil
+        _ entries: [MenuEntry], unresolvedOwners: [pid_t: String] = [:], hitTest: ((CGPoint) -> AXUIElement?)? = nil
     ) -> [MenuEntry] {
         var items = coalescingSystemExtras(entries, hitTest: hitTest)
-        markAmbiguous(&items)
+        markAmbiguous(&items, unresolvedOwners: unresolvedOwners)
         return items
     }
 
-    static func markAmbiguous(_ items: inout [MenuEntry]) {
+    static func markAmbiguous(_ items: inout [MenuEntry], unresolvedOwners: [pid_t: String] = [:]) {
         let groups = Dictionary(grouping: items, by: \.key)
         for index in items.indices {
-            let key = items[index].key
-            if key.isEmpty || groups[key]?.count != 1 {
+            let item = items[index]
+            // 同一应用漏读了一个标识时，剩下的匿名项不能被认作唯一的快捷键或移动目标。
+            let unresolved = item.key.hasSuffix("/") && (unresolvedOwners[item.pid] != nil
+                || unresolvedOwners.values.contains(item.bundlePrefix))
+            if item.key.isEmpty || groups[item.key]?.count != 1 || unresolved {
                 items[index].ambiguous = true
                 items[index].canMove = false
             }
@@ -1212,15 +1225,22 @@ enum MenuReader {
             return nil
         }
         guard pid != getpid() else { return nil }
-        AX.setTimeout(element, seconds: 0.18)
-        guard AX.supportsPress(element, timeout: 0.18, collector: collector) else {
+        let press = AX.supportsPress(element, timeout: 0.18, collector: collector)
+        guard press == true else {
+            if press == nil {
+                let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+                collector?.recordUnresolvedOwner(pid, bundle: bundle)
+            }
             collector?.addSupportsPressDropped()
             return nil
         }
         guard let app = NSRunningApplication(processIdentifier: pid),
               app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
         let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
-        guard let identifier = AX.identifier(element, timeout: 0.18, collector: collector) else { return nil }
+        guard let identifier = AX.identifier(element, timeout: 0.18, collector: collector) else {
+            collector?.recordUnresolvedOwner(pid, bundle: app.bundleIdentifier ?? "")
+            return nil
+        }
         let label = AX.read(element, kAXDescriptionAttribute, timeout: 0.18) as? String
         let bundle = app.bundleIdentifier ?? ""
         let readingProvider = LiveReadingRegistry.shared.provider(forBundleIdentifier: bundle)

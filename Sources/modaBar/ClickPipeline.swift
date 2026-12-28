@@ -170,7 +170,6 @@ final class ClickPipeline {
         }
         if !result.contains(where: \.isOverflow) {
             host.migrateLinks(result)
-            host.repository.update(entries: resolved, includesHidden: all)
         }
         return (resolved, region)
     }
@@ -243,11 +242,11 @@ final class ClickPipeline {
             var overflowWasExpanded = false
             var axFallbackState = "skipped"
             if !sent {
+                var revealAll = fromSearch || shortcutKey != nil || entry?.alwaysHidden == true
                 for attempt in 0..<3 {
                     guard !Task.isCancelled else { return }
                     attemptsRun = attempt + 1
-                    guard let result = await self.clickTargets(on: display, retry: attempt > 0,
-                                                             all: fromSearch || shortcutKey != nil || entry?.alwaysHidden == true) else {
+                    guard let result = await self.clickTargets(on: display, retry: attempt > 0, all: revealAll) else {
                         lastFailureReason = "clickTargetsEmpty"
                         continue
                     }
@@ -299,8 +298,17 @@ final class ClickPipeline {
                         break
                     }
                     guard let target = match else {
+                        // 隐藏分隔之间夹着新图标时，局部展开会漏读它，或把它归到始终隐藏区。
+                        // 下一轮按刷新面板时的完整范围核对，仍要求进程、标识和分区匹配。
+                        if entry?.section == .drawer, host.strip.hasExpandedHiddenDivider {
+                            revealAll = true
+                        }
                         lastFailureReason = "drawerTargetNil"
                         continue
+                    }
+                    // 未找到用户所点图标的局部读数不能覆盖完整快照。
+                    if !result.entries.contains(where: { $0.isOverflow || $0.obscured }) {
+                        host.repository.update(entries: result.entries, includesHidden: revealAll)
                     }
                     selected = target
                     if target.recovered, MenuClickPolicy.canFallbackToAXPress(

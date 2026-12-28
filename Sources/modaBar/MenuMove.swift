@@ -9,7 +9,8 @@ struct MenuGeometry: Equatable {
     let anchor: CGRect
 
     func read(onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
-        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden?.midX, access: .full, onStats: onStats)
+        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden?.midX,
+                               access: .full, requireComplete: true, onStats: onStats)
     }
 
     func destination(for move: LayoutMove, items: [MenuEntry]) -> CGPoint? {
@@ -109,6 +110,7 @@ extension MenuGeometry {
 
 extension LayoutMove {
     func matches(_ entries: [MenuEntry]) -> Bool {
+        guard !entries.contains(where: { $0.obscured || ($0.isOverflow && !$0.overflowExpanded) }) else { return false }
         if section == .drawer, entries.contains(where: \.isOverflow) {
             return entries.contains { $0.key == key && $0.canMove && $0.section == .drawer }
         }
@@ -118,60 +120,168 @@ extension LayoutMove {
     }
 }
 
-// MenuBarAgent 用同一次左键手势的松开位置决定重排还是移除。它接管前后，
-// 另一次按下都可能把松开事件送到别的窗口。保护仅从自己的按下到自己的松开。
-final class MenuDragSession {
+// MenuBarAgent 异步接管拖动。接管前提前松开，下一次用户松开就可能变成重排的落点。
+// 在同一事件流中按先后顺序提交完整的左键手势，保留用户原有的坐标、时间戳和修饰键。
+@MainActor final class MenuDragSession {
     enum Phase { case ready, holding, released, interrupted }
     private(set) var phase = Phase.ready
     let tag = Int64.random(in: 1...Int64.max)
-    private var deadline = ContinuousClock.now
+    private(set) var deadline = ContinuousClock.now
+    private(set) var userPressed = false
+    private var userPosition: CGPoint?
+    private var userHolding = false
+    private var pending: [CGEvent] = []
 
     func canDrag(at time: ContinuousClock.Instant = .now) -> Bool {
         phase == .holding && time < deadline
     }
 
-    func allows(_ type: CGEventType, own: Bool, now: ContinuousClock.Instant = .now) -> Bool {
-        guard type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp else { return true }
-        if own {
-            guard phase != .interrupted else { return false }
-            if type == .leftMouseDown {
-                phase = .holding
-                deadline = now.advanced(by: .milliseconds(300))
-            }
-            if type == .leftMouseUp { phase = .released }
+    func forward(_ event: CGEvent, at time: ContinuousClock.Instant = .now, post: (CGEvent) -> Void) -> Bool {
+        let type = event.type
+        guard type == .mouseMoved || type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp else {
             return true
         }
-        // 用户先按下时，原样交给用户，取消尚未发出的整组手势。
-        if phase == .ready { phase = .interrupted }
-        return !canDrag(at: now)
+        if event.getIntegerValueField(.eventSourceUserData) != tag {
+            userPosition = event.location
+            if type == .mouseMoved { return true }
+            userPressed = true
+            userHolding = type != .leftMouseUp
+            guard phase == .holding else { return true }
+            pending.append(event.copy() ?? event)
+            return false
+        }
+        switch type {
+        case .leftMouseDown where phase == .ready:
+            // 用户先按下时，必须等程序自己的按下到达这里并被拦住，才能停用端口。
+            guard !userPressed else {
+                phase = .interrupted
+                return false
+            }
+            phase = .holding
+            deadline = time.advanced(by: .milliseconds(300))
+            return true
+        case .leftMouseDragged:
+            return canDrag(at: time)
+        case .leftMouseUp where phase == .holding:
+            phase = .released
+            guard !pending.isEmpty else { return true }
+            post(event)
+            flush(post)
+            return false
+        default:
+            return false
+        }
     }
 
-    // 即使外层因换屏取消，已经排进事件队列的按下和松开也必须成对处理。
-    @MainActor func waitFor(_ target: Phase) async -> Bool {
-        await Task { @MainActor in
-            await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(80), pollInterval: .milliseconds(5)) {
-                self.phase == target && NSEvent.pressedMouseButtons == (target == .holding ? 1 : 0)
+    private func flush(_ post: (CGEvent) -> Void) {
+        pending.forEach(post)
+        pending.removeAll()
+    }
+
+    // tapPostEvent 会把原事件送到用户的窗口，但不会把全局指针从菜单栏移回去。
+    // 仅在指针还停在本次落点时复位，后来发生的移动始终优先。
+    func restorePoint(original: CGPoint, release: CGPoint, cursor: CGPoint) -> CGPoint? {
+        guard phase == .released, !userHolding, abs(cursor.x - release.x) < 3, abs(cursor.y - release.y) < 3 else { return nil }
+        return userPosition ?? original
+    }
+
+    // 事件进入队列后，即使换屏取消也要等本端口收到它。按钮状态可能先变，不能用来代替回执。
+    func post(_ event: CGEvent, through port: CFMachPort) async -> Bool {
+        let target: Phase = event.type == .leftMouseDown ? .holding : .released
+        event.post(tap: .cgSessionEventTap)
+        return await Task { @MainActor in
+            // 仅在上游丢弃事件或停用端口时放弃等待，避免永久拦住用户输入。
+            let delivered = await InteractionEngine.waitUntilOnMain(timeout: .seconds(1), pollInterval: .milliseconds(5)) {
+                self.phase == target || self.phase == .interrupted || !CGEvent.tapIsEnabled(tap: port)
+            }
+            guard delivered, self.phase == target else { return false }
+            return await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(80), pollInterval: .milliseconds(5)) {
+                if target == .released && self.userHolding { return true }
+                return NSEvent.pressedMouseButtons == (target == .holding ? 1 : 0)
             }
         }.value
     }
 
-    // 只在主线程的本次拖动期间接收左键事件，不监听指针移动、滚轮或键盘。
-    @MainActor func install() -> CFMachPort? {
-        let mask = [CGEventType.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    // 销毁端口会丢掉已排队、尚未回调的用户事件。复用端口，手势结束即停用。
+    private static var port: CFMachPort?
+    private static var active: MenuDragSession?
+    private static let endOfStreamTag = Int64.random(in: Int64.min ... -1)
+    private var afterRelease: ((MenuDragSession) -> Void)?
+
+    // 系统拖动结束时，用户可能仍按着鼠标。这时复位指针会打断其点击。
+    // 等原手势松开再复位。用户继续移动时直接让出，不再接管指针。
+    func whenReleased(_ restore: @escaping (MenuDragSession) -> Void) {
+        if userHolding { afterRelease = restore } else { restore(self) }
+    }
+
+    private func finishGesture(on type: CGEventType) {
+        guard let restore = afterRelease else { return }
+        afterRelease = nil
+        Task { @MainActor in
+            defer { stop() }
+            guard type == .leftMouseUp else { return }
+            let released = await InteractionEngine.waitUntilOnMain(timeout: .milliseconds(80), pollInterval: .milliseconds(5)) {
+                NSEvent.pressedMouseButtons == 0 && !CGEventSource.buttonState(.hidSystemState, button: .left)
+            }
+            if released, Self.active === self { restore(self) }
+        }
+    }
+
+    func install() -> CFMachPort? {
+        // 新手势只会在所有按键松开后开始，旧手势的复位请求随之失效。
+        if let previous = Self.active {
+            guard previous.phase == .released else { return nil }
+            previous.stop()
+        }
+        if let port = Self.port, CFMachPortIsValid(port) {
+            CGEvent.tapEnable(tap: port, enable: true)
+            guard CGEvent.tapIsEnabled(tap: port) else { return nil }
+            Self.active = self
+            return port
+        }
+        let mask = [CGEventType.null, .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
             .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         guard let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
-            callback: { _, type, event, context in
-                guard let context, type != .tapDisabledByTimeout, type != .tapDisabledByUserInput else {
-                    return Unmanaged.passUnretained(event)
+            callback: { proxy, type, event, _ in
+                let pass = MainActor.assumeIsolated {
+                    if type == .null {
+                        guard event.getIntegerValueField(.eventSourceUserData) == MenuDragSession.endOfStreamTag else { return true }
+                        if MenuDragSession.active == nil, let port = MenuDragSession.port {
+                            CGEvent.tapEnable(tap: port, enable: false)
+                        }
+                        return false
+                    }
+                    guard let session = MenuDragSession.active else { return true }
+                    defer { session.finishGesture(on: type) }
+                    guard type != .tapDisabledByTimeout, type != .tapDisabledByUserInput else { return false }
+                    return session.forward(event) { $0.tapPostEvent(proxy) }
                 }
-                let session = Unmanaged<MenuDragSession>.fromOpaque(context).takeUnretainedValue()
-                let own = event.getIntegerValueField(.eventSourceUserData) == session.tag
-                return session.allows(type, own: own) ? Unmanaged.passUnretained(event) : nil
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
+                return pass ? Unmanaged.passUnretained(event) : nil
+            }, userInfo: nil
         ), let loop = CFMachPortCreateRunLoopSource(nil, port, 0) else { return nil }
+        Self.port = port
+        Self.active = self
         CFRunLoopAddSource(CFRunLoopGetMain(), loop, .commonModes)
         return port
+    }
+
+    func finish() {
+        if afterRelease == nil { stop() }
+    }
+
+    private func stop() {
+        guard Self.active === self else { return }
+        afterRelease = nil
+        Self.active = nil
+        // 端口被系统停用时，松开已投递但可能没有回调。
+        flush { $0.post(tap: .cgSessionEventTap) }
+        // 直接停用会让后来的松开绕过端口，抢在排队的按下之前送达。
+        // 在同一个事件流里放置空事件，等前面的输入通过后再停用。
+        guard let port = Self.port, CGEvent.tapIsEnabled(tap: port), let end = CGEvent(source: nil) else { return }
+        end.type = .null
+        end.setIntegerValueField(.eventSourceUserData, value: Self.endOfStreamTag)
+        end.post(tap: .cgSessionEventTap)
     }
 }
 
@@ -214,8 +324,8 @@ final class MenuDragSession {
             $0.artworkGroup != nil && !$0.obscured && !$0.isOverflow
                 && $0.frame.midX > min(start.x, end.x) && $0.frame.midX < max(start.x, end.x)
         }
-        return await drag(from: start, to: end, owner: app, stillCurrent: stillCurrent) { phase in
-            await AX.runOffMain(timeout: .milliseconds(80)) {
+        return await drag(from: start, to: end, owner: app, stillCurrent: stillCurrent) { phase, budget in
+            await AX.runOffMain(timeout: min(.milliseconds(80), budget)) {
                 switch phase {
                 case .pressed:
                     guard item.containsTarget(at: start), item.currentFrame == item.frame else { return false }
@@ -249,7 +359,7 @@ final class MenuDragSession {
             return true
         }
         guard hit == true, stillCurrent() else { return }
-        _ = await drag(from: start, to: end, owner: .current, stillCurrent: stillCurrent) { phase in
+        _ = await drag(from: start, to: end, owner: .current, stillCurrent: stillCurrent) { phase, _ in
             switch phase {
             case .pressed: abs(window.frame.midX - start.x) <= 1
             case .lifted: abs(window.frame.midX - start.x) > 1
@@ -270,7 +380,7 @@ final class MenuDragSession {
     }
 
     private static func drag(from start: CGPoint, to end: CGPoint, owner: NSRunningApplication,
-                             stillCurrent: () -> Bool, feedback: (Feedback) async -> Bool) async -> Bool {
+                             stillCurrent: () -> Bool, feedback: (Feedback, Duration) async -> Bool) async -> Bool {
         guard canBegin, !owner.isTerminated, MenuAccess.current() == .full,
               let source = CGEventSource(stateID: StatusStrip.isModern ? .privateState : .combinedSessionState) else { return false }
         isPosting = true
@@ -287,34 +397,37 @@ final class MenuDragSession {
             // MenuBarAgent 异步接管拖动。提前松开会让下一次用户手势成为本次的落点。
             let session = MenuDragSession()
             source.userData = session.tag
-            guard let down = event(.leftMouseDown, start), let drag = event(.leftMouseDragged, end),
-                  let up = event(.leftMouseUp, end), let port = session.install() else { return false }
-            defer { withExtendedLifetime(session) { CFMachPortInvalidate(port) } }
             let displays = Display.current()
             let main = CGMainDisplayID()
+            guard let down = event(.leftMouseDown, start), let drag = event(.leftMouseDragged, end),
+                  let up = event(.leftMouseUp, end), let port = session.install() else { return false }
+            defer { session.finish() }
             func sameScreens() -> Bool {
                 CGMainDisplayID() == main && Display.current() == displays
             }
             guard NSEvent.pressedMouseButtons == 0, !CGEventSource.buttonState(.hidSystemState, button: .left),
                   stillCurrent() else { return false }
-            down.post(tap: .cgSessionEventTap)
-            let pressed = await session.waitFor(.holding)
+            let pressed = await session.post(down, through: port)
             guard session.phase != .interrupted else { return false }
 
             func observed(_ phase: Feedback) async -> Bool {
                 let limit = ContinuousClock.now.advanced(by: .milliseconds(180))
-                while !Task.isCancelled, !owner.isTerminated, ContinuousClock.now < limit, sameScreens() {
-                    if await feedback(phase) { return true }
-                    try? await Task.sleep(for: .milliseconds(10))
+                let deadline = phase == .landed ? limit : min(limit, session.deadline)
+                while !Task.isCancelled, !owner.isTerminated, session.phase != .interrupted, sameScreens() {
+                    let budget = ContinuousClock.now.duration(to: deadline)
+                    guard budget > .zero else { break }
+                    if await feedback(phase, budget) { return true }
+                    try? await Task.sleep(until: min(deadline, .now.advanced(by: .milliseconds(10))))
                 }
                 return false
             }
 
             // 按下尚未引起系统排序。跨进程核实目标、右邻和屏幕后才能发出第一次拖动。
             let submitted: Bool
-            if pressed, !Task.isCancelled, sameScreens(), await feedback(.pressed),
+            if pressed, !Task.isCancelled, sameScreens(), session.canDrag(),
+               await feedback(.pressed, ContinuousClock.now.duration(to: session.deadline)),
                !Task.isCancelled, !owner.isTerminated, stillCurrent(), sameScreens(),
-               session.canDrag(), CGEvent.tapIsEnabled(tap: port) {
+               !session.userPressed, session.canDrag(), CGEvent.tapIsEnabled(tap: port) {
                 submitted = true
                 drag.post(tap: .cgSessionEventTap)
                 if await observed(.lifted), !Task.isCancelled, !owner.isTerminated, sameScreens(),
@@ -324,19 +437,23 @@ final class MenuDragSession {
             } else {
                 submitted = false
             }
+            guard session.phase != .interrupted else { return false }
             if !submitted || Task.isCancelled || owner.isTerminated || !sameScreens() {
                 up.location = cancelPoint(start, from: displays, to: Display.current())
             }
-            up.post(tap: .cgSessionEventTap)
-            let released = await session.waitFor(.released)
+            let released = await session.post(up, through: port)
             // 事件已投递不等于系统已完成重排。按钮和外层分组归位后才可复位指针。
-            guard released, sameScreens() else { return submitted }
+            guard released, sameScreens() else { return submitted && session.phase == .released }
             let settled = submitted ? await observed(.landed) : true
-            if settled, sameScreens(),
-               NSEvent.pressedMouseButtons == 0, !CGEventSource.buttonState(.hidSystemState, button: .left),
-               let cursor = CGEvent(source: nil)?.location,
-               abs(cursor.x - up.location.x) < 3, abs(cursor.y - up.location.y) < 3 {
-                CGWarpMouseCursorPosition(pointer)
+            if settled {
+                let release = up.location
+                session.whenReleased { completed in
+                    guard sameScreens(), NSEvent.pressedMouseButtons == 0,
+                          !CGEventSource.buttonState(.hidSystemState, button: .left),
+                          let cursor = CGEvent(source: nil)?.location,
+                          let target = completed.restorePoint(original: pointer, release: release, cursor: cursor) else { return }
+                    CGWarpMouseCursorPosition(target)
+                }
             }
             return submitted
         }

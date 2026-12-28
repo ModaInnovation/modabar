@@ -30,6 +30,11 @@ struct StripSplitMeasurement: Equatable {
                 && $0.frame.midX > markerX + 1 && $0.frame.midX < anchorX - 1
         }
     }
+
+    // 旧系统在副屏展开时，NSStatusItem 窗口仍可属于主屏。图标只能与投影到本屏的边界比较。
+    func legacyPlacement(in entries: [MenuEntry], hasGap: Bool) -> StripPlacement {
+        hasGap || !trappedItems(in: entries).isEmpty ? .split(.drawer, anchorX) : .aligned
+    }
 }
 
 enum DividerGroup: String {
@@ -180,11 +185,13 @@ final class StatusStrip: NSObject {
             for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
                 center.addObserver(self, selector: #selector(anchorChanged(_:)), name: name, object: window)
             }
+            resumeAnchorRead()
         }
     }
     private(set) var marker: NSStatusItem?
     var onClick: ((NSEvent?) -> Void)?
     var onMenuGeometryChanged: (() -> Void)?
+    private var pendingAnchorRead: (() -> Void)?
 
     override init() {
         super.init()
@@ -487,6 +494,7 @@ final class StatusStrip: NSObject {
     }
 
     func remove() {
+        pendingAnchorRead = nil
         for item in items + hiddenItems { NSStatusBar.system.removeStatusItem(item) }
         items.removeAll()
         hiddenItems.removeAll()
@@ -513,22 +521,25 @@ final class StatusStrip: NSObject {
     func observeSplit(_ bounds: StripSplitMeasurement, entries: [MenuEntry], layout: IconLayout,
                       restoring: Bool = false) -> StripPlacement {
         guard let markerFrame, let main = measurableFrames(.drawer) else { return .unstable }
+        let trapped = bounds.trappedItems(in: entries)
+        if !Self.isModern {
+            let placement = bounds.legacyPlacement(in: entries, hasGap: hasTrappedGap())
+            recordObservedSplit(trappedCount: trapped.count, split: placement != .aligned)
+            return placement
+        }
         let hidden: [CGRect]
-        if Self.isModern && showingAll && !hiddenItems.isEmpty {
+        if showingAll && !hiddenItems.isEmpty {
             guard let frames = measurableFrames(.hidden) else { return .unstable }
             hidden = frames
         } else {
             hidden = []
         }
         // 展开和换屏时，AX 分组与窗口可能分别属于前后两帧。重叠的读数不能用于排序。
-        if Self.isModern {
-            let frames = main + hidden
-            guard Self.rightToLeft(frames) != nil,
-                  !entries.contains(where: { item in
-                      frames.contains { min($0.maxX, item.frame.maxX) - max($0.minX, item.frame.minX) > 1 }
-                  }) else { return .unstable }
-        }
-        let trapped = bounds.trappedItems(in: entries)
+        let frames = main + hidden
+        guard Self.rightToLeft(frames) != nil,
+              !entries.contains(where: { item in
+                  frames.contains { min($0.maxX, item.frame.maxX) - max($0.minX, item.frame.minX) > 1 }
+              }) else { return .unstable }
         for (group, frames) in [(DividerGroup.hidden, hidden), (.drawer, main)] {
             if let edge = DividerMove.boundary(for: group, frames: frames, entries: entries, layout: layout,
                                                marker: markerFrame, restoring: restoring) {
@@ -651,7 +662,7 @@ final class StatusStrip: NSObject {
         measurableFrames(.drawer) != nil
     }
 
-    func hasOverflowBoundaries(needsHidden: Bool) -> Bool {
+    func hasMoveBoundaries(needsHidden: Bool) -> Bool {
         guard let markerFrame, hasValidGeometryForSplitCheck(), !hasTrappedGap() else { return false }
         guard needsHidden else { return true }
         guard let hidden = measurableFrames(.hidden) else { return false }
@@ -962,20 +973,36 @@ final class StatusStrip: NSObject {
 
     func refreshLanguage() { draw() }
 
+    // 首次授权或切换屏幕时，窗口可能已创建但尚未进入任何菜单栏。
+    func whenAnchorVisible(_ read: @escaping () -> Void) {
+        pendingAnchorRead = read
+        resumeAnchorRead()
+    }
+
+    private func resumeAnchorRead() {
+        guard let read = pendingAnchorRead, let window = anchor?.button?.window,
+              window.occlusionState.contains(.visible),
+              displays.contains(where: { $0.menuRegion.intersects(window.frame) }) else { return }
+        pendingAnchorRead = nil
+        Task { @MainActor in read() }
+    }
+
     @objc private func anchorChanged(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === anchor?.button?.window else { return }
         // 同一个应用在两屏之间切换时不会再次激活，菜单坐标却已换屏。
         if notification.name == NSWindow.didChangeScreenNotification { onMenuGeometryChanged?() }
         guard window.occlusionState.contains(.visible) else { return }
+        resumeAnchorRead()
         applyFoldedLengths()
     }
 
     @objc private func visibilityChanged(_ notification: Notification) {
-        guard folded, let plan, let window = notification.object as? NSWindow,
-              window.occlusionState.contains(.visible) else { return }
+        guard let window = notification.object as? NSWindow, window.occlusionState.contains(.visible) else { return }
         if window === anchor?.button?.window {
-            applyFoldedLengths()
-        } else if orderedDividers.prefix(2).contains(where: { $0.button?.window === window && $0.length >= plan.length }) {
+            resumeAnchorRead()
+            if folded { applyFoldedLengths() }
+        } else if folded, let plan,
+                  orderedDividers.prefix(2).contains(where: { $0.button?.window === window && $0.length >= plan.length }) {
             // 同一应用切换文档也可能缩短菜单。大段重新露出时复用已有的防抖测量。
             onMenuGeometryChanged?()
         }

@@ -691,7 +691,17 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         // 设置页和启动恢复共用一次展开。收起动画中再次展开，系统会把旧坐标和新坐标混在一起。
         if openingSettings, access == .full {
-            organizer.restore(owners: nil, editing: true, loadingEditor: true, finished: finish)
+            organizer.restore(owners: nil, editing: true, loadingEditor: true) { [weak self] in
+                finish()
+                guard let self, StatusStrip.isModern, self.repository.entries.isEmpty else { return }
+                let context = self.organizer.scanContext
+                self.strip.whenAnchorVisible { [weak self] in
+                    guard let self, self.settings?.isVisible == true, self.page == .menuBar,
+                          self.conflict == nil, self.repository.entries.isEmpty,
+                          self.organizer.isCurrent(context) else { return }
+                    self.organizer.prepareCanvas()
+                }
+            }
             return
         }
         launching = Task { @MainActor [weak self] in
@@ -909,7 +919,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 ) {
                     let end = automatic ? pid.flatMap { MenuReader.menuEnd(pid: $0, region: region) } : nil
                     var capturedStats: MenuScanStats?
-                    let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full) { stats in
+                    let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full, requireComplete: true) { stats in
                         capturedStats = stats
                         DiagnosticsCenter.shared.recordScan(stats, source: "evaluateSpace")
                     }

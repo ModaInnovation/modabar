@@ -18,17 +18,53 @@ struct LayoutBatchQueue {
         undoStack.removeAll()
     }
 
-    // 分隔归位、应用启停会改变其他图标的现场分区。只在新快照中重放用户的操作。
-    // 任一源或落点暂时消失时保留整份草稿，不能把缺失的落点当成「移到末尾」。
+    // 确认「移到末尾」也需要原来的相邻项。漏读最后一项时，前一项看起来恰好就在末尾。
+    private func requiredKeys(for move: LayoutMove) -> [String] {
+        var keys = [move.key]
+        if let before = move.before { keys.append(before) }
+        keys += baselineEntries.filter {
+            $0.section == move.section && $0.canMove && !$0.omitted && !$0.obscured
+        }.map(\.key)
+        return keys
+    }
+
+    func canVerify(_ move: LayoutMove, in entries: [MenuEntry]) -> Bool {
+        let available = Set(entries.filter { $0.canMove && !$0.omitted && !$0.obscured }.map(\.key))
+        return requiredKeys(for: move).allSatisfy(available.contains)
+    }
+
+    // 系统溢出时只确认分区，草稿仍须逐项重放收纳区内的本地次序。
     @discardableResult
     mutating func rebaseBaseline(_ confirmed: [MenuEntry]) -> Bool {
         var next = Self()
         next.syncBaseline(confirmed)
-        for move in pendingDiffMoves() where !move.matches(next.optimisticEntries) {
-            guard next.enqueue(move, beforeOmitted: omittedTargets[move.key]) != nil else { return false }
+        for move in pendingDiffMoves() {
+            guard canVerify(move, in: confirmed) else { return false }
+            if next.enqueue(move, beforeOmitted: omittedTargets[move.key]) == nil,
+               !move.matches(next.optimisticEntries) { return false }
         }
         self = next
         return true
+    }
+
+    // 后续移动可能再次挤动前一项。优先按现场重算，漏读时仅把已确认的移动计入撤销基线。
+    func remaining(after verified: Set<String>, in entries: [MenuEntry]) -> Self {
+        guard !verified.isEmpty else { return self }
+        let moves = pendingDiffMoves()
+        let required = Set(moves.map(\.key)).subtracting(verified)
+        var pending = self
+        if pending.rebaseBaseline(entries), required.isSubset(of: pending.pendingDiffMoves().map(\.key)) {
+            return pending
+        }
+        var baseline = baselineEntries
+        for move in moves where verified.contains(move.key) {
+            baseline = Self.applying(move, to: baseline)
+        }
+        pending = self
+        guard pending.rebaseBaseline(baseline), required.isSubset(of: pending.pendingDiffMoves().map(\.key)) else {
+            return self
+        }
+        return pending
     }
 
     // 系统可能在换屏途中关闭某个 App 的菜单栏项。只有完整读数才能区分缺失和溢出。
@@ -36,7 +72,7 @@ struct LayoutBatchQueue {
         guard !entries.contains(where: { $0.isOverflow || $0.obscured }) else { return nil }
         let present = Set(entries.map(\.key))
         for move in pendingDiffMoves() {
-            for key in [move.key, move.before].compactMap({ $0 }) where !present.contains(key) {
+            for key in requiredKeys(for: move) where !present.contains(key) {
                 if let item = baselineEntries.first(where: { $0.key == key && !$0.isSystem && !$0.omitted }),
                    !item.shortName.isEmpty { return item.shortName }
             }

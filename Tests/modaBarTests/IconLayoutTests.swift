@@ -123,9 +123,200 @@ struct IconLayoutTests {
         let items = [item("a", x: 10, section: .drawer), item("b", x: 40, section: .drawer), item("c", x: 200, section: .visible)]
         let move = LayoutMove(key: "b", section: .drawer, before: "a")
         #expect(!move.matches(items))
-        #expect(move.matches([overflowControl] + items))
+        #expect(!move.matches([overflowControl] + items))
+        var expanded = overflowControl
+        expanded.overflowExpanded = true
+        #expect(move.matches([expanded] + items))
+        var covered = items
+        covered[1].obscured = true
+        #expect(!move.matches([expanded] + covered))
         #expect(!LayoutMove(key: "c", section: .drawer, before: nil).matches([overflowControl] + items))
         #expect(!LayoutMove(key: "a", section: .visible, before: "c").matches([overflowControl] + items))
+    }
+
+    @Test func aMissingNeighborCannotProveThatAnIconIsLast() {
+        let a = item("a", x: 100, section: .visible), b = item("b", x: 140, section: .visible)
+        let end = LayoutMove(key: "a", section: .visible, before: nil)
+        var draft = LayoutBatchQueue()
+        draft.syncBaseline([a, b])
+        draft.enqueue(end)
+        let complete = draft.rebaseBaseline([a])
+        #expect(!complete)
+        #expect(draft.pendingDiffMoves() == [end])
+        #expect(draft.missingApp(in: [a]) == b.shortName)
+    }
+
+    @Test func aDrawerReorderInOverflowSurvivesThePreviousCrossSectionMove() {
+        let a = item("a", x: 100, section: .drawer), b = item("b", x: 140, section: .drawer)
+        let x = item("x", x: 200, section: .visible)
+        var expanded = overflowControl
+        expanded.overflowExpanded = true
+        var draft = LayoutBatchQueue()
+        draft.syncBaseline([expanded, a, b, x])
+        let reorder = LayoutMove(key: "b", section: .drawer, before: "a")
+        draft.enqueue(LayoutMove(key: "x", section: .drawer, before: nil))
+        draft.enqueue(reorder)
+        let complete = draft.rebaseBaseline([expanded, a, b, item("x", x: 180, section: .drawer)])
+        #expect(complete)
+        #expect(draft.pendingDiffMoves() == [reorder])
+        #expect(draft.optimisticEntries.filter(\.canMove).map(\.key) == ["b", "a", "x"])
+    }
+
+    @MainActor private func organizer(_ entries: [MenuEntry], defaults: UserDefaults,
+                                      access: @escaping () -> MenuAccess = { .full }) -> MenuOrganizer {
+        let prefs = PreferencesStore(defaults: defaults, screenCaptureAvailable: { false })
+        prefs.iconStyle = .application
+        var layout = IconLayout()
+        layout.adopt(entries)
+        prefs.saveIconLayout(layout, for: .external, slot: .current)
+        prefs.saveIconLayout(layout, for: .external, slot: .checkpoint)
+        let editor = MenuOrganizer(preferences: prefs, defaults: defaults, initialTopology: .external,
+                                   unseenOmittedProvider: { _, _, _ in [] }, accessProvider: access,
+                                   runningBundlePIDsProvider: { [:] })
+        editor.repository.update(entries: entries)
+        return editor
+    }
+
+    @Test @MainActor func aLostItemKeepsOnlyTheUnconfirmedMoveAndTheLastCheckpoint() async throws {
+        let a = item("a", x: 100, section: .drawer)
+        let x = item("x", x: 200, section: .visible), y = item("y", x: 240, section: .visible)
+        let movedX = item("x", x: 140, section: .drawer), movedY = item("y", x: 60, section: .drawer)
+        let putX = LayoutMove(key: "x", section: .drawer, before: nil)
+        let putY = LayoutMove(key: "y", section: .drawer, before: "a")
+        for missingFirst in [true, false] {
+            let suite = "modabar.batch." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let editor = organizer([a, x, y], defaults: defaults)
+            let checkpoint = editor.checkpoint
+            editor.enqueueMove(putY)
+            editor.enqueueMove(putX)
+            var attempted = [LayoutMove]()
+            await editor.commitBatch(from: [a, x, y]) { move in
+                attempted.append(move)
+                if move == putX { return missingFirst ? [a, movedX] : [a, movedX, y] }
+                return [movedY, a]
+            }
+            let missing = missingFirst ? putY : putX
+            #expect(attempted == (missingFirst ? [putX] : [putX, putY]))
+            #expect(editor.batchQueue.pendingDiffMoves() == [missing])
+            guard case .failed(_, 1, let app) = editor.syncState else {
+                Issue.record("漏读后必须保留重试入口")
+                continue
+            }
+            #expect(app == missing.key)
+            #expect(editor.checkpoint == checkpoint)
+            #expect(editor.preferences.iconLayout(for: .external, slot: .checkpoint) == checkpoint)
+            let pendingLayout = editor.preferences.iconLayout(for: .external)
+            #expect(pendingLayout?.keys(in: .drawer) == (missingFirst ? ["a", "x"] : ["y", "a", "x"]))
+            if missingFirst {
+                editor.undo()
+                #expect(editor.batchQueue.pendingCount == 0)
+                #expect(editor.editorItems.first { $0.key == "x" }?.section == .drawer)
+            } else {
+                await editor.commitBatch(from: [movedY, a, movedX]) { _ in
+                    Issue.record("完整回读已确认位置，不应重放手势")
+                    return nil
+                }
+                #expect(editor.syncState == .idle)
+                #expect(editor.checkpoint?.keys(in: .drawer) == ["y", "a", "x"])
+            }
+        }
+    }
+
+    @Test @MainActor func aLaterReorderCannotHideTheLossOfAnEarlierEndPosition() async throws {
+        let suite = "modabar.batch." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func row(_ keys: [String]) -> [MenuEntry] {
+            keys.enumerated().map { item($1, x: CGFloat(100 + $0 * 40), section: .visible) }
+        }
+        let initial = row(["a", "b", "c", "d"])
+        let editor = organizer(initial, defaults: defaults)
+        let end = LayoutMove(key: "c", section: .visible, before: nil)
+        let beforeB = LayoutMove(key: "d", section: .visible, before: "b")
+        editor.enqueueMove(end)
+        editor.enqueueMove(beforeB)
+        let displaced = row(["c", "a", "d", "b"])
+        await editor.commitBatch(from: initial) { move in
+            move == end ? row(["a", "b", "d", "c"]) : displaced
+        }
+        #expect(editor.batchQueue.pendingDiffMoves() == [end])
+        #expect(editor.diagnosticSyncState == "failed(1)")
+        #expect(editor.checkpoint?.keys(in: .visible) == ["a", "b", "c", "d"])
+        var retried = [LayoutMove]()
+        await editor.commitBatch(from: displaced) { move in
+            retried.append(move)
+            return row(["a", "d", "b", "c"])
+        }
+        #expect(retried == [end])
+        #expect(editor.syncState == .idle)
+        #expect(editor.checkpoint?.keys(in: .visible) == ["a", "d", "b", "c"])
+    }
+
+    @Test @MainActor func batchSavesPreviewOrderInOverflowAndRejectsObscuredResults() async throws {
+        let a = item("a", x: 100, section: .drawer), b = item("b", x: 140, section: .drawer)
+        let x = item("x", x: 240, section: .visible)
+        var control = overflowControl
+        control.overflowExpanded = true
+        let initial = [control, a, b, x]
+        for covered in [true, false] {
+            let suite = "modabar.batch." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let editor = organizer(initial, defaults: defaults)
+            let original = editor.layout
+            editor.enqueueMove(LayoutMove(key: "x", section: .drawer, before: nil))
+            editor.enqueueMove(LayoutMove(key: "b", section: .drawer, before: "a"))
+            #expect(editor.editorItems.map(\.key) == ["b", "a", "x"])
+            var attempted = [String]()
+            await editor.commitBatch(from: initial) { move in
+                attempted.append(move.key)
+                var moved = item("x", x: 180, section: .drawer)
+                moved.obscured = covered
+                return [covered ? overflowControl : control, a, b, moved]
+            }
+            #expect(attempted == ["x"])
+            #expect(editor.checkpoint == original)
+            if covered {
+                #expect(editor.layout == original)
+                #expect(editor.batchQueue.pendingCount == 2)
+            } else {
+                #expect(editor.syncState == .idle)
+                #expect(editor.layout.keys(in: .drawer) == ["b", "a", "x"])
+                #expect(editor.displayItems.map(\.key) == ["b", "a", "x"])
+            }
+        }
+    }
+
+    @Test @MainActor func staleScanCannotWriteAfterSwitchingDisplaysOrLosingAccess() async throws {
+        let x = item("x", x: 240, section: .visible)
+        for changeDisplay in [true, false] {
+            let suite = "modabar.batch." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var access = MenuAccess.full
+            let editor = organizer([x], defaults: defaults, access: { access })
+            let context = editor.scanContext
+            let previous = editor.layout
+            let other = IconLayout(order: [.drawer: ["local"]])
+            editor.preferences.saveIconLayout(other, for: .builtIn, slot: .current)
+            editor.onAccessRevoked = { [weak editor] in editor?.clearOnAccessRevoked() }
+            editor.enqueueMove(LayoutMove(key: "x", section: .drawer, before: nil))
+            await editor.commitBatch(from: [x]) { _ in
+                await Task.yield()
+                if changeDisplay {
+                    editor.switchTopology(to: .builtIn)
+                } else {
+                    access = .basic
+                }
+                return [item("x", x: 140, section: .drawer)]
+            }
+            #expect(!editor.isCurrent(context))
+            #expect(editor.preferences.iconLayout(for: .external) == previous)
+            #expect(editor.preferences.iconLayout(for: .builtIn) == other)
+            #expect(editor.syncState == .idle)
+        }
     }
 
     @Test func iconMissingFromOneSnapshotDoesNotQueueAnExtraDrag() {
@@ -656,6 +847,17 @@ struct IconLayoutTests {
         #expect(dragMissing.result == nil)
         #expect(dragMissing.failureReason == "markerMissing")
         #expect(!calledFallbackMissing)
+
+        var scan = MenuOrganizer.ExpandedSnapshotResult(entries: [], display: externalLandscape)
+        #expect(!scan.canConfirmLayout(isModern: true))
+        scan.channel = .applicationFallback
+        #expect(!scan.canConfirmLayout(isModern: true))
+        scan.channel = .windowList
+        #expect(scan.canConfirmLayout(isModern: false))
+        scan.channel = .menuBarAgent
+        #expect(scan.canConfirmLayout(isModern: true))
+        scan.isDegraded = true
+        #expect(!scan.canConfirmLayout(isModern: false))
 
         // macOS 27 (isModern: true) keeps PR #24 overflow fallback on target display only and never projects cross-display.
         var modernRegions: [CGRect] = []

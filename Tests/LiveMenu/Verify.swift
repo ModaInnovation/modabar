@@ -84,7 +84,13 @@ func verify() throws {
         }
     }
     func pressArrow() throws {
-        guard let item = arrow() else { throw CheckError.failed("未找到展开按钮") }
+        // 收放动画中代理可能短暂消失。只等待目标可读，按压始终只发送一次。
+        var target: AXUIElement?
+        try wait("未找到展开按钮") {
+            target = arrow()
+            return target != nil
+        }
+        guard let item = target else { throw CheckError.failed("未找到展开按钮") }
         try press(item)
     }
     func folded() -> Bool {
