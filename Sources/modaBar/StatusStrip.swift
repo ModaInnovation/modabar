@@ -65,13 +65,37 @@ final class StatusStrip: NSObject {
     }
     private(set) var showingAll = false
     private var plan: DividerPlan?
+    private var displays: [Display] = []
+    private var menuEnds: [String: CGFloat] = [:]
+    private var orderedDividers: [NSStatusItem] = []
     private(set) var folded = false
     var panelCloseTitle: String? {
         didSet { if panelCloseTitle != oldValue { drawAnchor() } }
     }
-    private(set) var anchor: NSStatusItem?
+    private(set) var anchor: NSStatusItem? {
+        didSet {
+            guard Self.isModern, oldValue !== anchor else { return }
+            let center = NotificationCenter.default
+            if let oldWindow = oldValue?.button?.window {
+                center.removeObserver(self, name: nil, object: oldWindow)
+            }
+            guard let window = anchor?.button?.window else { return }
+            for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+                center.addObserver(self, selector: #selector(anchorChanged(_:)), name: name, object: window)
+            }
+        }
+    }
     private(set) var marker: NSStatusItem?
     var onClick: ((NSEvent?) -> Void)?
+    var onMenuGeometryChanged: (() -> Void)?
+
+    override init() {
+        super.init()
+        if Self.isModern {
+            NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        }
+    }
 
     var anchorFrame: CGRect? { anchor?.button?.window?.frame }
     var markerFrame: CGRect? { marker?.button?.window?.frame }
@@ -104,7 +128,13 @@ final class StatusStrip: NSObject {
     func prepare(displays: [Display]) {
         let previousVisibility = StatusStripVisibility(folded: folded, showingAll: showingAll)
         let next = DividerPlan(displays: displays, modern: Self.isModern)
-        guard next != plan else { return }
+        guard next != plan || self.displays != displays else { return }
+        self.displays = displays
+        menuEnds.removeAll()
+        if next == plan {
+            applyFoldedLengths()
+            return
+        }
         plan = next
         let isColdStart = anchor == nil && items.isEmpty
         let count = next.count + 1
@@ -154,7 +184,7 @@ final class StatusStrip: NSObject {
                 if let pos = positionUpdates[name] {
                     UserDefaults.standard.set(pos, forKey: key)
                 }
-                let item = NSStatusBar.system.statusItem(withLength: name == "modaBar.0" ? 16 : 2)
+                let item = NSStatusBar.system.statusItem(withLength: name == "modaBar.0" ? DividerPlan.anchorLength : 2)
                 item.autosaveName = name
                 item.isVisible = true
                 if let button = item.button {
@@ -185,9 +215,23 @@ final class StatusStrip: NSObject {
         )
         anchor = selection.anchorIndex.map { items[$0] }
         marker = selection.markerIndex.map { items[$0] }
+        // 折叠中接入显示器时，分隔窗口还在溢出区，先按已知的放置顺序关联新槽位。
+        let order = Self.preferredDividerOrder(names: names, positions: preferredPositions,
+            anchorIndex: selection.anchorIndex, markerIndex: selection.markerIndex)
+        orderedDividers = order.map { items[$0] }
         folded = previousVisibility.folded
         showingAll = previousVisibility.showingAll
         draw()
+    }
+
+    nonisolated static func preferredDividerOrder(
+        names: [String], positions: [String: Double], anchorIndex: Int?, markerIndex: Int?
+    ) -> [Int] {
+        let offsets = names.compactMap { positions[$0] }
+        guard offsets.count == names.count, offsets.allSatisfy(\.isFinite), Set(offsets).count == names.count else { return [] }
+        let order = names.indices.sorted { offsets[$0] < offsets[$1] }
+        guard order.first == anchorIndex, order.last == markerIndex else { return [] }
+        return Array(order.dropFirst())
     }
 
     nonisolated static func indicesToRemove(
@@ -354,6 +398,9 @@ final class StatusStrip: NSObject {
         marker = nil
         folded = false
         plan = nil
+        displays.removeAll()
+        menuEnds.removeAll()
+        orderedDividers.removeAll()
         recompactGuard.reset()
         lastObservedTrappedCount = 0
         lastObservedSplit = false
@@ -689,7 +736,7 @@ final class StatusStrip: NSObject {
         }
         var nextItems: [NSStatusItem] = []
         for name in freshNames {
-            let item = NSStatusBar.system.statusItem(withLength: name == newAnchorName ? 16 : 2)
+            let item = NSStatusBar.system.statusItem(withLength: name == newAnchorName ? DividerPlan.anchorLength : 2)
             item.autosaveName = name
             item.isVisible = true
             if let button = item.button {
@@ -701,6 +748,7 @@ final class StatusStrip: NSObject {
             nextItems.append(item)
         }
         items = nextItems
+        orderedDividers = Array(nextItems.dropFirst())
         self.anchor = nextItems.first { $0.autosaveName == newAnchorName }
         self.marker = nextItems.first { $0.autosaveName == newMarkerName }
         lastObservedSplit = false
@@ -720,6 +768,12 @@ final class StatusStrip: NSObject {
               placed.allSatisfy({ $0.2 === first.2 && abs($0.1.midY - first.1.midY) < 3 }) else { return }
         let shown = placed.map { !Self.isModern || $0.0.button?.window?.occlusionState.contains(.visible) == true }
         guard let order = Self.rightToLeft(placed.map(\.1), shown: shown), let right = order.first, let left = order.last else { return }
+        if Self.isModern {
+            // 刚展开时窗口可能仍报告上一次收起的宽度，等实际尺寸更新后再认定顺序。
+            guard placed.allSatisfy({ $0.1.width <= $0.0.length + DividerPlan.maximumPadding }) else { return }
+            let split = Self.hasTrappedGap(frames: placed.map(\.1), anchorIndex: right, markerIndex: left)
+            orderedDividers = split ? [] : order.dropFirst().map { placed[$0].0 }
+        }
         if anchor !== placed[right].0 || marker !== placed[left].0 {
             anchor = placed[right].0
             marker = placed[left].0
@@ -751,6 +805,48 @@ final class StatusStrip: NSObject {
 
     func refreshLanguage() { draw() }
 
+    @objc private func anchorChanged(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === anchor?.button?.window else { return }
+        // 同一个应用在两屏之间切换时不会再次激活，菜单坐标却已换屏。
+        if notification.name == NSWindow.didChangeScreenNotification { onMenuGeometryChanged?() }
+        guard window.occlusionState.contains(.visible) else { return }
+        applyFoldedLengths()
+    }
+
+    @objc private func visibilityChanged(_ notification: Notification) {
+        guard folded, let plan, let window = notification.object as? NSWindow,
+              window.occlusionState.contains(.visible) else { return }
+        if window === anchor?.button?.window {
+            applyFoldedLengths()
+        } else if orderedDividers.prefix(2).contains(where: { $0.button?.window === window && $0.length >= plan.length }) {
+            // 同一应用切换文档也可能缩短菜单。大段重新露出时复用已有的防抖测量。
+            onMenuGeometryChanged?()
+        }
+    }
+
+    func updateMenuEnds(_ ends: [String: CGFloat], on screens: [Display]) {
+        guard screens == displays else { return }
+        // 辅助功能通常只返回当前活动屏的菜单，其他屏仍显示各自的应用菜单。
+        if ends.isEmpty {
+            menuEnds.removeAll()
+        } else {
+            menuEnds.merge(ends) { _, new in new }
+        }
+        applyFoldedLengths()
+    }
+
+    private func applyFoldedLengths() {
+        guard folded, let plan else { return }
+        let canMeasure = orderedDividers.count == plan.count
+            && anchor?.button?.window?.occlusionState.contains(.visible) == true
+        let dividers = canMeasure ? orderedDividers : items.filter { $0 !== anchor }
+        let lengths = plan.foldedLengths(displays: displays, anchor: canMeasure ? anchorFrame : nil, menuEnds: menuEnds)
+        // 先让靠近收纳区的分隔项生效，避免逐个把图标推过整行。
+        for (item, length) in zip(dividers, lengths).reversed() where item.length != length {
+            item.length = length
+        }
+    }
+
     private func draw() {
         guard let plan else { return }
         syncHidden(plan)
@@ -778,7 +874,7 @@ final class StatusStrip: NSObject {
             guard let button = item.button else { continue }
             let title: String
             if item === anchor {
-                item.length = 16
+                item.length = DividerPlan.anchorLength
                 Self.configureButtonInteraction(
                     button,
                     clickable: true,
@@ -800,7 +896,6 @@ final class StatusStrip: NSObject {
                 title = tr("展开收纳区")
                 button.image = nil
                 button.toolTip = nil
-                item.length = plan.length
             } else {
                 let edge = item === marker
                 title = edge ? tr("收纳区分隔线，按住 ⌘ 拖动图标到左边") : tr("分隔点")
@@ -810,6 +905,7 @@ final class StatusStrip: NSObject {
             }
             button.setAccessibilityLabel(title)
         }
+        applyFoldedLengths()
     }
 
     private func drawAnchor() {

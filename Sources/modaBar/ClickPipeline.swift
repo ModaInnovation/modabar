@@ -92,7 +92,12 @@ final class ClickPipeline {
         let manualHiddenContext = deferFoldForManualHidden ? host.captureManualHiddenContext() : nil
         host.transition(to: .folded)
         host.hoverTracker.suppress(host.currentHoverTarget())
-        host.updateIndicators()
+        // 同一进程切换文档时菜单可能变长，快速收起又会取消展开时尚未完成的测量。
+        if StatusStrip.isModern, host.access == .full {
+            host.refreshHoverEnvironment()
+        } else {
+            host.updateIndicators()
+        }
         if let manualHiddenContext {
             host.runManualHiddenCheck(context: manualHiddenContext, completion: { [weak host] in
                 guard let host, host.folded else { return }
