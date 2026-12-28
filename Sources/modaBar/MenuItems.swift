@@ -1244,21 +1244,23 @@ enum MenuReader {
             collector?.recordAXError(pidStatus)
             return nil
         }
-        guard pid != getpid() else { return nil }
+        // 应用退出后，MenuBarAgent 还会短暂保留它的分组。先排除失效的进程，
+        // 避免把这些残留对象的 AX 错误算成仍在运行的应用漏读。
+        guard pid != getpid(), let app = NSRunningApplication(processIdentifier: pid),
+              !app.isTerminated, app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
         let press = AX.supportsPress(element, timeout: 0.18, collector: collector)
         guard press == true else {
-            if press == nil {
-                let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-                collector?.recordUnresolvedOwner(pid, bundle: bundle)
+            if press == nil && !app.isTerminated {
+                collector?.recordUnresolvedOwner(pid, bundle: app.bundleIdentifier ?? "")
             }
             collector?.addSupportsPressDropped()
             return nil
         }
-        guard let app = NSRunningApplication(processIdentifier: pid),
-              app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
         let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
         guard let identifier = AX.identifier(element, timeout: 0.18, collector: collector) else {
-            collector?.recordUnresolvedOwner(pid, bundle: app.bundleIdentifier ?? "")
+            if !app.isTerminated {
+                collector?.recordUnresolvedOwner(pid, bundle: app.bundleIdentifier ?? "")
+            }
             return nil
         }
         let label = AX.read(element, kAXDescriptionAttribute, timeout: 0.18) as? String

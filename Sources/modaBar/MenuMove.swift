@@ -8,11 +8,6 @@ struct MenuGeometry: Equatable {
     let hidden: CGRect?
     let anchor: CGRect
 
-    func read(onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
-        try MenuReader.entries(in: region, dividerX: divider.midX, hiddenX: hidden?.midX,
-                               access: .full, requireComplete: true, onStats: onStats)
-    }
-
     func destination(for move: LayoutMove, items: [MenuEntry]) -> CGPoint? {
         let group = items.filter { $0.key != move.key && $0.section == move.section && !$0.isOverflow }
         // 溢出时收纳区的次序只保存、不排列系统栏，放到分隔线左侧即可。

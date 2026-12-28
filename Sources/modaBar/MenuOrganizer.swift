@@ -783,11 +783,19 @@ final class MenuOrganizer: ObservableObject {
             ].joined(separator: ":")
             let outcome = await ScanSession.shared.run(key: scanKey, force: !aligned.isEmpty || !rescan) {
                 await AX.runOffMain(timeout: .seconds(4), flightKey: scanKey) {
-                    // 通道和项目一起缓存。复用同一次读取时，调用方也能校验读数来源。
-                    var channel: MenuScanChannel?
-                    let onStats: (MenuScanStats) -> Void = { stats in
-                        channel = stats.channel
-                        record(stats)
+                    // 窗口重建时，单个 AX 对象可能暂时失效。保留可显示的项目，
+                    // 但仅允许完整读数用于校准分隔、移动图标或写入布局。
+                    var reading: MenuScanStats?
+                    func read(_ region: CGRect, _ dividerX: CGFloat?, _ hiddenX: CGFloat?) -> [MenuEntry]? {
+                        try? MenuReader.entries(
+                            in: region, dividerX: dividerX, hiddenX: hiddenX, access: .full,
+                            remembered: remembered, probeOwners: owners,
+                            probeUnrecordedInOverflow: probeUnrecorded,
+                            requireComplete: !allowReadOnlyFallback
+                        ) { stats in
+                            reading = stats
+                            record(stats)
+                        }
                     }
                     var outcome = Self.scanExpandedDisplays(
                         screens: screens,
@@ -799,37 +807,13 @@ final class MenuOrganizer: ObservableObject {
                         markerVisible: markerVisible,
                         hiddenVisible: hiddenVisible,
                         hasOverflow: { MenuReader.overflow(in: $0) != nil },
-                        readGeometry: { geom in
-                            if probeUnrecorded || !owners.isEmpty {
-                                return try? MenuReader.entries(
-                                    in: geom.region,
-                                    dividerX: geom.divider.midX,
-                                    hiddenX: geom.hidden?.midX,
-                                    access: .full,
-                                    remembered: remembered,
-                                    probeOwners: owners,
-                                    probeUnrecordedInOverflow: probeUnrecorded,
-                                    requireComplete: true,
-                                    onStats: onStats
-                                )
-                            }
-                            return try? geom.read(onStats: onStats)
-                        },
-                        readFallback: { region, dividerX, hiddenX in
-                            try? MenuReader.entries(
-                                in: region,
-                                dividerX: dividerX,
-                                hiddenX: hiddenX,
-                                access: .full,
-                                remembered: remembered,
-                                probeOwners: owners,
-                                probeUnrecordedInOverflow: probeUnrecorded,
-                                requireComplete: true,
-                                onStats: onStats
-                            )
-                        }
+                        readGeometry: { read($0.region, $0.divider.midX, $0.hidden?.midX) },
+                        readFallback: read
                     )
-                    outcome.result?.channel = channel
+                    outcome.result?.channel = reading?.channel
+                    if reading?.canConfirmLayout(isModern: isModern) != true {
+                        outcome.result?.isDegraded = true
+                    }
                     return outcome
                 }
             }
@@ -1087,7 +1071,6 @@ final class MenuOrganizer: ObservableObject {
         if !batchQueue.isDirty {
             batchQueue.syncBaseline(merged)
         }
-        didRestore?(merged, images)
     }
 
     private func show(_ entries: [MenuEntry], revealOverflow: Bool = false, precaptured: [UUID: MenuArtwork]? = nil) async {

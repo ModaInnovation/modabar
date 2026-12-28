@@ -50,6 +50,12 @@ struct MenuScanStats: Codable, Equatable, Sendable {
     let obscuredCount: Int
     let recoveredCount: Int
     let accessDenied: Bool
+    var unresolvedOwnerCount: Int?
+
+    func canConfirmLayout(isModern: Bool) -> Bool {
+        !accessDenied && channel != .denied && (unresolvedOwnerCount ?? 0) == 0
+            && (!isModern || channel == .menuBarAgent)
+    }
 }
 
 final class MenuScanCollector: @unchecked Sendable {
@@ -142,7 +148,8 @@ final class MenuScanCollector: @unchecked Sendable {
                 overflowDetected: entries.contains(where: \.isOverflow),
                 obscuredCount: entries.filter(\.obscured).count,
                 recoveredCount: entries.filter(\.recovered).count,
-                accessDenied: accessDenied
+                accessDenied: accessDenied,
+                unresolvedOwnerCount: unresolved.count
             )
         }
     }

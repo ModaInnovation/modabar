@@ -168,9 +168,8 @@ final class ClickPipeline {
            prior.contains(where: \.showsInDrawer) || !host.organizer.layout.keys(in: .drawer).isEmpty {
             return await clickTargets(on: display, retry: true, all: all)
         }
-        if !result.contains(where: \.isOverflow) {
-            host.migrateLinks(result)
-        }
+        // 点击时只展开目标所在的区域。即使命中目标，其他图标的分区也可能不完整。
+        // 布局和快捷方式由整理页或面板的完整读取更新。
         return (resolved, region)
     }
 
@@ -305,10 +304,6 @@ final class ClickPipeline {
                         }
                         lastFailureReason = "drawerTargetNil"
                         continue
-                    }
-                    // 未找到用户所点图标的局部读数不能覆盖完整快照。
-                    if !result.entries.contains(where: { $0.isOverflow || $0.obscured }) {
-                        host.repository.update(entries: result.entries, includesHidden: revealAll)
                     }
                     selected = target
                     if target.recovered, MenuClickPolicy.canFallbackToAXPress(

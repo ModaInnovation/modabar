@@ -320,7 +320,7 @@ struct MenuArtwork {
         guard !Task.isCancelled else { return (entries, [:]) }
         let (divider, hidden) = boundaries?() ?? (nil, nil)
         ScanSession.shared.invalidate(.geometryChanged)
-        let live = await ScanSession.shared.scanEntries(
+        let scan = await ScanSession.shared.scanResult(
             in: region,
             dividerX: divider,
             hiddenX: hidden,
@@ -335,7 +335,7 @@ struct MenuArtwork {
             }
         )
         guard !Task.isCancelled else { return (entries, [:]) }
-        let merged = live.map { MenuReader.mergeExpandedEntries(expanded: $0, fallback: entries) } ?? entries
+        let merged = scan?.layoutEntries.map { MenuReader.mergeExpandedEntries(expanded: $0, fallback: entries) } ?? entries
         guard captureArtwork && canCaptureScreen() && !Task.isCancelled else {
             return (merged, [:])
         }

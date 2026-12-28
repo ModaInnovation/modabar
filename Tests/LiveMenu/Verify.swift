@@ -100,14 +100,23 @@ func verify() throws {
     func drawer() -> AXUIElement? {
         children(app, kAXWindowsAttribute).first { ["modaBar 第二菜单栏", "modaBar Second Menu Bar"].contains(label($0)) }
     }
+    func otherButtons(in node: AXUIElement) -> [String] {
+        if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
+            let title = label(node)
+            return title.isEmpty || title.contains("BarFixture") ? [] : [title]
+        }
+        return children(node).flatMap { otherButtons(in: $0) }
+    }
     try require(drawer() == nil && folded(), "请先收起菜单栏，确认可以访问 modaBar 箭头。")
     let fixture = Process()
     fixture.executableURL = URL(fileURLWithPath: "BarFixture")
     try fixture.run()
     defer {
         if drawer() != nil { try? pressArrow() }
-        if fixture.isRunning { fixture.terminate() }
-        fixture.waitUntilExit()
+        if fixture.isRunning {
+            fixture.terminate()
+            fixture.waitUntilExit()
+        }
     }
     try wait("测试程序启动失败") { FileManager.default.fileExists(atPath: "events") }
     Thread.sleep(forTimeInterval: 0.55)
@@ -121,6 +130,8 @@ func verify() throws {
         drawer().flatMap { find($0) { $0.contains("BarFixture") && $0.hasSuffix(name) } }
     }
     try wait("未读取到同进程的两个测试项") { button("MBTestA") != nil && button("MBTestB") != nil }
+    guard let refreshed = drawer() else { throw CheckError.failed("刷新后第二栏已关闭") }
+    let existingButtons = otherButtons(in: refreshed)
     let firstValue = button("MBTestA").flatMap { read($0, kAXValueAttribute) as? String }
     try wait("动态读数没有刷新") {
         guard let a = button("MBTestA"), let value = read(a, kAXValueAttribute) as? String else { return false }
@@ -170,6 +181,10 @@ func verify() throws {
         try pressArrow()
         try wait("第二栏未打开") { drawer() != nil }
         durations.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        try wait("点击后收纳区的图标或顺序发生变化") {
+            guard let current = drawer() else { return false }
+            return otherButtons(in: current) == existingButtons
+        }
         guard let item = button(target == 0 ? "MBTestA" : "MBTestB") else { throw CheckError.failed("测试项丢失") }
         try click(item, in: pid, right: right, control: control)
         expected += String(target) + (right || control ? " R 0\n" : " L 0\n")
@@ -178,6 +193,16 @@ func verify() throws {
         try wait("操作后未归位") { drawer() == nil && folded() }
     }
     try require(received() == expected, "收起时发生重复投递。")
+    // 局部展开可能读到正确的点击目标，却把原有的收纳图标误判到常驻区。
+    fixture.terminate()
+    fixture.waitUntilExit()
+    try pressArrow()
+    try wait("测试程序退出后，收纳布局发生变化或测试图标残留") {
+        guard let reopened = drawer(), button("MBTestA") == nil, button("MBTestB") == nil else { return false }
+        return otherButtons(in: reopened) == existingButtons
+    }
+    try pressArrow()
+    try wait("测试完成后未收起第二栏") { drawer() == nil && folded() }
     let p95 = durations.sorted()[Int(ceil(Double(count) * 0.95)) - 1]
     print("已验证 \(count) 次实机投递，从发出 AXPress 至第二栏可读的 P95 为 \(Int(p95)) 毫秒。")
 }

@@ -1599,7 +1599,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             ScanSession.shared.beginCycle()
             defer { ScanSession.shared.endCycle() }
             if refresh { ScanSession.shared.invalidate(.forceRefresh) }
-            let result = await ScanSession.shared.scanEntries(
+            let scan = await ScanSession.shared.scanResult(
                 in: region,
                 dividerX: boundary,
                 hiddenX: hidden,
@@ -1609,9 +1609,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 force: refresh
             )
             guard !Task.isCancelled, self.readGeneration == generation else { return }
+            let publishesLayout = refresh && scope == .full
+            let result = publishesLayout ? scan?.layoutEntries : scan?.entries
             var images: [UUID: MenuArtwork] = [:]
             var finalResult = result
-            if refresh, scope == .full, let entries = result, !entries.isEmpty {
+            if publishesLayout, let entries = result, !entries.isEmpty {
                 if entries.contains(where: { $0.isOverflow || $0.obscured }) {
                     let expanded = await MenuArtwork.recaptureExpanded(
                         entries,
@@ -1640,11 +1642,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if refresh { self.strip.setFolded(true) }
             guard scope == self.accessProvider() else { self.refreshAccess(); return }
             if let result = finalResult, !result.isEmpty {
-                if scope == .full && refresh && self.organizer.configured && result.contains(where: { $0.isOverflow || $0.obscured }) {
+                if publishesLayout && self.organizer.configured && result.contains(where: { $0.isOverflow || $0.obscured }) {
                     self.organizer.persistDiscoveredInOverflow(result, applyDefault: true)
                 }
                 let items = self.organizer.layout.resolved(result)
-                if scope == .full && refresh {
+                if publishesLayout {
                     self.repository.update(entries: items, images: self.organizer.usesOriginals ? images : [:], includesHidden: true)
                     self.migrateLinks(items)
                 }
@@ -1652,7 +1654,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     self.showDrawer(on: display, hoverTarget: self.activeHover)
                     return
                 }
-                self.floatingBar.model.search.update(refresh && scope == .full ? self.panelEntries : items.filter { !$0.alwaysHidden })
+                self.floatingBar.model.search.update(publishesLayout ? self.panelEntries : items.filter { !$0.alwaysHidden })
             } else if self.usingDrawer {
                 self.floatingBar.model.isRefreshing = false
                 self.floatingBar.model.showNotice(tr("暂时无法读取图标"), tone: .warning, duration: 2.0)
@@ -1660,6 +1662,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 return
             } else if result != nil {
                 self.floatingBar.model.search.update([])
+            } else if scan != nil {
+                self.floatingBar.model.search.update(self.panelEntries)
+                self.floatingBar.model.showNotice(tr("暂时无法读取图标"))
             } else {
                 self.floatingBar.model.search.busy = false
                 self.floatingBar.model.search.message = tr("系统拒绝读取菜单栏。请检查「%@」，然后重新打开 modaBar。", tr(AccessPane.current.rawValue))

@@ -36,14 +36,6 @@ struct LayoutEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             toolbar
             if !quick.favorites.isEmpty { favoriteRow }
-            if syncFailed {
-                syncBar
-            } else if !organizer.message.isEmpty {
-                Label(tr(organizer.message), systemImage: "exclamationmark.circle")
-                    .font(.callout)
-                    .foregroundStyle(ModaTheme.warning)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             if organizer.items.isEmpty && organizer.busy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -65,6 +57,15 @@ struct LayoutEditor: View {
                 .clipShape(RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous)
                     .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
+            }
+            // 首次拖动会清除上一次的提示。提示放在分区下方，下一次抓取时图标仍在原位。
+            if syncFailed {
+                syncBar
+            } else if !organizer.message.isEmpty {
+                Label(tr(organizer.message), systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(ModaTheme.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ModaSettingsCard {
                 IconStylePicker(preferences: preferences, organizer: organizer)
