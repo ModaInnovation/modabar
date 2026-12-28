@@ -3,6 +3,24 @@ import Testing
 @testable import modaBar
 
 struct DrawerTests {
+    @Test func expandedScanUsesCoherentLocalDividerFrames() throws {
+        func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect {
+            CGRect(x: x, y: 0, width: width, height: 30)
+        }
+        let main = [rect(1386, 18), rect(1404, 32), rect(1347, 21), rect(1368, 18)]
+        let hidden = [rect(1150, 25), rect(1114, 18), rect(1132, 18)]
+        let measured = try #require(MenuReader.expandedBoundaries(main: main, hidden: hidden))
+        let sections = [905, 1095, 1204, 1328, 1455].map {
+            MenuSection.location(x: CGFloat($0), divider: measured.divider, hidden: measured.hidden)
+        }
+        #expect(sections == [.hidden, .hidden, .drawer, .drawer, .visible])
+        #expect(MenuReader.expandedBoundaries(main: main, hidden: [])?.divider == 1357.5)
+        #expect(MenuReader.expandedBoundaries(main: main, hidden: Array(hidden.dropFirst())) == nil)
+        #expect(MenuReader.expandedBoundaries(main: [rect(201, 959), rect(1404, 32)], hidden: []) == nil)
+        #expect(MenuReader.expandedBoundaries(main: [rect(1386, 24), rect(1404, 32)], hidden: []) == nil)
+        #expect(MenuReader.expandedBoundaries(main: main, hidden: hidden.map { $0.offsetBy(dx: 0, dy: -124) }) == nil)
+    }
+
     @Test func snapshotRetainsOnlyMatchingArtworkAndLiveProcesses() throws {
         func item(_ pid: pid_t, _ key: String) -> MenuEntry {
             MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: .zero,

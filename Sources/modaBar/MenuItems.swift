@@ -866,7 +866,9 @@ enum MenuReader {
                         onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
         let collector = MenuScanCollector()
         do {
-            var items = try read(in: region, dividerX: dividerX, hiddenX: hiddenX, access: access, collector: collector)
+            var dividerX = dividerX
+            var hiddenX = hiddenX
+            var items = try read(in: region, dividerX: &dividerX, hiddenX: &hiddenX, access: access, collector: collector)
             if access == .full {
                 // 代理折叠时可能省略外层分组。仅查询缓存中缺失的应用，避免用部分结果覆盖有效身份。
                 let live = Set(items.map(\.key))
@@ -1061,7 +1063,7 @@ enum MenuReader {
         }
     }
 
-    private static func read(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess,
+    private static func read(in region: CGRect, dividerX: inout CGFloat?, hiddenX: inout CGFloat?, access: MenuAccess,
                              collector: MenuScanCollector? = nil) throws -> [MenuEntry] {
         guard access != .basic else {
             collector?.setChannel(.denied)
@@ -1071,7 +1073,8 @@ enum MenuReader {
         if let agent = NSRunningApplication.runningApplications(withBundleIdentifier: agentID).first {
             if access.permits(agentID) {
                 collector?.setChannel(.menuBarAgent)
-                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX, hiddenX: hiddenX, access: access, collector: collector)
+                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: &dividerX,
+                                               hiddenX: &hiddenX, access: access, collector: collector)
                 if !entries.isEmpty { return entries }
             }
             // 切换空间、自动隐藏菜单栏时，系统菜单栏窗口可能暂时没有尺寸。
@@ -1094,7 +1097,18 @@ enum MenuReader {
                                   hiddenX: hiddenX, collector: collector)
     }
 
-    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess,
+    // 菜单栏收放时，AppKit 窗口仍可能停在上一帧。展开后的分区和图标应取自同一次系统读取。
+    static func expandedBoundaries(main: [CGRect], hidden: [CGRect]) -> (divider: CGFloat, hidden: CGFloat?)? {
+        guard main.count >= 2, let first = main.min(by: { $0.minX < $1.minX }),
+              hidden.isEmpty || hidden.count == main.count - 1,
+              hidden.allSatisfy({ $0.maxX <= first.minX + 1 }) else { return nil }
+        let frames = main + hidden
+        guard frames.allSatisfy({ !$0.isEmpty && $0.width < 80 && abs($0.midY - first.midY) < 3 }),
+              StatusStrip.rightToLeft(frames) != nil else { return nil }
+        return (first.midX, hidden.map(\.midX).min())
+    }
+
+    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: inout CGFloat?, hiddenX: inout CGFloat?, access: MenuAccess,
                                      collector: MenuScanCollector? = nil) throws -> [MenuEntry] {
         let root = AXUIElementCreateApplication(pid)
         AX.setTimeout(root, seconds: 0.35)
@@ -1106,8 +1120,8 @@ enum MenuReader {
         collector?.addCandidateWindows(windows.count)
         var candidates: [(element: AXUIElement, group: AXUIElement, rect: CGRect)] = []
         var overflow: MenuEntry?
-        var boundary = dividerX
-        var hiddenBoundary = MenuSection.validHidden(hiddenX, leftOf: dividerX)
+        var mainFrames: [CGRect] = []
+        var hiddenFrames: [CGRect] = []
         for window in windows {
             guard let frame = AX.frame(window, timeout: 0.18, collector: collector), frame.height <= 72, frame.intersects(region) else { continue }
             for group in AX.children(window, timeout: 0.18, collector: collector) {
@@ -1133,9 +1147,9 @@ enum MenuReader {
                 if owner == getpid() {
                     let key = AX.read(child, kAXIdentifierAttribute, timeout: 0.18) as? String ?? ""
                     if key.hasPrefix("modaBar.hidden.") {
-                        if hiddenX == nil { hiddenBoundary = min(hiddenBoundary ?? rect.midX, rect.midX) }
-                    } else if dividerX == nil && key.hasPrefix("modaBar.") {
-                        boundary = min(boundary ?? rect.midX, rect.midX)
+                        hiddenFrames.append(rect)
+                    } else if key.hasPrefix("modaBar.") {
+                        mainFrames.append(rect)
                     }
                     continue
                 }
@@ -1148,8 +1162,14 @@ enum MenuReader {
                 }
             }
         }
+        if StatusStrip.isModern, overflow == nil, hiddenX == nil || !hiddenFrames.isEmpty,
+           let measured = expandedBoundaries(main: mainFrames, hidden: hiddenFrames) {
+            dividerX = measured.divider
+            hiddenX = measured.hidden
+        }
         // 折叠时多个图标可能共用坐标。保留各自的辅助功能对象，展开核实后才能点击。
-        hiddenBoundary = MenuSection.validHidden(hiddenBoundary, leftOf: boundary)
+        let boundary = dividerX ?? mainFrames.map(\.midX).min()
+        let hiddenBoundary = MenuSection.validHidden(hiddenX ?? hiddenFrames.map(\.midX).min(), leftOf: boundary)
         var result = candidates.compactMap { element, group, rect -> MenuEntry? in
             guard var item = entry(for: element, frame: rect, boundary: boundary, agent: pid, collector: collector) else { return nil }
             item.artworkGroup = group
