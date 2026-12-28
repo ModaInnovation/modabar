@@ -12,7 +12,7 @@ struct DrawerSnapshot {
         // 行内读取看不到始终隐藏区。保留该区，避免一次普通点击让搜索结果丢失。
         let seen = Set(items.map(\.key))
         let hidden = includesHidden ? [] : entries.filter { $0.alwaysHidden && !seen.contains($0.key) }
-        let updated = items + hidden
+        let updated = hidden.isEmpty ? items : MenuReader.coalescingSystemExtras(items + hidden)
         images = artwork(for: updated).merging(captured) { _, fresh in fresh }
         entries = updated
     }

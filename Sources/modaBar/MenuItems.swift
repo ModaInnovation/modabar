@@ -56,6 +56,10 @@ struct MenuEntry: Identifiable {
     var artworkGroup: AXUIElement?
     var currentFrame: CGRect? { AX.frame(artworkGroup ?? element, timeout: AX.defaultTimeout) }
 
+    fileprivate func matchesElementOrGroup(_ node: AXUIElement) -> Bool {
+        CFEqual(node, element) || artworkGroup.map { CFEqual(node, $0) } == true
+    }
+
     // 收起后，系统会移除外层分组，但应用自己的菜单项仍能返回实时读数。
     func liveTitle() -> String? {
         guard let title = AX.read(element, kAXTitleAttribute, timeout: AX.defaultTimeout) as? String, !title.isEmpty else { return nil }
@@ -226,9 +230,7 @@ struct MenuEntry: Identifiable {
         let unwrapped = Self.unwrapSingleChildGroup(
             from: hit,
             maxDepth: 2,
-            matchesRoot: { node in
-                CFEqual(node, element) || artworkGroup.map { CFEqual(node, $0) } == true
-            },
+            matchesRoot: matchesElementOrGroup,
             matchesElement: { CFEqual($0, element) },
             roleOf: { AX.read($0, kAXRoleAttribute, timeout: AX.defaultTimeout) as? String },
             childrenOf: { AX.children($0, timeout: AX.defaultTimeout) }
@@ -878,7 +880,18 @@ enum MenuReader {
                     items.append(item)
                 }
             }
-            markAmbiguous(&items)
+            // 命中测试只用于挑选副本。系统无响应时，本次扫描余下的项目按可见性回退。
+            var hitTestingAvailable = true
+            items = resolvedEntries(items) { point in
+                guard hitTestingAvailable, !Task.isCancelled else { return nil }
+                let (status, hit) = AX.elementAtPosition(point, timeout: AX.minTimeout)
+                guard status == .success else {
+                    collector?.recordAXError(status)
+                    if status == .cannotComplete || status == .apiDisabled { hitTestingAvailable = false }
+                    return nil
+                }
+                return hit
+            }
             let safeHiddenX = MenuSection.validHidden(hiddenX, leftOf: dividerX)
             for index in items.indices {
                 if items[index].inDrawer, let safeHiddenX, items[index].frame.midX < safeHiddenX {
@@ -920,8 +933,7 @@ enum MenuReader {
             if hasOverflow { item.obscured = true }
             merged.append(item)
         }
-        markAmbiguous(&merged)
-        return merged
+        return resolvedEntries(merged)
     }
 
     static func mergeSupplementaryEntries(primary: [MenuEntry], supplementary: [MenuEntry]) -> [MenuEntry] {
@@ -935,8 +947,66 @@ enum MenuReader {
             item.obscured = true
             merged.append(item)
         }
-        markAmbiguous(&merged)
-        return merged
+        return resolvedEntries(merged)
+    }
+
+    private static func systemExtraID(_ item: MenuEntry) -> Substring? {
+        guard item.isSystem, !item.isOverflow, item.reading == nil,
+              let slash = item.key.firstIndex(of: "/") else { return nil }
+        let identifier = item.key[item.key.index(after: slash)...]
+        let prefix = "com.apple.menuextra."
+        if identifier.hasPrefix(prefix) {
+            let module = identifier.dropFirst(prefix.count)
+            return module.isEmpty ? nil : module
+        }
+        // ControlCenter 也会用短标识。只接受已知系统模块，避免合并临时胶囊或匿名项目。
+        guard let module = identifier.split(separator: ".").last,
+              identifier == module || identifier == "com.apple.controlcenter.\(module)",
+              systemSymbols[module] != nil || fixedSystemModules.contains(module) else { return nil }
+        return module
+    }
+
+    // 同一屏的多个 MenuBarAgent 窗口可能各自返回同一系统项，且 AX 对象并不相等。
+    // 实时扫描优先保留实际命中的对象。补扫和缓存合并时，排在前面的本屏新结果优先。
+    static func coalescingSystemExtras(
+        _ items: [MenuEntry], hitTest: ((CGPoint) -> AXUIElement?)? = nil
+    ) -> [MenuEntry] {
+        var copies: [Substring: [Int]] = [:]
+        for index in items.indices {
+            if let module = systemExtraID(items[index]) { copies[module, default: []].append(index) }
+        }
+        var removed = IndexSet()
+        for indices in copies.values where indices.count > 1 {
+            let keep = hitTest.map { liveSystemExtra(in: items, indices: indices, hitTest: $0) } ?? indices[0]
+            for index in indices where index != keep { removed.insert(index) }
+        }
+        guard !removed.isEmpty else { return items }
+        return items.indices.compactMap { removed.contains($0) ? nil : items[$0] }
+    }
+
+    private static func liveSystemExtra(
+        in items: [MenuEntry], indices: [Int], hitTest: (CGPoint) -> AXUIElement?
+    ) -> Int {
+        let visible = indices.filter { !items[$0].obscured && !items[$0].frame.isEmpty }
+        guard visible.count > 1 else { return visible.first ?? indices[0] }
+        var checked = Set<CGPoint>()
+        for index in visible {
+            let frame = items[index].frame
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            guard checked.insert(point).inserted, let hit = hitTest(point) else { continue }
+            if let match = visible.first(where: {
+                items[$0].frame.contains(point) && items[$0].matchesElementOrGroup(hit)
+            }) { return match }
+        }
+        return visible[0]
+    }
+
+    static func resolvedEntries(
+        _ entries: [MenuEntry], hitTest: ((CGPoint) -> AXUIElement?)? = nil
+    ) -> [MenuEntry] {
+        var items = coalescingSystemExtras(entries, hitTest: hitTest)
+        markAmbiguous(&items)
+        return items
     }
 
     static func markAmbiguous(_ items: inout [MenuEntry]) {
@@ -1144,8 +1214,8 @@ enum MenuReader {
             name = appName
         }
         let symbol = system ? systemSymbol(identifier) : systemSymbol(bundle: bundle, identifier: identifier) ?? readingIdentity?.symbol
-        let fixed = ["clock", "controlcenter", "siri", "notificationcenter"]
-        let movable = !bundle.isEmpty && (!system || (!identifier.isEmpty && !fixed.contains(String(identifier.split(separator: ".").last ?? ""))))
+        let module = identifier.split(separator: ".").last ?? ""
+        let movable = !bundle.isEmpty && (!system || (!identifier.isEmpty && !fixedSystemModules.contains(module)))
         let key = bundle + "/" + (readingIdentity?.token ?? identifier)
         return MenuEntry(pid: pid, name: name, systemSymbol: symbol, frame: frame, element: element,
                          isOverflow: false, inDrawer: boundary.map { frame.midX < $0 } ?? false,
@@ -1178,17 +1248,19 @@ enum MenuReader {
         }
     }
 
+    private static let fixedSystemModules: Set<Substring> = ["clock", "controlcenter", "siri", "notificationcenter"]
+    private static let systemSymbols: [Substring: String] = [
+        "battery": "battery.75percent",
+        "wifi": "wifi",
+        "clock": "clock",
+        "controlcenter": "switch.2",
+        "sound": "speaker.wave.2",
+        "focusmode": "moon",
+        "bluetooth": "point.3.connected.trianglepath.dotted",
+        "display": "display",
+    ]
+
     private static func systemSymbol(_ identifier: String) -> String {
-        switch identifier.split(separator: ".").last {
-        case "battery": "battery.75percent"
-        case "wifi": "wifi"
-        case "clock": "clock"
-        case "controlcenter": "switch.2"
-        case "sound": "speaker.wave.2"
-        case "focusmode": "moon"
-        case "bluetooth": "point.3.connected.trianglepath.dotted"
-        case "display": "display"
-        default: "menubar.rectangle"
-        }
+        systemSymbols[identifier.split(separator: ".").last ?? ""] ?? "menubar.rectangle"
     }
 }
