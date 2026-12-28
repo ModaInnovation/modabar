@@ -614,7 +614,7 @@ final class MenuOrganizer: ObservableObject {
     nonisolated static func mergeDegradedEntries(_ fresh: [MenuEntry], preserving existing: [MenuEntry]) -> [MenuEntry] {
         let seen = Set(fresh.map(\.key))
         let kept = existing.filter { ($0.inDrawer || $0.alwaysHidden) && !seen.contains($0.key) }
-        return fresh + kept
+        return MenuReader.coalescingSystemExtras(fresh + kept)
     }
 
     private func geometry(for entries: [MenuEntry] = []) -> MenuGeometry? {
