@@ -291,6 +291,106 @@ struct DisplayTests {
         #expect(DividerPlan(displays: [desktop], modern: false).length > desktop.frame.width)
     }
 
+    // 27 忽略超过半屏的单项，从右往左放到第一项放不下为止。全部放得下就会露出收纳图标。
+    private func foldedGap(_ widths: [CGFloat], on screen: Display, room: CGFloat) -> CGFloat? {
+        var gap: CGFloat = 0
+        for width in widths where width <= screen.frame.width / 2 {
+            if gap + width > room { return gap }
+            gap += width
+        }
+        return nil
+    }
+
+    @Test func foldedStripKeepsSystemControlsNearArrowOnDockedDisplay() {
+        let external = Display(id: "external", name: "外接屏", builtIn: false,
+            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 81, width: 1920, height: 969),
+            topInset: 0, rightArea: nil, leftArea: nil)
+        let builtin = Display(id: "builtin", name: "内建", builtIn: true,
+            frame: CGRect(x: -1280, y: 248, width: 1280, height: 832),
+            visibleFrame: CGRect(x: -1280, y: 248, width: 1280, height: 803),
+            topInset: 28, rightArea: CGRect(x: -562, y: 1051, width: 562, height: 29), leftArea: nil)
+        let screens = [external, builtin]
+        let plan = DividerPlan(displays: screens, modern: true)
+        let arrow = CGRect(x: 1491, y: 1050, width: 32, height: 30)
+        let original = Array(repeating: plan.length + 16, count: plan.count)
+        #expect(foldedGap(original, on: external, room: arrow.minX - 392) == 624)
+
+        for end: CGFloat in [392, 430, 455, 540, 900] {
+            let room = arrow.minX - end
+            let lengths = plan.foldedLengths(displays: screens, anchor: arrow, menuEnds: [external.id: end])
+            let widths = lengths.map { $0 + 16 }
+            #expect(foldedGap(widths, on: external, room: room) == (room < 959 ? 0 : max(134, room - 958)))
+            #expect(foldedGap(widths, on: builtin, room: 562 - 429) == 0)
+            #expect(foldedGap(widths, on: external, room: arrow.minX) != nil)
+            let onNotebook = arrow.offsetBy(dx: -1920, dy: 0)
+            #expect(plan.foldedLengths(displays: screens, anchor: onNotebook, menuEnds: [external.id: end]) == lengths)
+        }
+        // 常驻项变宽后，一段就能溢出。移除后仍按原来的菜单和入口计算。
+        for x: CGFloat in [1491, 1295, 1491] {
+            let moved = arrow.offsetBy(dx: x - arrow.minX, dy: 0)
+            let lengths = plan.foldedLengths(displays: screens, anchor: moved, menuEnds: [external.id: 392])
+            #expect(foldedGap(lengths.map { $0 + 16 }, on: external, room: x - 392) == (x == 1491 ? 141 : 0))
+        }
+    }
+
+    @Test func foldedStripCoversEveryDisplayEvenWhenMenusDisappear() {
+        func screen(_ name: String, x: CGFloat, width: CGFloat) -> Display {
+            let frame = CGRect(x: x, y: 0, width: width, height: 1080)
+            return Display(id: name, name: name, builtIn: false, frame: frame,
+                visibleFrame: frame.insetBy(dx: 0, dy: 30), topInset: 0, rightArea: nil, leftArea: nil)
+        }
+        let left = screen("left", x: -1920, width: 1920)
+        let mid = screen("mid", x: 0, width: 1800)
+        let right = screen("right", x: 1800, width: 1280)
+        for screens in [[left], [left, right], [left, mid, right], [right, mid, left]] {
+            let plan = DividerPlan(displays: screens, modern: true)
+            for padding: CGFloat in [8, 16, 24] {
+                let arrow = CGRect(x: -429, y: 1050, width: 16 + padding, height: 30)
+                let lengths = plan.foldedLengths(displays: screens, anchor: arrow, menuEnds: [left.id: -1528])
+                let widths = lengths.map { $0 + padding }
+                #expect(lengths.count == plan.count && lengths.allSatisfy { $0 > 0 })
+                for screen in screens {
+                    #expect(foldedGap(widths, on: screen, room: screen.statusWidth - 429) != nil)
+                }
+                #expect((foldedGap(widths, on: left, room: 1099) ?? 1099) < plan.length + padding)
+            }
+        }
+        let screens = [left, right]
+        let plan = DividerPlan(displays: screens, modern: true)
+        let arrow = CGRect(x: right.frame.maxX - 429, y: 1050, width: 32, height: 30)
+        let ends = [left.id: -1528, right.id: right.frame.minX + 392]
+        let widths = plan.foldedLengths(displays: screens, anchor: arrow, menuEnds: ends).map { $0 + 16 }
+        #expect(foldedGap(widths, on: right, room: 1280 - 429 - 392) == 0)
+
+        // 两块外接屏同宽，焦点移到长菜单的一屏后，短菜单的一屏仍需挡住大分隔。
+        let peer = screen("peer", x: 0, width: 1920)
+        let peers = [left, peer, screen("small", x: 1920, width: 1280)]
+        let peerPlan = DividerPlan(displays: peers, modern: true)
+        let menuEnds: [String: CGFloat] = [left.id: -1528, peer.id: 744]
+        for x: CGFloat in [-429, 1491] {
+            let active = CGRect(x: x, y: 1050, width: 32, height: 30)
+            let sizes = peerPlan.foldedLengths(displays: peers, anchor: active, menuEnds: menuEnds).map { $0 + 16 }
+            #expect(foldedGap(sizes, on: left, room: 1099) == 228)
+            #expect(foldedGap(sizes, on: peer, room: 747) == 228)
+        }
+    }
+
+    @Test func foldedStripRejectsStaleOrUnusableMeasurements() {
+        let screens = [notebook, desktop]
+        let plan = DividerPlan(displays: screens, modern: true)
+        let fallback = Array(repeating: plan.length, count: plan.count)
+        let arrow = CGRect(x: 2120, y: 1410, width: 32, height: 30)
+        for invalid: CGRect? in [nil, .zero, arrow.offsetBy(dx: 0, dy: -100), arrow.insetBy(dx: -40, dy: 0)] {
+            #expect(plan.foldedLengths(displays: screens, anchor: invalid, menuEnds: [desktop.id: 392]) == fallback)
+        }
+        for ends: [String: CGFloat] in [[:], ["old": 392], [desktop.id: -3], [desktop.id: .infinity]] {
+            #expect(plan.foldedLengths(displays: screens, anchor: arrow, menuEnds: ends) == fallback)
+        }
+        let legacy = DividerPlan(displays: screens, modern: false)
+        #expect(legacy.foldedLengths(displays: screens, anchor: arrow, menuEnds: [desktop.id: 392]) == [legacy.length])
+    }
+
     @Test func multipleDisplayPositionsAndScaleFactors() {
         let origins = [CGPoint(x: -2056, y: 0), CGPoint(x: 2560, y: 240), CGPoint(x: 0, y: 1440),
                        CGPoint(x: 120, y: -1400), CGPoint(x: -2056, y: -120), CGPoint(x: 2560, y: -560)]

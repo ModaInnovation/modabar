@@ -252,20 +252,31 @@ final class HoverFoldController {
         environmentCheck = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
-            guard let (full, ends) = await AX.runOffMain(timeout: .seconds(2), {
+            // 设置窗口在前台时，进程内 AX 查询会返回空值。直接读取 AppKit 的全局坐标。
+            let ownMenu = pid == getpid() ? NSApp.mainMenu?.items.map { $0.accessibilityFrame() } : nil
+            let result = await AX.runOffMain(timeout: .seconds(2)) {
                 let windows = pause ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                     kCGNullWindowID) as? [[String: Any]] ?? [] : []
                 var full = Set<String>()
                 var ends: [String: CGFloat] = [:]
                 for display in screens {
                     if display.coveredByFullScreen(windows, primaryTop: primary.frame.maxY) { full.insert(display.id) }
-                    if let pid { ends[display.id] = MenuReader.menuEnd(pid: pid, region: display.quartzBar(primaryTop: primary.frame.maxY)) }
+                    if let ownMenu {
+                        ends[display.id] = ownMenu.filter { !$0.isEmpty && $0.intersects(display.menuRegion) }.map(\.maxX).max()
+                    } else if let pid {
+                        ends[display.id] = MenuReader.menuEnd(pid: pid, region: display.quartzBar(primaryTop: primary.frame.maxY))
+                    }
                 }
                 return (full, ends)
-            }) else { return }
+            }
             guard let self, let host = self.host, !Task.isCancelled else { return }
+            guard let (full, ends) = result else {
+                host.strip.updateMenuEnds([:], on: screens)
+                return
+            }
             self.fullScreenDisplays = full
             self.menuEnds = ends
+            host.strip.updateMenuEnds(ends, on: screens)
             if let active = host.activeHover, full.contains(active.displayID) { host.collapse(); return }
             self.updateIndicators()
         }

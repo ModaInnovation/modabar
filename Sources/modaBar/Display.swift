@@ -175,6 +175,8 @@ struct Display: Identifiable, Equatable {
 }
 
 struct DividerPlan: Equatable {
+    static let anchorLength: CGFloat = 16
+    static let maximumPadding: CGFloat = 32
     let modern: Bool
     let count: Int
     let length: CGFloat
@@ -185,12 +187,69 @@ struct DividerPlan: Equatable {
         let span = displays.map(\.statusWidth).max() ?? 1440
         self.modern = modern
         if modern {
-            length = max(1, floor(narrow / 2) - 32)
+            length = max(1, floor(narrow / 2) - Self.maximumPadding)
             count = min(8, max(1, Int(ceil((span - 128) / length))))
         } else {
             length = max(10000, span + 100)
             count = 1
         }
+    }
+
+    // 27 从右向左排版。每个放得下的透明项都会把「更多图标」和实时活动向左推。
+    // 让一项刚好放不下，只有剩余空间超过半屏时，才在它前面补一小段。
+    func foldedLengths(displays: [Display], anchor: CGRect?, menuEnds: [String: CGFloat]) -> [CGFloat] {
+        let fallback = Array(repeating: length, count: count)
+        guard modern, count >= 2, let anchor, !anchor.isEmpty,
+              let source = displays.first(where: { $0.menuRegion.contains(CGPoint(x: anchor.midX, y: anchor.midY)) }),
+              let widest = displays.max(by: { $0.statusWidth < $1.statusWidth }) else { return fallback }
+        let padding = anchor.width - Self.anchorLength
+        let inset = source.frame.maxX - anchor.minX
+        guard (0...Self.maximumPadding).contains(padding), inset >= anchor.width, inset < source.statusWidth else { return fallback }
+
+        func availableSpace(on display: Display) -> CGFloat? {
+            if display.hasCutout { return display.statusWidth - inset }
+            guard let end = menuEnds[display.id], end > display.frame.minX, end < display.frame.maxX else { return nil }
+            return display.frame.maxX - inset - end
+        }
+
+        // 同尺寸的两屏也可能显示不同的菜单。按余量较大的一屏计算，避免换焦点后大段在另一屏露出。
+        let wideScreens = displays.filter { $0.statusWidth == widest.statusWidth }
+        let standard = length + padding
+        guard let room = wideScreens.compactMap(availableSpace).max(), room >= standard else { return fallback }
+
+        // 窄屏会跳过超过半屏的项。试各屏能接受的最大宽度，在取整边界留一点余量。
+        let limits = Set(displays.map { floor($0.frame.width / 2) - 1 })
+        var best = fallback
+        var bestGap = floor(room / standard) * standard
+        for limit in limits.sorted(by: >) where limit > padding && limit <= widest.frame.width / 2 {
+            var widths = Array(repeating: standard, count: count)
+            var gap: CGFloat = 0
+            if room < limit {
+                widths[0] = limit
+            } else {
+                widths[1] = limit
+                gap = max(padding + 1, ceil(room - limit) + 1)
+                for display in displays {
+                    let rest = widths.dropFirst().filter { $0 <= display.frame.width / 2 }.reduce(0, +)
+                    gap = max(gap, ceil(display.statusWidth - inset - rest) + 1)
+                    // 刘海屏和当前操作的屏幕原本能完全收紧时，补的这一段也应一起溢出。
+                    if display.hasCutout || display.id == source.id,
+                       let space = availableSpace(on: display), space < standard {
+                        gap = max(gap, ceil(space) + 1)
+                    }
+                }
+                widths[0] = gap
+            }
+            // 用最终尺寸逐屏复核。即使应用暂时撤掉整个菜单，收纳图标也不能漏出来。
+            guard gap < bestGap, gap <= limit, displays.allSatisfy({ display in
+                let covered = widths.filter { $0 <= display.frame.width / 2 }.reduce(0, +)
+                return covered > display.statusWidth - inset
+            }) else { continue }
+            best = widths.map { $0 - padding }
+            bestGap = gap
+            if gap == 0 { break }
+        }
+        return best
     }
 
     // 27 会给放不下的超宽分隔项预留溢出按钮的位置，栏内展开时留下一段空白。

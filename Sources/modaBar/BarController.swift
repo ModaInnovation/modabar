@@ -236,6 +236,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             self?.refreshPermissions()
         }
         strip.onClick = { [weak self] event in self?.clicked(event) }
+        strip.onMenuGeometryChanged = { [weak self] in self?.refreshHoverEnvironment() }
         shortcuts.perform = { [weak self] action in
             guard let self else { return }
             switch action {
@@ -766,7 +767,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         if Self.screenChangeAction(trigger: trigger, previousDisplays: displays, updatedDisplays: updated) == .refreshFullScreenOnly {
             displays = updated
             settingsScreen = settings?.screen?.frame
-            if conflict == nil { refreshHoverEnvironment() }
+            if conflict == nil {
+                strip.prepare(displays: updated)
+                refreshHoverEnvironment()
+            }
             return
         }
         shortcutWait?.cancel()
@@ -894,6 +898,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             let (end, items, scanStats) = scanned ?? (nil, nil, nil)
             guard !Task.isCancelled, self.inlineDisplay == display else { return }
             guard self.accessProvider() == .full else { self.refreshAccess(); return }
+            if let end { self.strip.updateMenuEnds([display.id: end], on: self.displays) }
             guard let items, !items.isEmpty,
                   !self.folded, self.panelDisplay == nil, !self.organizer.busy, !(await self.menuIsOpen()) else { return }
             self.strip.syncOrder()
@@ -992,6 +997,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard updated != access else { return }
         let previous = access
         access = updated
+        refreshHoverEnvironment()
         diagnostics.log(
             category: "access",
             event: "access_changed",

@@ -82,6 +82,23 @@ struct StatusStripTests {
     }
 
     @Test
+    func foldedDividerOrderSurvivesReplugAndRejectsAmbiguousSlots() {
+        // 缩减到入口和分隔线后重新接屏，新增的两项在数组末尾，实际排在分隔线右边。
+        let names = ["modaBar.2", "modaBar.0", "modaBar.1", "modaBar.3"]
+        func order(_ offsets: [Double], anchor: Int = 0, marker: Int = 1) -> [Int] {
+            StatusStrip.preferredDividerOrder(names: names, positions: Dictionary(uniqueKeysWithValues: zip(names, offsets)),
+                anchorIndex: anchor, markerIndex: marker)
+        }
+        #expect(order([405, 408, 406, 407]) == [2, 3, 1])
+        #expect(order([405, 408, 407, 406]) == [3, 2, 1])
+        #expect(order([405, 408, 407, 407]).isEmpty)
+        #expect(order([405, .infinity, 406, 407]).isEmpty)
+        #expect(order([405, 408, 406]).isEmpty)
+        #expect(order([405, 408, 406, 407], anchor: 2).isEmpty)
+        #expect(order([405, 408, 406, 407], marker: 3).isEmpty)
+    }
+
+    @Test
     func resolvePositionsForAddedNamesHandlesColdStartAndActualAnchorBase() {
         // Cold start keeps existing saved positions and fills missing slots contiguously from modaBar.0 base.
         let cold = StatusStrip.resolvePositionsForAddedNames(
