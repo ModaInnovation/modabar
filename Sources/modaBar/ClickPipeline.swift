@@ -53,7 +53,8 @@ final class ClickPipeline {
 
         guard host.conflict == nil else { return }
         host.launching?.cancel()
-        if host.organizer.busy || host.organizer.batchQueue.isDirty { host.organizer.discardAndCancel() }
+        guard !host.organizer.isSyncing else { return }
+        if host.organizer.busy { host.organizer.cancel() }
         let manualHiddenContext = host.captureManualHiddenContext()
         host.transition(to: .inline(display))
         host.clearIndicators()
@@ -86,9 +87,8 @@ final class ClickPipeline {
 
         guard host.conflict == nil else { return }
         host.launching?.cancel()
-        if host.organizer.busy || host.organizer.batchQueue.isDirty || host.organizer.batchQueue.canUndoLocally {
-            host.organizer.discardAndCancel()
-        }
+        guard !host.organizer.isSyncing else { return }
+        if host.organizer.busy { host.organizer.cancel() }
         let manualHiddenContext = deferFoldForManualHidden ? host.captureManualHiddenContext() : nil
         host.transition(to: .folded)
         host.hoverTracker.suppress(host.currentHoverTarget())
@@ -140,16 +140,7 @@ final class ClickPipeline {
         guard let primary = host.displays.first, !Task.isCancelled else { return nil }
         guard host.accessProvider() == .full else { host.refreshAccess(); return nil }
         host.strip.setFolded(false, revealHidden: all)
-        // Condition-poll until marker AXFrame stabilizes instead of fixed sleep + loop.
-        _ = await InteractionEngine.waitUntilStable(
-            timeout: .milliseconds(retry ? 280 : 220),
-            pollInterval: .milliseconds(25),
-            initialDelay: .milliseconds(45),
-            requiredMatches: 2
-        ) { [weak host] () -> CGRect? in
-            guard let host, let frame = host.strip.markerFrame, frame.width < 80 else { return nil }
-            return frame
-        }
+        await host.organizer.waitForBarStabilization(timeout: .milliseconds(retry ? 280 : 220))
         guard !Task.isCancelled else { return nil }
         host.strip.syncOrder()
         let region = display.quartzBar(primaryTop: primary.frame.maxY)
@@ -188,7 +179,7 @@ final class ClickPipeline {
                                 shortcutKey: String? = nil, on screen: Display? = nil) {
         guard let host else { return }
 
-        guard let display = screen ?? host.panelDisplay, let primary = host.displays.first,
+        guard !host.organizer.isSyncing, let display = screen ?? host.panelDisplay, let primary = host.displays.first,
               screen != nil || host.floatingBar.isVisible else { return }
         let fromFloatingBar = screen == nil && host.floatingBar.isVisible
         let region = display.quartzBar(primaryTop: primary.frame.maxY)

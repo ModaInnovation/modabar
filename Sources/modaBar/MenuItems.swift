@@ -197,17 +197,37 @@ struct MenuEntry: Identifiable {
         expectedReading: LiveReadingIdentity?,
         hitReading: LiveReadingIdentity?,
         expectedIdentifier: String,
-        hitIdentifier: String
+        hitIdentifier: String,
+        itemFrame: @autoclosure () -> CGRect? = nil
     ) -> TargetHitCheck {
         guard hitOwnerPID == expectedPID else { return .ownerMismatch }
         guard hitRole == kAXMenuBarItemRole else { return .roleMismatch }
-        guard let hitBounds, framesMatchTarget(hitBounds: hitBounds, targetFrame: targetFrame, point: point) else {
-            return .boundsMismatch
+        guard let hitBounds else { return .boundsMismatch }
+        if !framesMatchTarget(hitBounds: hitBounds, targetFrame: targetFrame, point: point) {
+            // 27.3 上分组宽 38 pt 时，命中代理可能是里面 24 pt 的按钮。再向原按钮核对实时边界。
+            guard hitBounds.contains(point), targetFrame.contains(hitBounds),
+                  abs(hitBounds.midX - targetFrame.midX) <= 1,
+                  abs(hitBounds.midY - targetFrame.midY) <= 1,
+                  itemFrame() == hitBounds else { return .boundsMismatch }
         }
         if expectedReading != nil {
             return hitReading == expectedReading ? .matched : .readingMismatch
         }
         return !ambiguous && hitIdentifier == expectedIdentifier ? .matched : .ambiguousOrIdentifierMismatch
+    }
+
+    // 收放菜单栏时，系统可以把同一个 AX 代理重新绑定到同进程的另一个按钮。
+    // 标识必须和扫描时保存的身份一致，不能只比较两个实时代理。
+    func matchesIdentity(identifier: String, title: @autoclosure () -> String) -> Bool {
+        if isOverflow { return identifier.hasPrefix("menu-bar-overflow-indicator") }
+        if let reading {
+            return LiveReadingRegistry.shared.identify(bundleIdentifier: bundlePrefix, identifier: identifier, title: title()) == reading
+        }
+        return key == bundlePrefix + "/" + identifier
+    }
+
+    private func matchesCurrentIdentity(_ identifier: String, timeout: Float) -> Bool {
+        matchesIdentity(identifier: identifier, title: liveTitle() ?? AX.read(element, kAXDescriptionAttribute, timeout: timeout) as? String ?? "")
     }
 
     func verifyTarget(at point: CGPoint) -> TargetHitCheck {
@@ -216,13 +236,9 @@ struct MenuEntry: Identifiable {
         if let artworkGroup { AX.setTimeout(artworkGroup, seconds: AX.defaultTimeout) }
         guard frame.contains(point), let current = currentFrame, current.contains(point) else { return .staleFrame }
         guard NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return .processTerminated }
-        if let reading {
-            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            let id = AX.read(element, kAXIdentifierAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-            let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: id, title: title) == reading else {
-                return .readingMismatch
-            }
+        guard let expectedIdentifier = AX.identifier(element),
+              matchesCurrentIdentity(expectedIdentifier, timeout: AX.defaultTimeout) else {
+            return reading == nil ? .ambiguousOrIdentifierMismatch : .readingMismatch
         }
         let (result, rawHit) = AX.elementAtPosition(point, timeout: AX.systemWideTimeout)
         guard result == .success, let hit = rawHit else { return .hitTestFailed(result.rawValue) }
@@ -242,13 +258,13 @@ struct MenuEntry: Identifiable {
         let ownerStatus = AXUIElementGetPid(hitElement, &owner)
         let hitRole = AX.read(hitElement, kAXRoleAttribute, timeout: AX.defaultTimeout) as? String
         let hitBounds = AX.frame(hit, timeout: AX.defaultTimeout) ?? AX.frame(hitElement, timeout: AX.defaultTimeout)
-        let hitIdentifier = AX.read(hitElement, kAXIdentifierAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-        let expectedIdentifier = AX.read(element, kAXIdentifierAttribute, timeout: AX.defaultTimeout) as? String ?? ""
+        guard let hitIdentifier = AX.identifier(hitElement) else { return .ambiguousOrIdentifierMismatch }
         let hitReading: LiveReadingIdentity?
         if reading != nil {
             let bundle = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier ?? ""
-            let title = AX.read(hitElement, kAXTitleAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-            hitReading = LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: hitIdentifier, title: title)
+            let title = AX.read(hitElement, kAXTitleAttribute) as? String ?? ""
+            let label = title.isEmpty ? AX.read(hitElement, kAXDescriptionAttribute) as? String ?? "" : title
+            hitReading = LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: hitIdentifier, title: label)
         } else {
             hitReading = nil
         }
@@ -263,7 +279,8 @@ struct MenuEntry: Identifiable {
             expectedReading: reading,
             hitReading: hitReading,
             expectedIdentifier: expectedIdentifier,
-            hitIdentifier: hitIdentifier
+            hitIdentifier: hitIdentifier,
+            itemFrame: artworkGroup == nil ? nil : AX.frame(element, timeout: AX.defaultTimeout)
         )
     }
 
@@ -288,14 +305,9 @@ struct MenuEntry: Identifiable {
         AX.setTimeout(element, seconds: timeout)
         var currentPID: pid_t = 0
         guard AXUIElementGetPid(element, &currentPID) == .success, currentPID == pid,
-              AX.read(element, kAXRoleAttribute, timeout: timeout) != nil else { return false }
-        if let reading {
-            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            let identifier = AX.read(element, kAXIdentifierAttribute, timeout: timeout) as? String ?? ""
-            let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute, timeout: timeout) as? String ?? ""
-            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: identifier, title: title) == reading else { return false }
-        }
-        return true
+              AX.read(element, kAXRoleAttribute, timeout: timeout) != nil,
+              let identifier = AX.identifier(element, timeout: timeout) else { return false }
+        return matchesCurrentIdentity(identifier, timeout: timeout)
     }
 
     enum AXPressOutcome: Equatable {
@@ -700,15 +712,31 @@ enum AX {
         }
     }
 
-    static func read(_ element: AXUIElement, _ attribute: String, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> CFTypeRef? {
+    private static func copyAttribute(_ element: AXUIElement, _ attribute: String, timeout: Float,
+                                      collector: MenuScanCollector?) -> (status: AXError, value: CFTypeRef?) {
         setTimeout(element, seconds: timeout)
         var result: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &result)
-        guard status == .success else {
-            collector?.recordAXError(status)
-            return nil
+        if status != .success { collector?.recordAXError(status) }
+        return (status, status == .success ? result : nil)
+    }
+
+    static func read(_ element: AXUIElement, _ attribute: String, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> CFTypeRef? {
+        copyAttribute(element, attribute, timeout: timeout, collector: collector).value
+    }
+
+    static func identifier(_ element: AXUIElement, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> String? {
+        let result = copyAttribute(element, kAXIdentifierAttribute, timeout: timeout, collector: collector)
+        return identifier(status: result.status, value: result.value)
+    }
+
+    // 空标识是有效的单图标身份。超时、权限变化或代理失效时无法确认身份。
+    static func identifier(status: AXError, value: CFTypeRef?) -> String? {
+        switch status {
+        case .success: value as? String
+        case .attributeUnsupported, .noValue: ""
+        default: nil
         }
-        return result
     }
 
     static func children(_ element: AXUIElement, _ attribute: String = kAXChildrenAttribute, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> [AXUIElement] {
@@ -1192,7 +1220,7 @@ enum MenuReader {
         guard let app = NSRunningApplication(processIdentifier: pid),
               app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
         let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
-        let identifier = AX.read(element, kAXIdentifierAttribute, timeout: 0.18) as? String ?? ""
+        guard let identifier = AX.identifier(element, timeout: 0.18, collector: collector) else { return nil }
         let label = AX.read(element, kAXDescriptionAttribute, timeout: 0.18) as? String
         let bundle = app.bundleIdentifier ?? ""
         let readingProvider = LiveReadingRegistry.shared.provider(forBundleIdentifier: bundle)

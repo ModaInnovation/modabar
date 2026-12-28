@@ -8,7 +8,7 @@ final class MenuOrganizer: ObservableObject {
         case idle
         case pending(count: Int)
         case syncing(completed: Int, total: Int)
-        case failed(message: String, remaining: Int)
+        case failed(message: String, remaining: Int, missingApp: String? = nil)
     }
 
     let strip = StatusStrip()
@@ -18,13 +18,20 @@ final class MenuOrganizer: ObservableObject {
     private let diagnostics: DiagnosticsCenter
 
     var items: [MenuEntry] { repository.entries }
-    // 第二菜单栏、搜索和整理页共用。去掉系统的「更多图标」，并补上系统略掉的图标。
-    var displayItems: [MenuEntry] {
+    var displayItems: [MenuEntry] { completedItems(items) }
+
+    private func completedItems(_ items: [MenuEntry]) -> [MenuEntry] {
         let running = runningBundlePIDs
         let unseen = (layout.newItems != .hidden && items.contains(where: { $0.isOverflow || $0.obscured }))
             ? cachedUnseenOmitted
             : []
-        var shown = layout.completed(items, running: running, unseenOmitted: unseen)
+        return layout.completed(items, running: running, unseenOmitted: unseen)
+    }
+
+    // 草稿只在整理页预览。点击、快捷键和第二菜单栏继续使用系统确认过的图标和坐标。
+    var editorItems: [MenuEntry] {
+        guard batchQueue.canUndoLocally else { return displayItems }
+        var shown = completedItems(batchQueue.optimisticEntries)
         for (key, before) in omittedTargets {
             guard let from = shown.firstIndex(where: { $0.key == key && $0.section == .drawer }),
                   shown.contains(where: { $0.key == before && $0.section == .drawer }) else { continue }
@@ -52,7 +59,7 @@ final class MenuOrganizer: ObservableObject {
         case .idle: "idle"
         case .pending(let count): "pending(\(count))"
         case .syncing(let completed, let total): "syncing(\(completed)/\(total))"
-        case .failed(_, let remaining): "failed(\(remaining))"
+        case .failed(_, let remaining, _): "failed(\(remaining))"
         }
     }
     @Published private(set) var cachedUnseenOmitted: [MenuEntry] = []
@@ -77,8 +84,7 @@ final class MenuOrganizer: ObservableObject {
     private let overflow = SystemOverflow()
     private let accessProvider: () -> MenuAccess
     private var work: Task<Void, Never>?
-    private var batchSyncTask: Task<Void, Never>?
-    private var batchSyncDelay: Duration
+    private var isEditingLayout = false
     private var generation = 0
     private var restoreGeneration = 0
     private var expandedSnapshotReady = false
@@ -100,7 +106,6 @@ final class MenuOrganizer: ObservableObject {
         preferences: PreferencesStore? = nil,
         repository: MenuBarRepository? = nil,
         defaults: UserDefaults = .standard,
-        batchSyncDelay: Duration = .milliseconds(600),
         diagnostics: DiagnosticsCenter = .shared,
         initialTopology: DisplayTopology? = nil,
         unseenOmittedProvider: @escaping @Sendable ([MenuEntry], IconLayout, [RunningAppInfo]) -> [MenuEntry] = {
@@ -118,7 +123,6 @@ final class MenuOrganizer: ObservableObject {
         self.repository = resolvedRepository
         self.defaults = defaults
         self.diagnostics = diagnostics
-        self.batchSyncDelay = batchSyncDelay
         self.accessProvider = accessProvider
         self.activeTopology = topology
 
@@ -155,8 +159,7 @@ final class MenuOrganizer: ObservableObject {
     var configured: Bool { !layout.order.isEmpty }
     var canUndo: Bool { canUndoOrder || batchQueue.canUndoLocally || previous != nil }
     // 拖到被系统略掉的图标前面时，同步队列里没有那个图标，先记下位置，拖动成功后再存进布局。
-    private(set) var omittedTargets: [String: String] = [:]
-    private var omittedTargetsUndo: [[String: String]] = []
+    var omittedTargets: [String: String] { batchQueue.omittedTargets }
     private(set) var pendingTopologyRestoreKeys: Set<String> = []
     var needsTopologyRestore: Bool { !pendingTopologyRestoreKeys.isEmpty }
     private var orderUndo: [(before: IconLayout, after: IconLayout)] = []
@@ -199,9 +202,7 @@ final class MenuOrganizer: ObservableObject {
     @discardableResult
     func switchTopology(to next: DisplayTopology) -> Bool {
         guard next != activeTopology else { return false }
-        discardAndCancel()
-        omittedTargets.removeAll()
-        omittedTargetsUndo.removeAll()
+        cancel()
         orderUndo.removeAll()
         lastCollapsedSignature = nil
         expandedSnapshotReady = false
@@ -227,35 +228,27 @@ final class MenuOrganizer: ObservableObject {
         return true
     }
 
-    func cancel() {
+    func cancel(preservingDraft: Bool = false) {
         restoreGeneration += 1
         lastCollapsedSignature = nil
-        batchSyncTask?.cancel()
-        batchSyncTask = nil
         work?.cancel()
         artworkTask?.cancel()
-        overflow.restore()
         generation += 1
         work = nil
         busy = false
         message = ""
-        syncState = .idle
-        omittedTargets.removeAll()
-        omittedTargetsUndo.removeAll()
         restoreStripIfNeeded()
-        batchQueue.syncBaseline(repository.entries)
+        if !preservingDraft || !batchQueue.isDirty {
+            batchQueue.syncBaseline(repository.entries)
+            syncState = .idle
+        } else if isSyncing {
+            syncState = .failed(message: "屏幕布局已改变，请重试以继续应用。", remaining: batchQueue.pendingCount)
+        }
     }
 
-    /// Cancels any pending 600ms debounce or in-flight sync, restores the menu bar strip,
-    /// and discards uncommitted optimistic drags so UI stays aligned with the real menu bar.
-    func discardAndCancel() {
-        let hadPending = batchQueue.isDirty || batchQueue.canUndoLocally
-        let baseline = batchQueue.baselineEntries
-        cancel()
-        if hadPending && !baseline.isEmpty {
-            repository.applyOptimisticEntries(baseline)
-            batchQueue.syncBaseline(baseline)
-        }
+    func leaveEditor() {
+        isEditingLayout = false
+        if !busy && !batchQueue.isDirty { cancel() }
     }
 
     func clearForStop() {
@@ -265,8 +258,6 @@ final class MenuOrganizer: ObservableObject {
         unseenDiscoveryGeneration += 1
         cachedUnseenOmitted = []
         expandedSnapshotReady = false
-        omittedTargets.removeAll()
-        omittedTargetsUndo.removeAll()
         pendingTopologyRestoreKeys.removeAll()
         orderUndo.removeAll()
         repository.clear()
@@ -274,14 +265,12 @@ final class MenuOrganizer: ObservableObject {
     }
 
     func clearOnAccessRevoked() {
-        discardAndCancel()
+        cancel()
         unseenDiscoveryTask?.cancel()
         unseenDiscoveryTask = nil
         unseenDiscoveryGeneration += 1
         cachedUnseenOmitted = []
         expandedSnapshotReady = false
-        omittedTargets.removeAll()
-        omittedTargetsUndo.removeAll()
         pendingTopologyRestoreKeys.removeAll()
         orderUndo.removeAll()
         repository.clear()
@@ -380,6 +369,7 @@ final class MenuOrganizer: ObservableObject {
     private func restoreStripIfNeeded() {
         guard let target = stripRestoreTarget else { return }
         stripRestoreTarget = nil
+        overflow.restore()
         strip.setFolded(target.folded, revealHidden: target.showingAll)
     }
 
@@ -481,7 +471,8 @@ final class MenuOrganizer: ObservableObject {
               let markerDisplay = displays.first(where: { $0.menuRegion.intersects(marker) }) else {
             return nil
         }
-        if isModern && (!markerVisible || markerDisplay.id != anchorDisplay.id) {
+        if isModern && (!markerVisible || markerDisplay.id != anchorDisplay.id
+            || anchor.width >= 80 || marker.maxX > anchor.minX + 1) {
             return nil
         }
         // When revealing the Always Hidden section, wait until a 10000pt divider finishes shrinking.
@@ -636,7 +627,7 @@ final class MenuOrganizer: ObservableObject {
         )
     }
 
-    private func waitForBarStabilization(timeout: Duration, initialDelay: Duration = .milliseconds(40)) async {
+    func waitForBarStabilization(timeout: Duration, initialDelay: Duration = .milliseconds(40)) async {
         _ = await Self.waitForStabilization(timeout: timeout, initialDelay: initialDelay) { [weak self] in
             guard let self else {
                 return StabilizationSnapshot(anchor: nil, marker: nil, hidden: nil, displays: [])
@@ -645,7 +636,7 @@ final class MenuOrganizer: ObservableObject {
             return StabilizationSnapshot(
                 anchor: self.strip.anchorFrame,
                 marker: self.strip.markerFrame,
-                hidden: self.strip.hiddenFrame,
+                hidden: self.strip.showingAll ? self.strip.hiddenFrame : nil,
                 displays: Display.current(),
                 markerVisible: self.strip.markerVisible,
                 hiddenVisible: self.strip.hiddenVisible
@@ -680,7 +671,9 @@ final class MenuOrganizer: ObservableObject {
 
     private func dragSnapshotFailureMessage() -> String {
         switch lastSnapshotFailureReason {
-        case "crossDisplay", "markerMissing", "markerTooWide", "markerOffscreen", "invalidDividerOrder":
+        case "overflowIncomplete":
+            "菜单栏空间不足，部分图标仍被遮挡。请腾出空间后重试。"
+        case "crossDisplay", "markerMissing", "markerTooWide", "markerOffscreen", "invalidDividerOrder", "stripSplit":
             "无法定位当前屏幕的菜单栏分隔线，请稍候或将窗口移至主屏后重试。"
         default:
             "暂时无法读取图标，请展开系统菜单栏后重试。"
@@ -720,7 +713,8 @@ final class MenuOrganizer: ObservableObject {
         source: String,
         allowReadOnlyFallback: Bool = false,
         probeUnrecorded: Bool = false,
-        allowRecompact: Bool = true
+        aligned: Set<DividerGroup> = [],
+        rescan: Bool = true
     ) async -> SnapshotOutcome? {
         guard !Task.isCancelled else { return nil }
         ScanSession.shared.beginCycle()
@@ -782,7 +776,7 @@ final class MenuOrganizer: ObservableObject {
                 probeUnrecorded ? "probe" : "noprobe",
                 owners.sorted().map(String.init).joined(separator: ","),
             ].joined(separator: ":")
-            let outcome = await ScanSession.shared.run(key: scanKey, force: !allowRecompact) {
+            let outcome = await ScanSession.shared.run(key: scanKey, force: !aligned.isEmpty || !rescan) {
                 await AX.runOffMain(timeout: .seconds(4), flightKey: "organizer-scan:\(source):expanded") {
                     Self.scanExpandedDisplays(
                         screens: screens,
@@ -852,8 +846,23 @@ final class MenuOrganizer: ObservableObject {
                 strip.syncOrder()
                 let liveScreens = Display.current()
                 let liveDisplay = liveScreens.first { $0.id == result.display.id } ?? result.display
+                var measured = result.entries
+                if isModern, let control = result.entries.first(where: \.isOverflow), strip.hasTrappedGap() {
+                    // 溢出时，只有系统展开后能确认的真实图标才可用于分隔校准。
+                    let region = liveDisplay.quartzBar(primaryTop: primaryTop)
+                    if rescan, aligned.isEmpty, !control.overflowExpanded, region.intersects(control.frame),
+                       await overflow.reveal(in: region) {
+                        return await snapshot(owners: owners, source: source, allowReadOnlyFallback: allowReadOnlyFallback,
+                                              probeUnrecorded: probeUnrecorded, rescan: false)
+                    }
+                    if let marker = strip.markerFrame, let anchor = strip.anchorFrame,
+                       result.entries.contains(where: { !$0.isOverflow && $0.frame.midX > marker.maxX && $0.frame.midX < anchor.minX }),
+                       Self.canReorderOverflow(result.entries, layout: layout, running: runningBundlePIDs) {
+                        measured.removeAll(where: \.isOverflow)
+                    }
+                }
                 if let bounds = StatusStrip.validatedSplitBoundaries(
-                    entries: result.entries,
+                    entries: measured,
                     channel: statsBox.latest?.channel,
                     isModern: isModern,
                     stripFolded: strip.folded,
@@ -863,37 +872,33 @@ final class MenuOrganizer: ObservableObject {
                     anchorFrame: strip.anchorFrame,
                     markerVisible: strip.markerVisible
                 ) {
-                    let trapped = StatusStrip.trappedItemCount(entries: result.entries, markerX: bounds.markerX, anchorX: bounds.anchorX)
-                    let split = trapped > 0 || strip.hasTrappedGap()
-                    strip.recordObservedSplit(trappedCount: trapped, split: split)
-                    if split && allowRecompact {
-                        if strip.recompactIfNeeded(
-                            around: .anchor,
-                            displays: liveScreens,
-                            now: ProcessInfo.processInfo.systemUptime
-                        ) {
-                            diagnostics.log(
-                                category: "strip",
-                                event: "strip_recompacted",
-                                fields: [
-                                    "reference": RecompactReference.anchor.rawValue,
-                                    "source": source,
-                                    "trappedCount": String(trapped),
-                                ]
-                            )
-                            await waitForBarStabilization(timeout: .milliseconds(500), initialDelay: .milliseconds(60))
-                            ScanSession.shared.invalidate(.geometryChanged)
-                            return await snapshot(
-                                expanded: true,
-                                owners: owners,
-                                source: source,
-                                allowReadOnlyFallback: allowReadOnlyFallback,
-                                probeUnrecorded: probeUnrecorded,
-                                allowRecompact: false
-                            )
+                    let unchanged = anchorFrame == strip.anchorFrame && markerFrame == strip.markerFrame
+                        && hiddenFrame == strip.hiddenFrame && screens == liveScreens
+                    let restoring = !expandedSnapshotReady && !layout.arranged.isEmpty
+                    let placement = unchanged ? strip.observeSplit(bounds, entries: measured, layout: layout,
+                                                                    restoring: restoring) : .unstable
+                    switch placement {
+                    case .aligned: break
+                    case .unstable:
+                        guard rescan else {
+                            recordSnapshotFailure(reason: "unstableGeometry", source: source, screens: liveScreens,
+                                                  anchorFrame: strip.anchorFrame, markerFrame: strip.markerFrame)
+                            return nil
                         }
-                    } else if !split {
-                        strip.resetRecompactGuard()
+                        await waitForBarStabilization(timeout: .milliseconds(500))
+                        return await snapshot(owners: owners, source: source, allowReadOnlyFallback: allowReadOnlyFallback,
+                                              probeUnrecorded: probeUnrecorded, aligned: aligned, rescan: false)
+                    case .split(let group, let edge):
+                        guard !aligned.contains(group), !isEditingLayout,
+                              await strip.align(group, at: edge, displays: liveScreens, source: source) else {
+                            guard !Task.isCancelled else { return nil }
+                            recordSnapshotFailure(reason: "stripSplit", source: source, screens: liveScreens,
+                                                  anchorFrame: strip.anchorFrame, markerFrame: strip.markerFrame)
+                            return allowReadOnlyFallback ? SnapshotOutcome(entries: result.entries, isDegraded: true) : nil
+                        }
+                        await waitForBarStabilization(timeout: .milliseconds(500))
+                        return await snapshot(owners: owners, source: source, allowReadOnlyFallback: allowReadOnlyFallback,
+                                              probeUnrecorded: probeUnrecorded, aligned: aligned.union([group]))
                     }
                 }
             }
@@ -984,9 +989,8 @@ final class MenuOrganizer: ObservableObject {
     }
 
     func refresh(adopt: Bool = false, revealOverflow: Bool = false) {
-        guard !busy else { return }
-        batchSyncTask?.cancel()
-        batchSyncTask = nil
+        guard !busy, !batchQueue.isDirty, !isEditingLayout else { return }
+        if revealOverflow { strip.resetRecompactGuard() }
         start { [weak self] revision in
             guard let self else { return }
             self.beginTemporaryReveal()
@@ -1034,8 +1038,6 @@ final class MenuOrganizer: ObservableObject {
                 self.layout.merge(entries, applyDefault: false)
             }
             self.save(before: adopt ? before : nil)
-            self.omittedTargets.removeAll()
-            self.omittedTargetsUndo.removeAll()
             if adopt && !entries.contains(where: \.isOverflow) {
                 self.pendingTopologyRestoreKeys.removeAll()
             }
@@ -1085,13 +1087,9 @@ final class MenuOrganizer: ObservableObject {
                 captured = await MenuArtwork.capture(entries, in: region)
             }
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !isEditingLayout, !batchQueue.isDirty || isSyncing else { return }
         repository.update(entries: resolved, images: usesOriginals ? captured : [:], replaceImages: !canCapture)
-        if batchQueue.isDirty {
-            batchQueue.rebaseBaseline(resolved)
-        } else {
-            batchQueue.syncBaseline(resolved)
-        }
+        batchQueue.syncBaseline(resolved)
         didRestore?(resolved, images)
     }
 
@@ -1160,46 +1158,35 @@ final class MenuOrganizer: ObservableObject {
         refreshCaptureAccess()
     }
 
-    // MARK: - Optimistic Batch Drag & Drop Queue
+    // MARK: - 整理草稿与提交
 
-    /// Immediately updates the canvas order in 0ms without locking the UI or hijacking the mouse.
-    /// Schedules a debounced batch sync after the user stops dragging.
+    // 拖动期间只修改草稿。停顿不能说明用户已完成这一批编辑。
     func enqueueMove(_ move: LayoutMove) {
-        guard move.key != move.before else { return }
+        guard !busy, move.key != move.before else { return }
         if reorderWithinDrawer(move) { return }
-        if displayItems.contains(where: { $0.key == move.key && $0.omitted }) {
+        if editorItems.contains(where: { $0.key == move.key && $0.omitted }) {
             message = "屏幕空间不足，macOS 没有放出这个图标，暂时不能换区。"
             return
         }
         var move = move
         var nextOmittedTarget: String?
-        if let before = move.before, let index = displayItems.firstIndex(where: { $0.key == before && $0.omitted }) {
+        let shown = editorItems
+        if let before = move.before, let index = shown.firstIndex(where: { $0.key == before && $0.omitted }) {
             nextOmittedTarget = before
-            let next = displayItems[index...].first { !$0.omitted && $0.canMove && $0.section == move.section }
+            let next = shown[index...].first { !$0.omitted && $0.canMove && $0.section == move.section }
             move = LayoutMove(key: move.key, section: move.section, before: next?.key)
         }
-        if batchQueue.baselineEntries.isEmpty && !repository.entries.isEmpty {
-            batchQueue.syncBaseline(repository.entries)
+        if !batchQueue.canUndoLocally {
+            batchQueue.syncBaseline(items)
         }
-        if !batchQueue.canUndoLocally && !batchQueue.isDirty {
-            batchQueue.syncBaseline(repository.entries)
-        }
-        guard let updated = batchQueue.enqueue(move) else { return }
-        omittedTargetsUndo.append(omittedTargets)
-        omittedTargets[move.key] = nextOmittedTarget
-        message = ""
-        repository.applyOptimisticEntries(updated)
+        guard batchQueue.enqueue(move, beforeOmitted: nextOmittedTarget) != nil else { return }
+        updatePendingState()
+    }
+
+    private func updatePendingState() {
         let count = batchQueue.pendingCount
-        if count > 0 {
-            syncState = .pending(count: count)
-            scheduleBatchSync()
-        } else {
-            batchSyncTask?.cancel()
-            batchSyncTask = nil
-            omittedTargets.removeAll()
-            omittedTargetsUndo.removeAll()
-            syncState = .idle
-        }
+        syncState = count == 0 ? .idle : .pending(count: count)
+        message = ""
     }
 
     // 空间不足时，第二菜单栏按保存的次序显示，系统栏也放不下这些图标。只保存次序，等空间足够时再由 restore 排列系统栏。
@@ -1231,48 +1218,20 @@ final class MenuOrganizer: ObservableObject {
         enqueueMove(move)
     }
 
-    private func scheduleBatchSync() {
-        batchSyncTask?.cancel()
-        let delay = batchSyncDelay
-        batchSyncTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
-            self.flushPendingMoves()
-        }
+    func setEditingLayout(_ active: Bool) {
+        isEditingLayout = active
     }
 
-    /// Immediately flushes queued optimistic moves without waiting for the debounce timer.
-    func applyPendingMoves() {
-        batchSyncTask?.cancel()
-        batchSyncTask = nil
-        flushPendingMoves()
-    }
-
-    /// Reverts the last optimistic drag edit in 0ms, or restores the previous confirmed layout when idle.
+    /// 优先撤销草稿中的一步，再恢复上次保存的布局。
     func undo() {
         guard !isSyncing else { return }
-        if canUndoOrder, !busy, !batchQueue.isDirty, let last = orderUndo.popLast() {
+        if canUndoOrder, !busy, !batchQueue.canUndoLocally, let last = orderUndo.popLast() {
             layout = last.before
             saveOrder()
             return
         }
-        if batchQueue.canUndoLocally {
-            batchSyncTask?.cancel()
-            batchSyncTask = nil
-            if let reverted = batchQueue.undoLast() {
-                repository.applyOptimisticEntries(reverted)
-            }
-            let count = batchQueue.pendingCount
-            if count > 0 {
-                omittedTargets = omittedTargetsUndo.popLast() ?? [:]
-                syncState = .pending(count: count)
-                scheduleBatchSync()
-            } else {
-                omittedTargets.removeAll()
-                omittedTargetsUndo.removeAll()
-                syncState = .idle
-                message = ""
-            }
+        if batchQueue.undoLast() != nil {
+            updatePendingState()
             return
         }
         if let previous {
@@ -1280,28 +1239,13 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
-    /// Discards all pending uncommitted drag edits and restores the baseline order in 0ms.
     func discardPendingMoves() {
-        batchSyncTask?.cancel()
-        batchSyncTask = nil
-        let restored = batchQueue.discardAll()
-        if !restored.isEmpty {
-            repository.applyOptimisticEntries(restored)
-        }
-        omittedTargets.removeAll()
-        omittedTargetsUndo.removeAll()
-        syncState = .idle
-        message = ""
-    }
-
-    /// Retries syncing the remaining uncommitted optimistic target moves after a partial failure.
-    func retryPendingMoves() {
-        guard !isSyncing, batchQueue.isDirty else {
-            syncState = .idle
-            return
-        }
-        repository.applyOptimisticEntries(batchQueue.optimisticEntries)
-        applyPendingMoves()
+        guard !isSyncing else { return }
+        let previousState = syncState
+        batchQueue.syncBaseline(items)
+        updatePendingState()
+        // 提交中断时系统可能已完成其中几项，放弃草稿后按现场位置显示。
+        if case .failed = previousState { refresh() }
     }
 
     // 溢出时只有「始终隐藏」分隔线会被挤出菜单栏，其他分区仍可换区。
@@ -1313,119 +1257,80 @@ final class MenuOrganizer: ObservableObject {
     // 溢出时系统栏不反映收纳区的次序，按整理页当前显示的位置保存，包括系统略掉的图标。
     private func savedMove(for move: LayoutMove, in entries: [MenuEntry]) -> LayoutMove {
         guard move.section == .drawer, entries.contains(where: \.isOverflow) else { return move }
-        let next = displayItems.drop { $0.key != move.key }.dropFirst().first {
+        let next = editorItems.drop { $0.key != move.key }.dropFirst().first {
             $0.section == .drawer && layout.section(of: $0.key) == .drawer
         }
         return LayoutMove(key: move.key, section: .drawer, before: next?.key)
     }
 
-    private func flushPendingMoves() {
-        guard !busy else {
-            // Re-schedule once current system operation finishes.
-            scheduleBatchSync()
-            return
-        }
-        let diff = batchQueue.pendingDiffMoves()
-        guard !diff.isEmpty else {
-            syncState = .idle
-            return
-        }
-        let total = diff.count
-        syncState = .syncing(completed: 0, total: total)
-
-        start { [weak self] revision in
+    func applyPendingMoves() {
+        guard !busy, !isEditingLayout, !strip.isAligning else { return }
+        let moves = batchQueue.pendingDiffMoves()
+        guard !moves.isEmpty else { return }
+        strip.resetRecompactGuard()
+        syncState = .syncing(completed: 0, total: moves.count)
+        start { [weak self] _ in
             guard let self else { return }
             self.beginTemporaryReveal()
-            defer {
-                if self.generation == revision {
-                    self.restoreStripIfNeeded()
-                }
-            }
-            await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
-            var initialSnapshot = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false)
-            if initialSnapshot == nil && !Task.isCancelled {
-                await self.waitForBarStabilization(timeout: .milliseconds(250), initialDelay: .milliseconds(80))
-                initialSnapshot = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false)
-            }
-            guard let initial = initialSnapshot, !Task.isCancelled else {
-                if !Task.isCancelled {
-                    let msg = self.dragSnapshotFailureMessage()
-                    self.message = msg
-                    self.syncState = .failed(message: msg, remaining: total)
-                }
+            await self.waitForBarStabilization(timeout: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            guard var entries = await self.entriesForMove(source: "organizer.flush") else {
+                self.failBatch(self.dragSnapshotFailureMessage())
                 return
             }
-            var entries = initial.entries
 
-            // Rebase baseline onto the live snapshot while keeping all optimistic intents intact.
-            self.batchQueue.rebaseBaseline(entries)
+            // 一次性核对所有源和落点，避免做到一半才发现编辑期间有应用退出。
+            var draft = self.batchQueue
+            guard draft.rebaseBaseline(entries) else {
+                self.failBatch("部分图标暂时不可用，请在图标恢复后重试。", entries: entries)
+                return
+            }
             let before = self.layout
-            var completed = 0
-            for move in diff {
+            for (index, move) in moves.enumerated() {
                 guard !Task.isCancelled else { return }
-                if move.matches(entries) {
-                    self.omittedTargets[move.key] = nil
-                    completed += 1
-                    self.syncState = .syncing(completed: completed, total: total)
-                    continue
-                }
-                guard let updated = await self.apply(move, source: "organizer.flush"), !Task.isCancelled else {
-                    if !Task.isCancelled {
-                        // Refresh baseline and canvas to true physical state while keeping retry target in batchQueue.
-                        if let live = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false),
-                           !live.isDegraded {
-                            entries = live.entries
-                        }
-                        self.batchQueue.rebaseBaseline(entries)
-                        let resolvedLive = self.layout.resolved(entries)
-                        self.repository.update(entries: resolvedLive, includesHidden: true)
-                        let remaining = max(1, self.batchQueue.pendingDiffMoves().count)
-                        let msg = Self.failureMessage(move, in: entries, default: "无法确认位置，请重试或撤销。")
-                        self.message = msg
-                        self.syncState = .failed(message: msg, remaining: remaining)
+                if !move.matches(entries) {
+                    guard let updated = await self.apply(move) else {
+                        self.failBatch(self.dragSnapshotFailureMessage(), entries: entries)
+                        return
                     }
+                    entries = updated
+                }
+                guard !Task.isCancelled else { return }
+                guard move.matches(entries) else {
+                    self.failBatch(Self.failureMessage(move, in: entries, default: "无法确认位置，已保留待应用的修改。"), entries: entries)
                     return
                 }
-                entries = updated
-                if move.matches(entries) {
-                    self.layout.remember(self.savedMove(for: move, in: entries))
-                    self.layout.arranged.insert(move.key)
-                    self.omittedTargets[move.key] = nil
-                    self.save(before: completed == 0 ? before : nil)
+                self.layout.remember(self.savedMove(for: move, in: entries))
+                self.layout.arranged.insert(move.key)
+                self.save(before: before)
+                // 下一步可能正好换屏而取消。撤销和重试都从已经确认的位置继续。
+                if index + 1 < moves.count {
+                    self.repository.update(entries: self.layout.resolved(entries))
                     self.batchQueue.rebaseBaseline(entries)
-                    completed += 1
-                    self.syncState = .syncing(completed: completed, total: total)
-                } else {
-                    // System refused target placement: display real physical state, keep retry target in batchQueue.
-                    self.batchQueue.rebaseBaseline(entries)
-                    let resolvedLive = self.layout.resolved(entries)
-                    self.repository.update(entries: resolvedLive, includesHidden: true)
-                    let remaining = self.batchQueue.pendingDiffMoves().count
-                    if remaining > 0 {
-                        let msg = Self.failureMessage(move, in: entries, default: "系统未按目标位置排列。已重新读取，可按住 ⌘ 在菜单栏中拖动。")
-                        self.message = msg
-                        self.syncState = .failed(message: msg, remaining: remaining)
-                    } else {
-                        self.syncState = .idle
-                    }
-                    return
                 }
+                self.syncState = .syncing(completed: index + 1, total: moves.count)
+            }
+
+            // 最后一次移动也可能改变相邻项。只把整批回读一致的结果设为恢复点。
+            guard moves.allSatisfy({ $0.matches(entries) }) else {
+                self.failBatch("无法确认位置，已保留待应用的修改。", entries: entries)
+                return
             }
             self.confirm(entries)
-            self.batchQueue.rebaseBaseline(entries)
-            let remainingDiff = self.batchQueue.pendingDiffMoves()
-            if remainingDiff.isEmpty {
-                self.omittedTargets.removeAll()
-                self.omittedTargetsUndo.removeAll()
-                self.syncState = .idle
-                await self.show(entries)
-            } else {
-                // User queued additional edits while syncing; keep optimistic state and schedule next batch.
-                self.repository.applyOptimisticEntries(self.batchQueue.optimisticEntries)
-                self.syncState = .pending(count: remainingDiff.count)
-                self.scheduleBatchSync()
-            }
+            await self.show(entries)
+            if !Task.isCancelled { self.syncState = .idle }
         }
+    }
+
+    private func failBatch(_ reason: String, entries: [MenuEntry]? = nil) {
+        guard !Task.isCancelled else { return }
+        var missingApp: String?
+        if let entries {
+            repository.update(entries: layout.resolved(entries))
+            if !batchQueue.rebaseBaseline(entries) { missingApp = batchQueue.missingApp(in: entries) }
+        }
+        let remaining = batchQueue.pendingCount
+        syncState = remaining == 0 ? .idle : .failed(message: reason, remaining: remaining, missingApp: missingApp)
     }
 
     /// Moves a single icon from the floating bar's Option+Right-click quick menu:
@@ -1435,7 +1340,7 @@ final class MenuOrganizer: ObservableObject {
         to section: MenuSection,
         finished: @escaping @MainActor (Bool, String?) -> Void
     ) {
-        guard !busy else {
+        guard !busy, !batchQueue.isDirty else {
             finished(false, tr("当前正在整理或未授权，请稍后重试。"))
             return
         }
@@ -1453,13 +1358,12 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
-            guard !Task.isCancelled, let liveSnapshot = await self.snapshot(source: "organizer.flush", allowReadOnlyFallback: false) else {
+            guard !Task.isCancelled, let live = await self.entriesForMove(source: "organizer.flush") else {
                 if !Task.isCancelled {
-                    finished(false, tr("无法读取菜单栏，请展开系统菜单栏后重试。"))
+                    finished(false, tr(self.dragSnapshotFailureMessage()))
                 }
                 return
             }
-            let live = liveSnapshot.entries
             guard let current = live.first(where: { $0.key == key && $0.canMove }) else {
                 finished(false, tr("这个图标位置固定或已移动，无法调整分区。"))
                 return
@@ -1492,67 +1396,62 @@ final class MenuOrganizer: ObservableObject {
         }
     }
 
-    private func apply(_ move: LayoutMove, source: String = "organizer.flush") async -> [MenuEntry]? {
+    // 即使源和目标都能点中，系统在重排时仍可能把未放出的隐藏项混入常驻区。
+    // 先展开系统溢出区，核实隐藏项仍在分隔左侧。整批结束时再收起溢出区。
+    nonisolated static func canReorderOverflow(_ entries: [MenuEntry], layout: IconLayout,
+                                               running: [String: pid_t]) -> Bool {
+        guard !entries.contains(where: { $0.obscured || ($0.isOverflow && !$0.overflowExpanded) }) else { return false }
+        let hidden = Set(entries.filter(\.alwaysHidden).map(\.key))
+        return layout.keys(in: .hidden).allSatisfy { key in
+            guard let bundle = key.split(separator: "/").first, running[String(bundle)] != nil else { return true }
+            return hidden.contains(key)
+        }
+    }
+
+    private func entriesForMove(source: String) async -> [MenuEntry]? {
         ScanSession.shared.invalidate(.itemsChanged)
-        guard let initial = await snapshot(source: source, allowReadOnlyFallback: false) else { return nil }
-        var result = initial.entries
-        defer { overflow.restore() }
-        if result.contains(where: { $0.isOverflow && !$0.overflowExpanded }),
-           let control = result.first(where: \.isOverflow), let primary = Display.current().first,
-           let display = Display.current().first(where: { $0.quartzBar(primaryTop: primary.frame.maxY).intersects(control.frame) }) {
-            guard await overflow.reveal(in: display.quartzBar(primaryTop: primary.frame.maxY)),
-                  let expanded = await snapshot(source: source, allowReadOnlyFallback: false) else { return nil }
+        guard var result = await snapshot(source: source)?.entries else { return nil }
+        guard result.contains(where: { $0.isOverflow || $0.obscured }) else { return result }
+        if let control = result.first(where: { $0.isOverflow && !$0.overflowExpanded }),
+           let region = artworkRegion(for: result), region.intersects(control.frame),
+           await overflow.reveal(in: region) {
+            guard let expanded = await snapshot(source: source, rescan: false) else { return nil }
             result = expanded.entries
         }
-        for _ in 0..<2 {
-            if move.matches(result) { break }
-            guard let geometry = geometry(for: result),
-                  !result.contains(where: { $0.obscured && ($0.key == move.key || $0.key == move.before) }),
-                  await MenuDrag.perform(move, entries: result, geometry: geometry) else { break }
-            // Condition-poll off main until the move is reflected instead of blocking MainActor or sleeping 540ms.
-            var latest: [MenuEntry]?
-            var matched = false
-            if !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(80))
-                let clock = ContinuousClock()
-                let deadline = clock.now.advanced(by: .milliseconds(560))
-                while !Task.isCancelled {
-                    // 图标跨过分隔线后，分隔线自己也会移动，必须用最新位置判断分区。
-                    if let geom = self.geometry(for: result),
-                       let current = await AX.runOffMain(timeout: .milliseconds(450), { try? geom.read() }) ?? nil {
-                        latest = current
-                        if move.matches(current) {
-                            matched = true
-                            break
-                        }
-                    }
-                    let now = clock.now
-                    guard now < deadline else { break }
-                    let step = min(.milliseconds(60), now.duration(to: deadline))
-                    guard step > .zero else { break }
-                    try? await Task.sleep(for: step)
-                }
-            }
-            if matched, let latest {
-                result = latest
-                break
-            }
-            let updated: [MenuEntry]?
-            if let latest {
-                updated = latest
-            } else {
-                updated = (await snapshot(source: source, allowReadOnlyFallback: false))?.entries
-            }
-            guard let updated else { return nil }
-            result = updated
+        guard Self.canReorderOverflow(result, layout: layout, running: runningBundlePIDs),
+              strip.hasOverflowBoundaries(needsHidden: result.contains(where: \.alwaysHidden)) else {
+            recordSnapshotFailure(reason: "overflowIncomplete", source: source, screens: Display.current(),
+                                  anchorFrame: strip.anchorFrame, markerFrame: strip.markerFrame)
+            return nil
         }
         return result
     }
 
+    private func apply(_ move: LayoutMove, source: String = "organizer.flush") async -> [MenuEntry]? {
+        guard let result = await entriesForMove(source: source) else { return nil }
+        guard !move.matches(result), let geometry = geometry(for: result),
+              !result.contains(where: { $0.obscured && ($0.key == move.key || $0.key == move.before) }) else { return result }
+        let moved = await MenuDrag.perform(move, entries: result, geometry: geometry) {
+            !self.isEditingLayout && !self.strip.isAligning && self.geometry(for: result) == geometry
+                && (!self.batchQueue.isDirty || self.isSyncing)
+        }
+        // 系统可能已重排，但 AX 仍返回上一帧。只回读，不重放同一手势。
+        if !moved { await waitForBarStabilization(timeout: .milliseconds(500)) }
+        var latest: [MenuEntry]?
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(640))
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(60))
+            guard let current = await snapshot(source: source, rescan: false)?.entries else { continue }
+            if move.matches(current) || !moved { return current }
+            latest = current
+        }
+        guard !Task.isCancelled else { return nil }
+        if let latest { return latest }
+        return await snapshot(source: source)?.entries
+    }
+
     func recover(_ saved: IconLayout) {
-        guard !busy, !repository.entries.isEmpty else { return }
-        batchSyncTask?.cancel()
-        batchSyncTask = nil
+        guard !busy, !batchQueue.isDirty, !repository.entries.isEmpty else { return }
         start { [weak self] revision in
             guard let self else { return }
             self.beginTemporaryReveal()
@@ -1562,8 +1461,10 @@ final class MenuOrganizer: ObservableObject {
                 }
             }
             await self.waitForBarStabilization(timeout: .milliseconds(600), initialDelay: .milliseconds(40))
-            guard let initial = await self.snapshot(source: "organizer.restore", allowReadOnlyFallback: false) else { return }
-            var entries = initial.entries
+            guard var entries = await self.entriesForMove(source: "organizer.restore") else {
+                if !Task.isCancelled { self.message = self.dragSnapshotFailureMessage() }
+                return
+            }
             let before = self.layout
             var target = saved
             target.migrateModules(entries)
@@ -1589,8 +1490,6 @@ final class MenuOrganizer: ObservableObject {
             target.merge(entries, applyDefault: false)
             target.newItems = before.newItems
             self.layout = target
-            self.omittedTargets.removeAll()
-            self.omittedTargetsUndo.removeAll()
             self.pendingTopologyRestoreKeys.removeAll()
             self.save(before: before)
             self.confirm(entries)
@@ -1623,8 +1522,9 @@ final class MenuOrganizer: ObservableObject {
     }
 
     // 仅恢复用户明确移动的项目，以及已开启默认归类的新项目。
-    func restore(owners: Set<pid_t>?, editing: Bool = false, forceExpand: Bool = false, finished: @escaping @MainActor () -> Void) {
-        guard !busy else { finished(); return }
+    func restore(owners: Set<pid_t>?, editing: Bool = false, forceExpand: Bool = false,
+                 loadingEditor: Bool = false, finished: @escaping @MainActor () -> Void) {
+        guard !busy, !batchQueue.isDirty, !isEditingLayout else { finished(); return }
         guard accessProvider() == .full else { onAccessRevoked?(); finished(); return }
         restoreGeneration += 1
         let restoreRevision = restoreGeneration
@@ -1669,6 +1569,11 @@ final class MenuOrganizer: ObservableObject {
                 return
             }
             var entries = revealed.entries
+            if loadingEditor {
+                // 和整理页首次刷新一致，记录已有图标的实际位置。默认分区只用于后来启动的应用。
+                self.layout.merge(entries, applyDefault: false)
+                self.save()
+            }
             if entries.contains(where: \.isOverflow) || (!self.configured && owners == nil) {
                 if entries.contains(where: \.isOverflow) && self.configured {
                     self.persistDiscoveredInOverflow(entries, applyDefault: true)

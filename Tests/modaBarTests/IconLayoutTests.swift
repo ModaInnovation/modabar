@@ -59,6 +59,24 @@ struct IconLayoutTests {
                   element: AXUIElementCreateApplication(getpid()), isOverflow: true, inDrawer: true)
     }
 
+    @Test func overflowMustRevealActiveHiddenItemsBeforeReordering() {
+        var layout = IconLayout()
+        layout.order = [.hidden: ["live/hidden", "quit/hidden"]]
+        var control = overflowControl
+        let visible = item("app/icon", x: 120, section: .visible)
+        var hidden = item("live/hidden", x: 20, section: .hidden)
+        func allows(_ items: [MenuEntry]) -> Bool {
+            MenuOrganizer.canReorderOverflow([control, visible] + items, layout: layout, running: ["live": getpid()])
+        }
+        #expect(!allows([hidden]))
+        control.overflowExpanded = true
+        #expect(!allows([]))
+        #expect(!allows([item("live/hidden", x: 180, section: .visible)]))
+        #expect(allows([hidden]))
+        hidden.obscured = true
+        #expect(!allows([hidden]))
+    }
+
     @Test func drawerMovesDoNotNeedTheHiddenDividerInOverflow() {
         let bar = CGRect(x: 0, y: 0, width: 400, height: 24)
         let geometry = MenuGeometry(region: bar, safeRegion: bar, divider: CGRect(x: 100, y: 0, width: 5, height: 24),
@@ -120,6 +138,51 @@ struct IconLayoutTests {
         #expect(queue.pendingDiffMoves().isEmpty)
     }
 
+    @Test func draftSettlesMovingTargetsFirstWithoutDraggingUntouchedItems() {
+        let a = item("a", x: 100, section: .drawer), b = item("b", x: 140, section: .drawer)
+        let m = item("m", x: 240, section: .visible), r = item("r", x: 280, section: .visible)
+        var queue = LayoutBatchQueue()
+        queue.syncBaseline([a, b, m, r])
+        let first = LayoutMove(key: "b", section: .drawer, before: "a")
+        let second = LayoutMove(key: "m", section: .drawer, before: "b")
+        queue.enqueue(first)
+        queue.enqueue(second)
+        #expect(queue.pendingDiffMoves() == [first, second])
+        let missingSource = queue.rebaseBaseline([a, b, r])
+        let missingTarget = queue.rebaseBaseline([a, m, r])
+        #expect(!missingSource && !missingTarget)
+        #expect(queue.missingApp(in: [a, b, r]) == m.shortName)
+        #expect(queue.missingApp(in: [b, m, r]) == a.shortName)
+        #expect(queue.missingApp(in: [overflowControl, a, b, r]) == nil)
+        #expect(queue.missingApp(in: [a, b, m, r]) == nil)
+        #expect(queue.pendingDiffMoves() == [first, second])
+        let fresh = item("new", x: 10, section: .hidden)
+        let resumed = queue.rebaseBaseline([fresh, b, a, m, r])
+        #expect(resumed)
+        #expect(queue.pendingDiffMoves() == [second])
+        #expect(queue.optimisticEntries.map(\.key) == ["new", "m", "b", "a", "r"])
+        queue.undoLast()
+        #expect(!queue.isDirty)
+        #expect(queue.optimisticEntries.map(\.key) == ["new", "b", "a", "m", "r"])
+    }
+
+    @Test func undoAfterPartialApplyKeepsRemainingOmittedTargets() {
+        let a = item("a", x: 140, section: .drawer), m = item("m", x: 200, section: .visible)
+        let r = item("r", x: 260, section: .visible), t = item("t", x: 300, section: .visible)
+        var queue = LayoutBatchQueue()
+        queue.syncBaseline([a, m, r, t])
+        queue.enqueue(LayoutMove(key: "m", section: .drawer, before: nil))
+        queue.enqueue(LayoutMove(key: "r", section: .drawer, before: "m"), beforeOmitted: "first")
+        queue.enqueue(LayoutMove(key: "t", section: .drawer, before: "r"), beforeOmitted: "second")
+        let resumed = queue.rebaseBaseline([a, item("m", x: 180, section: .drawer), r, t])
+        #expect(resumed)
+        #expect(queue.pendingCount == 2)
+        queue.undoLast()
+        #expect(queue.omittedTargets == ["r": "first"])
+        queue.undoLast()
+        #expect(queue.omittedTargets.isEmpty && !queue.isDirty)
+    }
+
     @Test @MainActor func movingBeforeAnOmittedIconKeepsTheRequestedPosition() throws {
         let suite = "modabar.omitted." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -131,14 +194,15 @@ struct IconLayoutTests {
         layout.order = [.drawer: bundles + ["t/live"], .visible: ["t/new"]]
         defaults.set(try JSONEncoder().encode(layout), forKey: "iconLayout.v1")
         let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
-                                      defaults: defaults, batchSyncDelay: .seconds(10),
+                                      defaults: defaults,
                                       unseenOmittedProvider: { _, _, _ in [] })
         organizer.repository.update(entries: [overflowControl, item("t/live", x: 80, section: .drawer), item("t/new", x: 200, section: .visible)])
         #expect(organizer.displayItems.map(\.key) == bundles + ["t/live", "t/new"])
 
         organizer.enqueueMove(LayoutMove(key: "t/new", section: .drawer, before: bundles[1]))
         #expect(organizer.syncState == .pending(count: 1))
-        #expect(organizer.displayItems.map(\.key) == [bundles[0], "t/new", bundles[1], "t/live"])
+        #expect(organizer.editorItems.map(\.key) == [bundles[0], "t/new", bundles[1], "t/live"])
+        #expect(organizer.displayItems.map(\.key) == bundles + ["t/live", "t/new"])
         organizer.undo()
         #expect(organizer.displayItems.map(\.key) == bundles + ["t/live", "t/new"])
     }
@@ -245,7 +309,7 @@ struct IconLayoutTests {
         layout.order = [.drawer: ["t/a", "t/b", "t/c"]]
         defaults.set(try JSONEncoder().encode(layout), forKey: "iconLayout.v1")
         let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
-                                      defaults: defaults, batchSyncDelay: .seconds(10),
+                                      defaults: defaults,
                                       unseenOmittedProvider: { _, _, _ in [] })
         organizer.repository.update(entries: [entry("", overflow: true), entry("t/a"), entry("t/b"), entry("t/c")])
 
@@ -486,6 +550,14 @@ struct IconLayoutTests {
         // macOS 27 requires marker to be visible and on the same screen as anchor; occluded hidden divider is allowed.
         let sameScreenMarker = CGRect(x: 2100, y: 1415, width: 5, height: 25)
         let occludedWideHidden = CGRect(x: 1200, y: 1415, width: 688, height: 25)
+        #expect(MenuOrganizer.stabilizationSample(
+            anchor: anchorOnLandscape, marker: anchorOnLandscape, hidden: nil,
+            displays: screens, isModern: true
+        ) == nil)
+        #expect(MenuOrganizer.stabilizationSample(
+            anchor: CGRect(x: 2150, y: 1415, width: 300, height: 25), marker: sameScreenMarker,
+            hidden: nil, displays: screens, isModern: true
+        ) == nil)
         #expect(MenuOrganizer.stabilizationSample(
             anchor: anchorOnLandscape, marker: sameScreenMarker, hidden: nil,
             displays: screens, isModern: true, markerVisible: false

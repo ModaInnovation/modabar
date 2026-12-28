@@ -30,14 +30,12 @@ struct LayoutEditor: View {
     }
 
     var body: some View {
-        let items = organizer.displayItems
+        let items = organizer.editorItems
         let source = dragging.flatMap { at($0.startLocation, items) }
         let target = dragging.flatMap { at($0.location, items) }?.id
         VStack(alignment: .leading, spacing: 12) {
             toolbar
-            CaptureAccessHint(preferences: preferences, organizer: organizer)
             if !quick.favorites.isEmpty { favoriteRow }
-            // 失败提示放在顶部，底部的同步条常在可视区域之外。
             if syncFailed {
                 syncBar
             } else if !organizer.message.isEmpty {
@@ -68,14 +66,18 @@ struct LayoutEditor: View {
                 .overlay(RoundedRectangle(cornerRadius: ModaRadius.card, style: .continuous)
                     .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
             }
-            if !syncFailed { syncBar }
             ModaSettingsCard {
+                IconStylePicker(preferences: preferences, organizer: organizer)
+                    .disabled(organizer.busy)
+                ModaSettingsDivider()
                 ModaSettingRow(tr("新图标默认位置"), "plus.app") {
                     ModaMenuPicker(tr("新图标默认位置"), selection: $organizer.newItems, options: [nil] + MenuSection.allCases.map(Optional.some)) { $0?.title ?? tr("跟随系统") }
                 }
             }
         }
         .coordinateSpace(name: space)
+        .onChange(of: dragging != nil) { _, active in organizer.setEditingLayout(active) }
+        .onDisappear { organizer.setEditingLayout(false) }
         .overlay(alignment: .topLeading) {
             if let drag = dragging, let source {
                 tile(source)
@@ -95,7 +97,6 @@ struct LayoutEditor: View {
 
     private var toolbar: some View {
         HStack(spacing: 6) {
-            IconStyleSegments(preferences: preferences)
             Label(organizer.activeTopology.title, systemImage: organizer.activeTopology.symbol)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(ModaTheme.quiet)
@@ -114,7 +115,7 @@ struct LayoutEditor: View {
             }
             .buttonStyle(ActionStyle())
             .keyboardShortcut("z", modifiers: .command)
-            .disabled(!organizer.canUndo || organizer.isSyncing || (organizer.busy && !organizer.batchQueue.canUndoLocally))
+            .disabled(!organizer.canUndo || organizer.busy)
             .help(tr("撤销上次排列"))
             .accessibilityLabel(tr("撤销上次排列"))
 
@@ -152,6 +153,8 @@ struct LayoutEditor: View {
                 .strokeBorder(ModaTheme.separator, lineWidth: 0.75).allowsHitTesting(false))
             .help(tr("更多布局操作"))
             .accessibilityLabel(tr("更多布局操作"))
+            .disabled(organizer.batchQueue.isDirty)
+            if !syncFailed { syncBar }
         }
     }
 
@@ -161,54 +164,35 @@ struct LayoutEditor: View {
         case .idle:
             EmptyView()
         case .pending(let count):
-            HStack(spacing: 10) {
-                Image(systemName: "clock.badge.checkmark")
-                    .foregroundStyle(ModaTheme.accent)
-                Text(tr("待同步 %ld 项布局更改", count))
-                    .font(.system(size: 12.5, weight: .medium))
-                Spacer()
-                Button(tr("放弃")) {
-                    organizer.discardPendingMoves()
-                }
-                .buttonStyle(ActionStyle())
-                Button(tr("应用布局")) {
-                    organizer.applyPendingMoves()
-                }
-                .buttonStyle(ActionStyle(prominent: true))
+            Button(tr("放弃")) {
+                organizer.discardPendingMoves()
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ModaTheme.separator, lineWidth: 0.75))
+            .buttonStyle(ActionStyle())
+            Button(tr("应用布局")) {
+                organizer.applyPendingMoves()
+            }
+            .buttonStyle(ActionStyle(prominent: true))
+            .help(tr("待同步 %ld 项布局更改", count))
+            .accessibilityHint(tr("待同步 %ld 项布局更改", count))
         case .syncing(let completed, let total):
-            HStack(spacing: 10) {
-                ProgressView(value: Double(completed), total: Double(max(1, total)))
-                    .progressViewStyle(.linear)
-                    .frame(width: 120)
-                Text(tr("正在同步布局（%ld / %ld）…", completed, total))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ModaTheme.quiet)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(ModaTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ModaTheme.separator, lineWidth: 0.75))
-        case .failed(let message, _):
+            Text(tr("正在同步布局（%ld / %ld）…", completed, total))
+                .font(.system(size: 12.5))
+                .foregroundStyle(ModaTheme.quiet)
+        case .failed(let message, _, let missingApp):
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(ModaTheme.warning)
-                Text(tr(message))
+                Text(missingApp.map { tr("请打开「%@」，并在「系统设置 → 菜单栏」中允许它显示后重试。", $0) } ?? tr(message))
                     .font(.system(size: 12.5))
                     .foregroundStyle(ModaTheme.textPrimary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button(tr("撤销修改")) {
+                Button(tr("放弃未应用项")) {
                     organizer.discardPendingMoves()
                 }
                 .buttonStyle(ActionStyle())
                 Button(tr("重试")) {
-                    organizer.retryPendingMoves()
+                    organizer.applyPendingMoves()
                 }
                 .buttonStyle(ActionStyle(prominent: true))
             }
@@ -309,7 +293,7 @@ struct LayoutEditor: View {
                     .foregroundStyle(ModaTheme.quiet)
                 Spacer(minLength: 8)
                 if items.isEmpty || section == .visible {
-                    Text(items.isEmpty ? tr("拖动图标到此区域") : tr("拖动排序或换区，停手后自动同步"))
+                    Text(items.isEmpty ? tr("拖动图标到此区域") : tr("拖动排序或换区，完成后点「应用布局」"))
                         .font(.system(size: 11))
                         .foregroundStyle(ModaTheme.quiet)
                         .lineLimit(1)
@@ -324,7 +308,7 @@ struct LayoutEditor: View {
                         tile(item, targeted: target == item.id)
                             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(space)) }) { frames[item.id] = $0 }
                             .opacity(source == item.id ? 0.35 : 1)
-                            .gesture(drag(item), isEnabled: item.canMove)
+                            .gesture(drag(item), isEnabled: item.canMove && !organizer.busy)
                             .contextMenu { moveOptions(item) }
                     }
                 }
@@ -404,7 +388,7 @@ struct LayoutEditor: View {
             }
             Button(tr("设置快捷键…"), systemImage: "keyboard") { bind(item.key) }
         }
-        if item.canMove && !item.omitted {
+        if item.canMove && !item.omitted && !organizer.busy {
             Divider()
             ForEach(MenuSection.allCases, id: \.self) { section in
                 Button(tr("移到%@", section.title), systemImage: section.symbol) {
@@ -419,7 +403,7 @@ struct LayoutEditor: View {
             .updating($dragging) { value, state, _ in state = value }
             .onEnded { value in
                 guard let section = sections.first(where: { $0.value.contains(value.location) })?.key else { return }
-                let items = organizer.displayItems
+                let items = organizer.editorItems
                 let destination = at(value.location, items)
                 guard destination?.id != source.id else { return }
                 var before = destination?.key

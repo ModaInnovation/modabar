@@ -253,7 +253,6 @@ struct OverflowDiscoveryTests {
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
-            batchSyncDelay: .seconds(10),
             unseenOmittedProvider: { _, _, apps in apps.contains(where: { $0.pid == 901 }) ? [unseen] : [] }
         )
         let running = [RunningAppInfo(pid: 901, bundleIdentifier: "com.modainnovation.modanitor", bundleURL: nil, activationPolicy: .regular)]
@@ -285,7 +284,7 @@ struct OverflowDiscoveryTests {
 
         // Unconfigured organizer must not persist fake layouts.
         let unconfigured = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
-                                         defaults: defaults, batchSyncDelay: .seconds(10), unseenOmittedProvider: { _, _, _ in [] })
+                                         defaults: defaults, unseenOmittedProvider: { _, _, _ in [] })
         let scanned = [overflowControl, entry(pid: 10, key: "com.example.a/", section: .visible),
                        entry(pid: 20, key: "com.example.b/"), entry(pid: 30, key: "com.example.new/", section: .visible)]
         #expect(!unconfigured.persistDiscoveredInOverflow(scanned, applyDefault: true))
@@ -296,7 +295,7 @@ struct OverflowDiscoveryTests {
         initial.order = [.visible: ["com.example.a/"], .drawer: ["com.example.b/"]]
         defaults.set(try JSONEncoder().encode(initial), forKey: "iconLayout.v1")
         let organizer = MenuOrganizer(preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
-                                      defaults: defaults, batchSyncDelay: .seconds(10), unseenOmittedProvider: { _, _, _ in [] })
+                                      defaults: defaults, unseenOmittedProvider: { _, _, _ in [] })
 
         // Non-overflow scans must not trigger overflow persistence.
         let nonOverflow = [entry(pid: 10, key: "com.example.a/", section: .visible), entry(pid: 30, key: "com.example.new/", section: .visible)]
@@ -459,7 +458,6 @@ struct OverflowDiscoveryTests {
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
-            batchSyncDelay: .seconds(10),
             unseenOmittedProvider: { _, _, apps in
                 guard apps.contains(where: { $0.pid == 902 }) else { return [] }
                 staleScanCount.withLock { $0 += 1 }

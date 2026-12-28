@@ -269,7 +269,6 @@ struct Wave3BTests {
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
-            batchSyncDelay: .seconds(10),
             initialTopology: .builtIn,
             unseenOmittedProvider: { _, _, _ in [] }
         )
@@ -284,9 +283,10 @@ struct Wave3BTests {
         #expect(organizer.omittedTargets["t/new"] == bundles[0])
         organizer.cancel()
         #expect(organizer.omittedTargets.isEmpty)
-        // Re-enqueueing a no-op move must not leave a stale omittedTargets entry.
+        // 取消清除草稿并保留原分区，同一操作可以重新编辑。
+        #expect(organizer.editorItems.first(where: { $0.key == "t/new" })?.section == .visible)
         organizer.enqueueMove(LayoutMove(key: "t/new", section: .drawer, before: bundles[0]))
-        #expect(organizer.omittedTargets.isEmpty)
+        #expect(organizer.omittedTargets["t/new"] == bundles[0])
 
         organizer.repository.update(entries: entries)
         organizer.cancel()
@@ -752,7 +752,6 @@ struct Wave3BTests {
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
-            batchSyncDelay: .seconds(10),
             initialTopology: .builtIn,
             unseenOmittedProvider: { _, _, _ in [] }
         )

@@ -363,6 +363,121 @@ struct StatusStripTests {
         #expect(StatusStrip.trappedItemCount(entries: entries, markerX: 420, anchorX: 1220) == 2)
     }
 
+    @Test func dividerMovesKeepIconsOnTheirSavedSide() {
+        func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect { CGRect(x: x, y: 0, width: width, height: 30) }
+        let marker = rect(1122, 21)
+        let frames = [rect(1336, 32), rect(1318, 18), rect(1242, 18), marker]
+        let entries = [("D", 1143), ("V", 1260)].map { key, x in
+            MenuEntry(pid: getpid(), name: key, systemSymbol: nil, frame: rect(CGFloat(x), 58),
+                      element: AXUIElementCreateApplication(getpid()), isOverflow: false, inDrawer: false, key: key)
+        }
+        func edge(_ drawer: [String]) -> CGFloat? {
+            DividerMove.boundary(for: .drawer, frames: frames, entries: entries,
+                                 layout: IconLayout(order: [.drawer: drawer]), marker: marker)
+        }
+        #expect(edge([]) == 1143)
+        #expect(edge(["D", "V"]) == 1336)
+        #expect(edge(["D"]) == 1260)
+        #expect(DividerMove.plan(frames: frames, boundary: 1260, region: rect(0, 1920)) == [
+            DividerMove(index: 3, destinationX: 1240, expectedMinX: 1221),
+            DividerMove(index: 1, destinationX: 1262, expectedMinX: 1260),
+            DividerMove(index: 0, destinationX: 1280, expectedMinX: 1278),
+        ])
+        func hiddenEdge(_ hidden: [CGRect]) -> CGFloat? {
+            DividerMove.boundary(for: .hidden, frames: hidden, entries: entries,
+                                 layout: IconLayout(order: [.drawer: ["D"]]), marker: rect(1221, 21))
+        }
+        #expect(hiddenEdge([rect(1100, 25)]) == nil)
+        #expect(hiddenEdge([rect(1100, 18), rect(1118, 25)]) == nil)
+        #expect(hiddenEdge([rect(1100, 18), rect(1343, 25)]) == 1118)
+        #expect(hiddenEdge([rect(1343, 25)]) == 1143)
+    }
+
+    @Test func restoreMovesACompactHiddenGroupOnlyAcrossAKnownContiguousRun() {
+        func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect { CGRect(x: x, y: 0, width: width, height: 30) }
+        let frames = [rect(1008, 18), rect(1026, 18), rect(1044, 25)]
+        let entries = ["H2", "H3", "H4", "D"].enumerated().map { i, key in
+            MenuEntry(pid: getpid(), name: key, systemSymbol: nil, frame: rect(1069 + CGFloat(i * 38), 38),
+                      element: AXUIElementCreateApplication(getpid()), isOverflow: false, inDrawer: true, key: key)
+        }
+        func edge(_ hidden: [String], drawer: [String] = ["D"], markerX: CGFloat = 1279, restoring: Bool = true) -> CGFloat? {
+            DividerMove.boundary(for: .hidden, frames: frames, entries: entries,
+                                 layout: IconLayout(order: [.hidden: hidden, .drawer: drawer]),
+                                 marker: rect(markerX, 21), restoring: restoring)
+        }
+        #expect(edge(["H2", "H3", "H4"]) == 1183)
+        #expect(edge(["H2", "H3", "H4"], markerX: 1183) == 1183)
+        #expect(edge(["H2", "H3", "H4"], markerX: 1182.5) == 1182.5)
+        #expect(edge(["H2", "H3", "H4"], restoring: false) == nil)
+        #expect(edge(["H2", "H4"]) == nil)
+        #expect(edge(["H2", "H4"], drawer: ["H3", "D"]) == nil)
+        #expect(DividerMove.plan(frames: frames, boundary: 1183, region: rect(0, 1920), group: .hidden) == [
+            DividerMove(index: 2, destinationX: 1181, expectedMinX: 1158),
+            DividerMove(index: 1, destinationX: 1156, expectedMinX: 1140),
+            DividerMove(index: 0, destinationX: 1138, expectedMinX: 1122),
+        ])
+    }
+
+    @Test func onlyOneLeftButtonGestureCanOwnAMenuReorder() {
+        let userFirst = MenuDragSession()
+        #expect(userFirst.allows(.leftMouseDown, own: false))
+        #expect(!userFirst.allows(.leftMouseDown, own: true))
+        #expect(!userFirst.allows(.leftMouseDragged, own: true))
+        #expect(!userFirst.allows(.leftMouseUp, own: true))
+        #expect(userFirst.allows(.leftMouseUp, own: false))
+
+        let appFirst = MenuDragSession()
+        #expect(appFirst.allows(.leftMouseDown, own: true))
+        #expect(appFirst.allows(.leftMouseDragged, own: true))
+        for type in [CGEventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            #expect(!appFirst.allows(type, own: false))
+        }
+        #expect(appFirst.allows(.mouseMoved, own: false))
+        #expect(appFirst.allows(.rightMouseDown, own: false))
+        #expect(appFirst.allows(.keyDown, own: false))
+        #expect(appFirst.allows(.leftMouseUp, own: true))
+        #expect(appFirst.phase == .released)
+        #expect(appFirst.allows(.leftMouseDown, own: false))
+
+        let stalled = MenuDragSession()
+        #expect(stalled.allows(.leftMouseDown, own: true))
+        #expect(stalled.canDrag())
+        let later = ContinuousClock.now.advanced(by: .seconds(1))
+        #expect(stalled.allows(.leftMouseDown, own: false, now: later))
+        #expect(!stalled.canDrag(at: later))
+    }
+
+    @Test @MainActor func dividerMovesStayInsideTheActiveDisplaysStatusRegion() {
+        let builtIn = Display(id: "builtin", name: "Mac", builtIn: true,
+                              frame: CGRect(x: 1920, y: -124, width: 1470, height: 956),
+                              visibleFrame: CGRect(x: 1920, y: -124, width: 1470, height: 923),
+                              topInset: 33, rightArea: CGRect(x: 2744, y: 799, width: 646, height: 33), leftArea: nil)
+        let region = builtIn.statusRegion(primaryTop: 1080)
+        #expect(region == CGRect(x: 2744, y: 248, width: 646, height: 33))
+        let anchor = CGRect(x: 3140, y: 248, width: 32, height: 33)
+        func plan(_ x: CGFloat, width: CGFloat = 21, edge: CGFloat = 3140) -> [DividerMove] {
+            DividerMove.plan(frames: [anchor, CGRect(x: x, y: 248, width: width, height: 33)],
+                             boundary: edge, region: region)
+        }
+        #expect(plan(2930) == [DividerMove(index: 1, destinationX: 3138, expectedMinX: 3119)])
+        #expect(plan(2930, edge: 2730).isEmpty)
+        #expect(plan(2735).isEmpty)
+        #expect(plan(1400).isEmpty)
+        #expect(plan(3135).isEmpty)
+        #expect(plan(2745, width: 719).isEmpty)
+        let removed = CGPoint(x: 3180, y: 264)
+        let original = Display(id: "external", name: "External", builtIn: false,
+                               frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                               visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 978),
+                               topInset: 0, rightArea: nil, leftArea: nil)
+        let point = MenuDrag.cancelPoint(removed, from: [original, builtIn], to: [builtIn])
+        #expect(point == CGPoint(x: 3180, y: 16.5))
+        let old = CGPoint(x: 1425, y: 15)
+        let shifted = MenuDrag.cancelPoint(old, from: [original, builtIn], to: [builtIn])
+        #expect(shifted.x == builtIn.frame.maxX - (original.frame.maxX - old.x))
+        #expect(builtIn.statusRegion(primaryTop: builtIn.frame.maxY).contains(point))
+    }
+
     @Test func recompactedPositionsAndGuardAndDragReference() {
         let names = ["modaBar.0", "modaBar.1", "modaBar.2", "modaBar.3"]
         let aroundAnchor = StatusStrip.recompactedPositions(

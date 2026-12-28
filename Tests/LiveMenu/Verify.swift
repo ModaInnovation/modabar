@@ -72,31 +72,40 @@ func verify() throws {
         throw CheckError.failed("请启动 modaBar，并选择第二菜单栏。")
     }
     let app = AXUIElementCreateApplication(pid)
-    guard let extras = read(app, kAXExtrasMenuBarAttribute),
-          let arrow = children(extras as! AXUIElement).first(where: { item in
-              guard let name = read(item, kAXIdentifierAttribute) as? String, name.hasPrefix("modaBar."),
-                    let frame = read(item, "AXFrame") else { return false }
-              var rect = CGRect.zero
-              return AXValueGetValue(frame as! AXValue, .cgRect, &rect) && rect.width > 0 && rect.width < 64
-                  && ["展开收纳区", "Show Hidden Icons"].contains(label(item))
-          }) else {
-        throw CheckError.failed("未找到 modaBar 箭头，请确认没有其他管理器接管。")
+    // macOS 收放图标时，之前的 AX 代理可能已指向相邻的分隔项。
+    func arrow() -> AXUIElement? {
+        guard let extras = read(app, kAXExtrasMenuBarAttribute) else { return nil }
+        return children(extras as! AXUIElement).first { item in
+            guard let name = read(item, kAXIdentifierAttribute) as? String, name.hasPrefix("modaBar."),
+                  let frame = read(item, "AXFrame") else { return false }
+            var rect = CGRect.zero
+            return AXValueGetValue(frame as! AXValue, .cgRect, &rect) && rect.width > 0 && rect.width < 64
+                && ["展开收纳区", "Show Hidden Icons", "收起第二菜单栏", "Close Second Menu Bar", "关闭并收起", "Close and Hide Icons"].contains(label(item))
+        }
+    }
+    func pressArrow() throws {
+        guard let item = arrow() else { throw CheckError.failed("未找到展开按钮") }
+        try press(item)
+    }
+    func folded() -> Bool {
+        guard let item = arrow() else { return false }
+        return ["展开收纳区", "Show Hidden Icons"].contains(label(item))
     }
     func drawer() -> AXUIElement? {
         children(app, kAXWindowsAttribute).first { ["modaBar 第二菜单栏", "modaBar Second Menu Bar"].contains(label($0)) }
     }
-    try require(drawer() == nil, "请先收起菜单栏。")
+    try require(drawer() == nil && folded(), "请先收起菜单栏，确认可以访问 modaBar 箭头。")
     let fixture = Process()
     fixture.executableURL = URL(fileURLWithPath: "BarFixture")
     try fixture.run()
     defer {
-        if drawer() != nil || ["关闭并收起", "Close and Hide Icons"].contains(label(arrow)) { try? press(arrow) }
+        if drawer() != nil { try? pressArrow() }
         if fixture.isRunning { fixture.terminate() }
         fixture.waitUntilExit()
     }
     try wait("测试程序启动失败") { FileManager.default.fileExists(atPath: "events") }
     Thread.sleep(forTimeInterval: 0.55)
-    try press(arrow)
+    try pressArrow()
     try wait("请在当前屏幕选择第二菜单栏") { drawer() != nil }
     guard let panel = drawer(), let refresh = find(panel, { ["刷新图标", "Refresh Icons"].contains($0) }) else {
         throw CheckError.failed("请安装支持刷新功能的版本。")
@@ -111,9 +120,9 @@ func verify() throws {
         guard let a = button("MBTestA"), let value = read(a, kAXValueAttribute) as? String else { return false }
         return !value.isEmpty && value != firstValue
     }
-    try press(arrow)
+    try pressArrow()
     try wait("再次按下未收起") { drawer() == nil }
-    try press(arrow)
+    try pressArrow()
     try wait("无法再次打开第二栏") { drawer() != nil }
     let labels = ["搜索图标", "搜索菜单栏图标", "Search icons", "Search Menu Bar Icons"]
     guard let window = drawer(), let search = find(window, { labels.contains($0) }) else {
@@ -121,15 +130,24 @@ func verify() throws {
     }
     try press(search)
     try wait("搜索未复用第二栏图标") {
-        children(app, kAXWindowsAttribute).contains { ["modaBar 搜索菜单栏图标", "modaBar Menu Bar Search"].contains(label($0)) }
-            && drawer() == nil
+        guard let panel = drawer() else { return false }
+        return find(panel, { ["返回图标栏", "Back to Icons"].contains($0) }) != nil
+            && button("MBTestA") != nil && button("MBTestB") != nil
     }
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)!
-        event.flags = []
-        event.postToPid(pid)
+    func escape() {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)!
+            event.flags = []
+            event.postToPid(pid)
+        }
     }
-    try wait("Esc 未收起搜索面板") { ["展开收纳区", "Show Hidden Icons"].contains(label(arrow)) }
+    escape()
+    try wait("Esc 未返回第二栏") {
+        guard let panel = drawer() else { return false }
+        return find(panel, { labels.contains($0) }) != nil && button("MBTestA") != nil && button("MBTestB") != nil
+    }
+    escape()
+    try wait("Esc 未收起第二栏") { drawer() == nil && folded() }
     var expected = ""
     var durations: [Double] = []
     func received() -> String { (try? String(contentsOfFile: "events", encoding: .utf8)) ?? "" }
@@ -143,7 +161,7 @@ func verify() throws {
             Thread.sleep(forTimeInterval: 0.35)
         }
         let start = ProcessInfo.processInfo.systemUptime
-        try press(arrow)
+        try pressArrow()
         try wait("第二栏未打开") { drawer() != nil }
         durations.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
         guard let item = button(target == 0 ? "MBTestA" : "MBTestB") else { throw CheckError.failed("测试项丢失") }
@@ -151,7 +169,7 @@ func verify() throws {
         expected += String(target) + (right || control ? " R 0\n" : " L 0\n")
         try wait("第 \(index + 1) 次没有收到事件") { received().count >= expected.count }
         try require(received() == expected, "第 \(index + 1) 次错投或重复投递。")
-        try wait("操作后未归位") { drawer() == nil && ["展开收纳区", "Show Hidden Icons"].contains(label(arrow)) }
+        try wait("操作后未归位") { drawer() == nil && folded() }
     }
     try require(received() == expected, "收起时发生重复投递。")
     let p95 = durations.sorted()[Int(ceil(Double(count) * 0.95)) - 1]
