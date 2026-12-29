@@ -301,8 +301,8 @@ struct MenuTracking {
 
 @MainActor
 enum MenuClick {
-    /// 微信、飞书等应用只响应左键，右键它们的原图标同样没有反应。记下后不再每次先试右键。
-    private static var leftOnly: Set<String> = []
+    /// 微信、飞书等应用只响应左键，右键它们的原图标同样没有反应。连续两次如此才不再先试右键，避免应用偶尔响应慢时误判。
+    private static var ignoredRight: [String: Int] = [:]
 
     static func perform(_ item: MenuEntry, intent: MenuClickIntent, region: CGRect, waitForTarget: Bool = false,
                         onNative: () -> Void = {}) async -> MenuClickOutcome {
@@ -336,7 +336,7 @@ enum MenuClick {
         }
         guard check == .matched else { return MenuClickOutcome(sent: false, failureReason: check.diagnosticReason) }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let skipsRight = right && intent.flags.isEmpty && leftOnly.contains(item.key)
+        let skipsRight = right && intent.flags.isEmpty && ignoredRight[item.key, default: 0] >= 2
         if let reason = await post(right: right && !skipsRight, at: point, intent: intent) {
             return MenuClickOutcome(sent: false, failureReason: reason)
         }
@@ -346,7 +346,9 @@ enum MenuClick {
                await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) == .matched,
                await post(right: false, at: point, intent: intent) == nil {
                 response = await MenuMirror.response(to: item, tracking: tracking, front: front, mirror: intent.origin != nil)
-                if response != .none { leftOnly.insert(item.key) }
+                if response != .none { ignoredRight[item.key, default: 0] += 1 }
+            } else if !skipsRight, response != .none {
+                ignoredRight[item.key] = nil
             }
             if case .menu(let items) = response { return MenuClickOutcome(sent: true, failureReason: nil, menu: items) }
             guard !Task.isCancelled else { return MenuClickOutcome(sent: true, failureReason: nil) }

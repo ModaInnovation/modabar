@@ -26,7 +26,9 @@ struct MenuBarAllowance: Equatable {
         guard !entries.isEmpty else { throw .noEntries }
         var shown: Set<String> = [], hidden = Set<String>(), system = everySystemItem
         for entry in entries {
-            let visible = (layout.section(of: entry.key) ?? entry.section) == .visible
+            // 按 ⌘ 拖动后布局可能尚未更新，以实际位置为准，与第二菜单栏列出的图标一致。被挤掉的图标没有可靠位置，才看布局。
+            let section = entry.obscured || entry.omitted ? layout.section(of: entry.key) ?? entry.section : entry.section
+            let visible = section == .visible
             if entry.isSystem {
                 let id = systemItems[entry.key.split(separator: ".").last ?? ""]
                 if visible {

@@ -75,10 +75,14 @@ struct MenuBarRoomTests {
         // 收纳的应用连同主应用一起隐藏，常驻、无关和重新打开的应用都要显示。
         #expect(result?.bundles == ["a.shown", "c.dock", "d.quit", "me"])
         #expect(result?.system == [1, 2, 3, 4, 5, 6, 7, 8])
-        // 已保存的分区优先于读取时的位置。
+        // 手动拖到常驻区后，以实际位置为准。被挤掉的图标没有可靠位置，才看布局。
         let moved = IconLayout(order: [.visible: [], .drawer: ["a.shown/"], .hidden: []])
         let regrouped = try? MenuBarAllowance.folded(entries: entries, layout: moved, running: running, own: "me") { _ in nil }
-        #expect(regrouped?.bundles.contains("a.shown") == false)
+        #expect(regrouped?.bundles.contains("a.shown") == true)
+        var crowded = entries
+        crowded[0].obscured = true
+        let covered = try? MenuBarAllowance.folded(entries: crowded, layout: moved, running: running, own: "me") { _ in nil }
+        #expect(covered?.bundles.contains("a.shown") == false)
     }
 
     @Test func fallsBackWhenTheSystemCannotHidePrecisely() {

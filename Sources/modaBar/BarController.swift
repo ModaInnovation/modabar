@@ -1630,7 +1630,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func readPanel(refresh: Bool = false) {
-        guard let display = panelDisplay, let primary = displays.first, floatingBar.isVisible, !organizer.isSyncing else { return }
+        // 等待右键菜单时面板保持显示，此时刷新会打断点击，并读到残缺的图标。
+        guard let display = panelDisplay, let primary = displays.first, floatingBar.isVisible, !organizer.isSyncing,
+              !presentation.isActivating else { return }
         let scope = access
         guard scope == accessProvider() else { refreshAccess(); return }
         guard scope != .basic else { return }
