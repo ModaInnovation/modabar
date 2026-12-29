@@ -27,6 +27,9 @@ struct MenuBarRoomTests {
         #expect(room.settling == .zero)
         #expect(room.hold(["me", "a"]))
         #expect(room.isHeld && room.settling == .zero)
+        #expect(room.warming == .seconds(1))
+        time += 0.75
+        #expect(room.warming == .milliseconds(250))
         // 同一名单重复请求时沿用现有限制，避免图标再次闪动。
         #expect(room.hold(["a", "me"]))
         #expect(locks.count == 1)
@@ -36,7 +39,7 @@ struct MenuBarRoomTests {
         room.release()
         room.release()
         #expect(locks.map(\.count) == [1, 1])
-        #expect(!room.isHeld && room.settling > .milliseconds(600))
+        #expect(!room.isHeld && room.settling > .milliseconds(600) && room.warming == .zero)
         time += 1
         #expect(room.settling == .zero)
     }

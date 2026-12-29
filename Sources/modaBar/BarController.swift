@@ -81,6 +81,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     let floatingBar = FloatingBarPanel()
     let overflow = SystemOverflow()
     var room = MenuBarRoom.shared
+    private var keepsPanel = false
     let scanScheduler = ScanScheduler()
     let displayRecoveryController = DisplayRecoveryController()
     let hoverFold = HoverFoldController()
@@ -1420,6 +1421,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         transition(to: next, hover: hover)
     }
 
+    /// 切换状态时不关闭第二菜单栏，避免闪动。
+    func keepingPanel(_ body: () -> Void) {
+        keepsPanel = true
+        body()
+        keepsPanel = false
+    }
+
     func transition(to next: BarPresentation, hover: HoverTarget? = nil, keepPreview: Bool = false) {
         let stoppedGuide = coordinator.transition(
             to: next,
@@ -1436,7 +1444,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 overflow.restore()
                 cancelPendingScan()
                 _ = scanScheduler.bumpReadGeneration()
-                if floatingBar.isVisible { floatingBar.hide() }
+                if floatingBar.isVisible, !keepsPanel { floatingBar.hide() }
             },
             installMonitors: { [weak self] in
                 self?.monitorPanel()

@@ -44,14 +44,19 @@ enum MenuClickPolicy {
 struct MenuClickOutcome: Equatable {
     let sent: Bool
     let failureReason: String?
+    /// 读出并已关闭的右键菜单，由调用方在原处重新弹出。
+    var menu: [MirrorItem]?
 }
 
 struct MenuClickIntent {
     let right: Bool
     let command: Bool
     let flags: CGEventFlags
+    /// 菜单要弹出的位置（AppKit 坐标）。为空时沿用原应用自己的位置。
+    let origin: CGPoint?
 
-    init(right: Bool, modifiers: NSEvent.ModifierFlags = []) {
+    init(right: Bool, modifiers: NSEvent.ModifierFlags = [], origin: CGPoint? = nil) {
+        self.origin = origin
         self.right = right || modifiers.contains(.control)
         self.command = modifiers.contains(.command)
         var result: CGEventFlags = []
@@ -296,7 +301,11 @@ struct MenuTracking {
 
 @MainActor
 enum MenuClick {
-    static func perform(_ item: MenuEntry, intent: MenuClickIntent, region: CGRect, waitForTarget: Bool = false) async -> MenuClickOutcome {
+    /// 微信、飞书等应用只响应左键，右键它们的原图标同样没有反应。记下后不再每次先试右键。
+    private static var leftOnly: Set<String> = []
+
+    static func perform(_ item: MenuEntry, intent: MenuClickIntent, region: CGRect, waitForTarget: Bool = false,
+                        onNative: () -> Void = {}) async -> MenuClickOutcome {
         let right = intent.right
         let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
         guard region.contains(point) else { return MenuClickOutcome(sent: false, failureReason: "outsideRegion") }
@@ -326,20 +335,39 @@ enum MenuClick {
             return MenuClickOutcome(sent: false, failureReason: "modifiersReleased")
         }
         guard check == .matched else { return MenuClickOutcome(sent: false, failureReason: check.diagnosticReason) }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let skipsRight = right && intent.flags.isEmpty && leftOnly.contains(item.key)
+        if let reason = await post(right: right && !skipsRight, at: point, intent: intent) {
+            return MenuClickOutcome(sent: false, failureReason: reason)
+        }
+        if right {
+            var response = await MenuMirror.response(to: item, tracking: tracking, front: front, mirror: intent.origin != nil)
+            if response == .none, !skipsRight, !Task.isCancelled, intent.flags.isEmpty,
+               await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) == .matched,
+               await post(right: false, at: point, intent: intent) == nil {
+                response = await MenuMirror.response(to: item, tracking: tracking, front: front, mirror: intent.origin != nil)
+                if response != .none { leftOnly.insert(item.key) }
+            }
+            if case .menu(let items) = response { return MenuClickOutcome(sent: true, failureReason: nil, menu: items) }
+            guard !Task.isCancelled else { return MenuClickOutcome(sent: true, failureReason: nil) }
+            onNative()
+        }
+        await tracking.waitForDismissal()
+        return MenuClickOutcome(sent: true, failureReason: nil)
+    }
+
+    /// 成功时返回空值，否则返回原因。
+    private static func post(right: Bool, at point: CGPoint, intent: MenuClickIntent) async -> String? {
         guard !Task.isCancelled, MenuAccess.current() == .full, NSEvent.pressedMouseButtons == 0,
               !NSEvent.modifierFlags.contains(.command),
               let source = CGEventSource(stateID: .combinedSessionState),
               let down = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseDown : .leftMouseDown,
                                  mouseCursorPosition: point, mouseButton: right ? .right : .left),
               let up = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseUp : .leftMouseUp,
-                               mouseCursorPosition: point, mouseButton: right ? .right : .left) else {
-            return MenuClickOutcome(sent: false, failureReason: "cgEventRejected")
-        }
+                               mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return "cgEventRejected" }
         let pointer = CGEvent(source: nil)?.location
         // 27 的系统栏代理会重新读取当前键盘状态，提前松开修饰键时不能降级为普通点击。
-        guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else {
-            return MenuClickOutcome(sent: false, failureReason: "modifiersReleased")
-        }
+        guard intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) else { return "modifiersReleased" }
         for event in [down, up] {
             event.flags = intent.flags
             event.setIntegerValueField(.mouseEventClickState, value: 1)
@@ -355,7 +383,6 @@ enum MenuClick {
         try? await Task.sleep(for: .milliseconds(65))
         if let pointer, let current = CGEvent(source: nil)?.location,
            abs(current.x - point.x) < 3, abs(current.y - point.y) < 3 { CGWarpMouseCursorPosition(pointer) }
-        await tracking.waitForDismissal()
-        return MenuClickOutcome(sent: true, failureReason: nil)
+        return nil
     }
 }
