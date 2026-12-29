@@ -160,9 +160,7 @@ struct IconLayout: Codable, Equatable {
     // 0.8.7 及更早版本会把系统的溢出按钮和临时胶囊当成普通图标存下来。
     mutating func removeTransientItems() {
         func transient(_ key: String) -> Bool {
-            ["menu-bar-overflow-indicator", "live-activity-pill-", "av-module-pill-"].contains {
-                key.hasPrefix("com.apple.MenuBarAgent/" + $0)
-            }
+            MenuReader.transientItems.contains { key.hasPrefix("com.apple.MenuBarAgent/" + $0) }
         }
         order = order.mapValues { $0.filter { !transient($0) } }
         arranged = arranged.filter { !transient($0) }

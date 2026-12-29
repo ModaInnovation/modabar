@@ -15,6 +15,8 @@ final class HoverFoldController {
     var pendingHoverMenuApply: [(Bool) -> Void] = []
     var fullScreenDisplays = Set<String>()
     var menuEnds: [String: CGFloat] = [:]
+    private var transientStarts: [String: CGFloat] = [:]
+    private var measuredFrames: [String: CGRect] = [:]
     var indicators: [String: TopIndicator] = [:]
     var environmentCheck: Task<Void, Never>?
     var foldTimer: Timer?
@@ -227,10 +229,13 @@ final class HoverFoldController {
             let options = host.hoverSettings(for: display)
             guard let base = options.topRegion(on: display, otherApp: host.notchApp != nil),
                   let region = display.freeTopRegion(base, menuEnd: menuEnds[display.id],
-                                                     arrowX: display.anchorX(host.strip.anchorFrame, displays: host.displays))
+                                                     arrowX: display.anchorX(host.strip.anchorFrame, displays: host.displays),
+                                                     transientX: transientStarts[display.id])
             else { continue }
             let style: TopStyle = options.policy == .split ? .handle : options.style
             guard style != .invisible, !display.hasCutout || options.policy == .split else { continue }
+            // 还没用过的屏幕读不到菜单宽度，画出来可能压在菜单上。悬停仍可用，点过这块屏后显示。
+            guard host.access != .full || menuEnds[display.id] != nil else { continue }
             let indicator = previous.removeValue(forKey: display.id) ?? TopIndicator()
             indicator.show(region: region, style: style)
             indicators[display.id] = indicator
@@ -249,37 +254,58 @@ final class HoverFoldController {
         let screens = host.displays
         let pid = host.access == .full ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
         let pause = host.hover && host.pauseFullScreen
+        let frames = Dictionary(screens.map { ($0.id, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        if measuredFrames != frames {
+            measuredFrames = frames
+            menuEnds.removeAll()
+            transientStarts.removeAll()
+        }
         environmentCheck = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            // 设置窗口在前台时，进程内 AX 查询会返回空值。直接读取 AppKit 的全局坐标。
-            let ownMenu = pid == getpid() ? NSApp.mainMenu?.items.map { $0.accessibilityFrame() } : nil
-            let result = await AX.runOffMain(timeout: .seconds(2)) {
-                let windows = pause ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                    kCGNullWindowID) as? [[String: Any]] ?? [] : []
-                var full = Set<String>()
-                var ends: [String: CGFloat] = [:]
-                for display in screens {
-                    if display.coveredByFullScreen(windows, primaryTop: primary.frame.maxY) { full.insert(display.id) }
-                    if let ownMenu {
-                        ends[display.id] = ownMenu.filter { !$0.isEmpty && $0.intersects(display.menuRegion) }.map(\.maxX).max()
-                    } else if let pid {
-                        ends[display.id] = MenuReader.menuEnd(pid: pid, region: display.quartzBar(primaryTop: primary.frame.maxY))
-                    }
-                }
-                return (full, ends)
+            await self?.measureHoverEnvironment(screens: screens, primaryTop: primary.frame.maxY, pid: pid, pause: pause)
+            // 收起后胶囊会滑到箭头旁边或消失，接入屏幕时要一秒多才停稳，期间再量两次。
+            for wait in [700, 1500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled, self?.host?.folded == true else { return }
+                await self?.measureHoverEnvironment(screens: screens, primaryTop: primary.frame.maxY, pid: pid, pause: pause)
             }
-            guard let self, let host = self.host, !Task.isCancelled else { return }
-            guard let (full, ends) = result else {
-                host.strip.updateMenuEnds([:], on: screens)
-                return
-            }
-            self.fullScreenDisplays = full
-            self.menuEnds = ends
-            host.strip.updateMenuEnds(ends, on: screens)
-            if let active = host.activeHover, full.contains(active.displayID) { host.collapse(); return }
-            self.updateIndicators()
         }
+    }
+
+    private func measureHoverEnvironment(screens: [Display], primaryTop: CGFloat, pid: pid_t?, pause: Bool) async {
+        guard !Task.isCancelled else { return }
+        // 设置窗口在前台时，进程内 AX 查询会返回空值。直接读取 AppKit 的全局坐标。
+        let ownMenu = pid == getpid() ? NSApp.mainMenu?.items.map { $0.accessibilityFrame() } : nil
+        let result = await AX.runOffMain(timeout: .seconds(2)) {
+            let windows = pause ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                kCGNullWindowID) as? [[String: Any]] ?? [] : []
+            var full = Set<String>()
+            var ends: [String: CGFloat] = [:]
+            var starts: [String: CGFloat] = [:]
+            for display in screens {
+                let bar = display.quartzBar(primaryTop: primaryTop)
+                if display.coveredByFullScreen(windows, primaryTop: primaryTop) { full.insert(display.id) }
+                if let ownMenu {
+                    ends[display.id] = ownMenu.filter { !$0.isEmpty && $0.intersects(display.menuRegion) }.map(\.maxX).max()
+                } else if let pid {
+                    ends[display.id] = MenuReader.menuEnd(pid: pid, region: bar)
+                }
+                if pid != nil { starts[display.id] = MenuReader.transientStart(in: bar) }
+            }
+            return (full, ends, starts)
+        }
+        guard let host, !Task.isCancelled else { return }
+        guard let (full, ends, starts) = result else {
+            host.strip.updateMenuEnds([:], on: screens)
+            return
+        }
+        fullScreenDisplays = full
+        // 只读得到当前活动屏的菜单。其他屏仍显示各自的应用菜单，沿用上次的读数。
+        menuEnds.merge(ends) { _, new in new }
+        transientStarts = starts
+        host.strip.updateMenuEnds(ends, on: screens)
+        if let active = host.activeHover, full.contains(active.displayID) { host.collapse(); return }
+        updateIndicators()
     }
 
     func currentHoverTarget() -> HoverTarget? {
@@ -289,7 +315,7 @@ final class HoverFoldController {
               !fullScreenDisplays.contains(display.id), point.y >= display.menuRegion.minY - 5 else { return nil }
         return display.hoverTarget(at: point, anchor: host.strip.anchorFrame, displays: host.displays,
                                    settings: host.hoverSettings(for: display), otherApp: host.notchApp != nil,
-                                   menuEnd: menuEnds[display.id])
+                                   menuEnd: menuEnds[display.id], transientX: transientStarts[display.id])
     }
 
     func checkHover() {

@@ -822,6 +822,24 @@ enum MenuReader {
             .filter { !$0.isEmpty && $0.intersects(region) }.map(\.maxX).max()
     }
 
+    /// 系统临时放在图标左侧的内容：更多图标、实时活动、屏幕共享等胶囊。
+    nonisolated static let transientItems = ["menu-bar-overflow-indicator", "live-activity-pill-", "av-module-pill-"]
+
+    static func transientStart(in region: CGRect) -> CGFloat? {
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first?.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AX.setTimeout(app, seconds: 0.12)
+        return AX.children(app, kAXWindowsAttribute, timeout: 0.12)
+            .filter { AX.frame($0, timeout: 0.12).map { $0.intersects(region) && $0.height <= 72 } == true }
+            .flatMap { AX.children($0, timeout: 0.12) }
+            .compactMap { item in
+                guard let name = AX.read(item, kAXIdentifierAttribute, timeout: 0.12) as? String,
+                      transientItems.contains(where: name.hasPrefix), let frame = AX.frame(item, timeout: 0.12),
+                      region.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+                return frame.minX
+            }.min()
+    }
+
     static func overflow(in region: CGRect) -> MenuEntry? {
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first?.processIdentifier else { return nil }
         let app = AXUIElementCreateApplication(pid)
