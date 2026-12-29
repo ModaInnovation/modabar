@@ -25,10 +25,24 @@ final class Fixture: NSObject {
     @objc func clicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent!
         let flags = event.modifierFlags.intersection([.control, .option, .shift, .command]).rawValue
-        let record = String(sender.tag) + " " + (event.type == .rightMouseUp ? "R" : "L") + " " + String(flags) + "\n"
+        let right = event.type == .rightMouseUp
+        record("\(sender.tag) \(right ? "R" : "L") \(flags)\n")
+        guard right else { return }
+        let menu = NSMenu()
+        let choice = menu.addItem(withTitle: "MBTestChoice \(sender.tag)", action: #selector(chose(_:)), keyEquivalent: "")
+        choice.tag = sender.tag
+        choice.target = self
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
+    }
+
+    @objc func chose(_ choice: NSMenuItem) {
+        record("chosen \(choice.tag)\n")
+    }
+
+    private func record(_ text: String) {
         if let handle = try? FileHandle(forWritingTo: events) {
             _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(record.utf8))
+            try? handle.write(contentsOf: Data(text.utf8))
             try? handle.close()
         }
     }

@@ -205,8 +205,10 @@ struct MenuEntry: Identifiable {
         guard hitRole == kAXMenuBarItemRole else { return .roleMismatch }
         guard let hitBounds else { return .boundsMismatch }
         if !framesMatchTarget(hitBounds: hitBounds, targetFrame: targetFrame, point: point) {
-            // 27.3 上分组宽 38 pt 时，命中代理可能是里面 24 pt 的按钮。再向原按钮核对实时边界。
-            guard hitBounds.contains(point), targetFrame.contains(hitBounds),
+            // macOS 27.3 的 38×30 分组内，按钮可能是 24×24，也可能是上下各伸出 2 点的 24×34。
+            // 只允许原按钮的实时边界完全匹配，水平方向仍须落在同一分组内。
+            guard hitBounds.contains(point), targetFrame.contains(point),
+                  targetFrame.insetBy(dx: 0, dy: -2).contains(hitBounds),
                   abs(hitBounds.midX - targetFrame.midX) <= 1,
                   abs(hitBounds.midY - targetFrame.midY) <= 1,
                   itemFrame() == hitBounds else { return .boundsMismatch }

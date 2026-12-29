@@ -343,8 +343,15 @@ enum MenuClick {
         for event in [down, up] {
             event.flags = intent.flags
             event.setIntegerValueField(.mouseEventClickState, value: 1)
-            event.post(tap: .cghidEventTap)
         }
+        down.post(tap: .cghidEventTap)
+        if right {
+            // 有些状态项在处理按下事件时查询实时按键。连续投递会让它只读到松开的状态。
+            // 即使等待期间取消，也要送出已配对的松开事件。
+            try? await Task.sleep(for: .milliseconds(55))
+            up.timestamp = DispatchTime.now().uptimeNanoseconds
+        }
+        up.post(tap: .cghidEventTap)
         try? await Task.sleep(for: .milliseconds(65))
         if let pointer, let current = CGEvent(source: nil)?.location,
            abs(current.x - point.x) < 3, abs(current.y - point.y) < 3 { CGWarpMouseCursorPosition(pointer) }

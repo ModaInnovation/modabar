@@ -385,8 +385,8 @@ final class ClickPipeline {
                 if let selected { host.quick.record(selected) }
                 return
             }
-            // 系统没有放出图标时改为打开应用。读数模块属于后台进程，没有可打开的窗口。
-            if let entry, entry.omitted, selected == nil, entry.reading == nil,
+            // 只有左键才可退回到打开应用。右键需要原图标的上下文菜单。
+            if !intent.right, let entry, entry.omitted, selected == nil, entry.reading == nil,
                let app = NSRunningApplication(processIdentifier: entry.pid), let url = AppOwner.url(of: app) ?? app.bundleURL {
                 host.collapse()
                 _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())

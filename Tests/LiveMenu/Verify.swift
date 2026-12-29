@@ -63,6 +63,23 @@ func click(_ item: AXUIElement, in pid: pid_t, right: Bool, control: Bool) throw
     }
 }
 
+// 只选择测试进程弹出的单项原生菜单。窗口中心命中后，点击前再核对归属和标题。
+func menuChoice(in pid: pid_t, target: Int) -> AXUIElement? {
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == pid {
+        guard let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds), !frame.isEmpty else { continue }
+        var hit: AXUIElement?
+        var owner: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(frame.midX), Float(frame.midY), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid,
+              read(hit, kAXRoleAttribute) as? String == kAXMenuItemRole,
+              label(hit) == "MBTestChoice \(target)" else { continue }
+        return hit
+    }
+    return nil
+}
+
 func verify() throws {
     let count = Int(CommandLine.arguments.dropFirst().first ?? "8") ?? 0
     try require(count >= 6 && AXIsProcessTrusted(), "请在已授权辅助功能的终端运行，至少测试 6 次。")
@@ -103,7 +120,10 @@ func verify() throws {
     func otherButtons(in node: AXUIElement) -> [String] {
         if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
             let title = label(node)
-            return title.isEmpty || title.contains("BarFixture") ? [] : [title]
+            guard !title.isEmpty, !title.contains("BarFixture") else { return [] }
+            // 溢出项目重新露出时，名称会从应用名变成具体模块名。用稳定标识核对次序。
+            let key = read(node, kAXIdentifierAttribute) as? String ?? ""
+            return [key.isEmpty ? title : key]
         }
         return children(node).flatMap { otherButtons(in: $0) }
     }
@@ -190,6 +210,15 @@ func verify() throws {
         expected += String(target) + (right || control ? " R 0\n" : " L 0\n")
         try wait("第 \(index + 1) 次没有收到事件") { received().count >= expected.count }
         try require(received() == expected, "第 \(index + 1) 次错投或重复投递。")
+        if right || control {
+            let owner = fixture.processIdentifier
+            try wait("原应用的右键菜单没有弹出") { menuChoice(in: owner, target: target) != nil }
+            Thread.sleep(forTimeInterval: 0.75)
+            guard let choice = menuChoice(in: owner, target: target) else { throw CheckError.failed("右键菜单提前关闭") }
+            try click(choice, in: owner, right: false, control: false)
+            expected += "chosen \(target)\n"
+            try wait("右键菜单项未执行") { received() == expected }
+        }
         try wait("操作后未归位") { drawer() == nil && folded() }
     }
     try require(received() == expected, "收起时发生重复投递。")
