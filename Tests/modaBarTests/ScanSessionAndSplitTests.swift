@@ -35,6 +35,25 @@ struct ScanSessionAndSplitTests {
         return try #require(MenuArtwork(pixels: pixels, size: CGSize(width: 24, height: 24)))
     }
 
+    @Test func partialScansCanLocateAnIconButCannotReplaceTheLayout() {
+        let collector = MenuScanCollector()
+        collector.setChannel(.menuBarAgent)
+        let icon = entry("app/visible")
+        collector.recordUnresolvedOwner(42, bundle: "other")
+        let partial = ScanSession.Result(entries: [icon], stats: collector.finish(entries: [icon]))
+        #expect(partial.entries.map(\.id) == [icon.id])
+        #expect(partial.layoutEntries == nil)
+        #expect(partial.stats?.canConfirmLayout(isModern: false) == false)
+
+        collector.resetForFallback(channel: .applicationFallback)
+        let fallback = collector.finish(entries: [icon])
+        #expect(fallback.canConfirmLayout(isModern: true) == false)
+        #expect(fallback.canConfirmLayout(isModern: false))
+        collector.setChannel(.menuBarAgent)
+        let complete = ScanSession.Result(entries: [icon], stats: collector.finish(entries: [icon]))
+        #expect(complete.layoutEntries?.map(\.id) == [icon.id])
+    }
+
     @Test func scanSessionReusesResultsInsideCycleAndInvalidatesOnForceOrScreenChange() async {
         let session = ScanSession()
         session.resetForTesting()

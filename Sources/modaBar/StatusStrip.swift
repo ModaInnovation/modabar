@@ -23,6 +23,107 @@ struct StatusStripDragSnapshot: Equatable {
 struct StripSplitMeasurement: Equatable {
     let markerX: CGFloat
     let anchorX: CGFloat
+
+    func trappedItems(in entries: [MenuEntry]) -> [MenuEntry] {
+        entries.filter {
+            !$0.isOverflow && !$0.omitted && !$0.frame.isEmpty
+                && $0.frame.midX > markerX + 1 && $0.frame.midX < anchorX - 1
+        }
+    }
+
+    // 旧系统在副屏展开时，NSStatusItem 窗口仍可属于主屏。图标只能与投影到本屏的边界比较。
+    func legacyPlacement(in entries: [MenuEntry], hasGap: Bool) -> StripPlacement {
+        hasGap || !trappedItems(in: entries).isEmpty ? .split(.drawer, anchorX) : .aligned
+    }
+}
+
+enum DividerGroup: String {
+    case drawer, hidden
+}
+
+enum StripPlacement: Equatable {
+    case aligned
+    case unstable
+    case split(DividerGroup, CGFloat)
+}
+
+// 分隔项向同一条边界靠拢，先移内侧，再移外侧。每步都只跨过图标，不交换分隔项的次序。
+struct DividerMove: Equatable {
+    let index: Int
+    let destinationX: CGFloat
+    let expectedMinX: CGFloat
+
+    // 夹在分隔项之间的图标，以已确认的分区决定放在哪一侧。最左侧为始终隐藏区。
+    static func boundary(for group: DividerGroup, frames: [CGRect], entries: [MenuEntry],
+                         layout: IconLayout, marker: CGRect, restoring: Bool = false) -> CGFloat? {
+        guard let first = frames.min(by: { $0.minX < $1.minX }),
+              let last = frames.max(by: { $0.maxX < $1.maxX }) else { return nil }
+        let between = entries.filter { $0.frame.midX > first.midX && $0.frame.midX < last.midX }
+        if group == .hidden, restoring || !between.isEmpty {
+            // 换屏后整组分隔也可能错位。只有现场仍是连续的两区时才整体平移，保留手动混排。
+            // AX 读数在 @2x 屏上可能比窗口边界多半个点。
+            let left = entries.filter { $0.frame.maxX <= marker.minX + 1 }
+            let hidden = left.filter { layout.section(of: $0.key) == .hidden }
+            let drawer = left.filter { layout.section(of: $0.key) == .drawer }
+            let start = drawer.map(\.frame.minX).min() ?? marker.minX
+            if hidden.count + drawer.count == left.count,
+               let end = hidden.map(\.frame.maxX).max(), end <= start + 1 {
+                if end > last.maxX + 5 { return min(end, start) }
+                if !drawer.isEmpty && start < first.minX - 5 { return start }
+            }
+        }
+        if group == .hidden, first.minX >= marker.minX {
+            // 整组越过收纳区时，把分隔放回已保存的收纳项左侧，避免逐个挪动第三方图标。
+            let drawer = entries.filter { $0.frame.maxX <= marker.minX + 1 && layout.section(of: $0.key) == .drawer }
+            return drawer.map(\.frame.minX).min() ?? marker.minX
+        }
+        guard frames.count > 1 else { return nil }
+        let upper = group == .hidden ? min(last.minX, marker.minX) : last.minX
+        let gap = last.maxX - first.minX - frames.reduce(0) { $0 + $1.width }
+        guard !between.isEmpty || gap > max(14, CGFloat(frames.count - 1) * 5)
+                || last.maxX > marker.minX && group == .hidden else { return nil }
+        let right = between.filter {
+            let section = layout.section(of: $0.key) ?? $0.section
+            return group == .hidden ? section != .hidden : section == .visible
+        }
+        if !right.isEmpty && right.count == between.count { return min(first.maxX, upper) }
+        return min(right.map(\.frame.minX).min() ?? upper, upper)
+    }
+
+    static func plan(frames: [CGRect], boundary: CGFloat, region: CGRect, group: DividerGroup = .drawer) -> [DividerMove] {
+        guard boundary.isFinite, let first = frames.first,
+              frames.allSatisfy({ !$0.isEmpty && $0.width < 80 && abs($0.midY - first.midY) < 3
+                  && $0.minX >= region.minX && $0.maxX <= region.maxX
+                  && region.contains(CGPoint(x: $0.midX, y: $0.midY))
+                  && ($0.maxX <= boundary + 1 || $0.minX >= boundary - 1) }),
+              let order = StatusStrip.rightToLeft(frames),
+              let right = order.first, group == .hidden || boundary <= frames[right].minX + 1,
+              region.contains(CGPoint(x: boundary, y: first.midY)) else { return [] }
+        var moves: [DividerMove] = []
+        var edge = boundary
+        for index in order where frames[index].midX < boundary {
+            let frame = frames[index]
+            if edge - frame.maxX > 5 {
+                edge -= frame.width
+                moves.append(DividerMove(index: index, destinationX: edge + frame.width - 2, expectedMinX: edge))
+            } else {
+                edge = frame.minX
+            }
+        }
+        edge = boundary
+        for index in order.reversed() where frames[index].midX >= boundary {
+            let frame = frames[index]
+            if frame.minX - edge > 5 {
+                moves.append(DividerMove(index: index, destinationX: edge + 2, expectedMinX: edge))
+                edge += frame.width
+            } else {
+                edge = frame.maxX
+            }
+        }
+        guard moves.allSatisfy({ $0.expectedMinX >= region.minX
+            && $0.expectedMinX + frames[$0.index].width <= region.maxX }) else { return [] }
+        return moves
+    }
 }
 
 struct RecompactGuard: Equatable {
@@ -57,6 +158,7 @@ final class StatusStrip: NSObject {
     private var hiddenPrepared = false
     private var defaultHighlightsBy: NSCell.StyleMask?
     private var recompactGuard = RecompactGuard()
+    private(set) var isAligning = false
     private var retiredNames = Set<String>()
     private(set) var lastObservedTrappedCount = 0
     private(set) var lastObservedSplit = false
@@ -83,11 +185,13 @@ final class StatusStrip: NSObject {
             for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
                 center.addObserver(self, selector: #selector(anchorChanged(_:)), name: name, object: window)
             }
+            resumeAnchorRead()
         }
     }
     private(set) var marker: NSStatusItem?
     var onClick: ((NSEvent?) -> Void)?
     var onMenuGeometryChanged: (() -> Void)?
+    private var pendingAnchorRead: (() -> Void)?
 
     override init() {
         super.init()
@@ -129,6 +233,7 @@ final class StatusStrip: NSObject {
         let previousVisibility = StatusStripVisibility(folded: folded, showingAll: showingAll)
         let next = DividerPlan(displays: displays, modern: Self.isModern)
         guard next != plan || self.displays != displays else { return }
+        recompactGuard.reset()
         self.displays = displays
         menuEnds.removeAll()
         if next == plan {
@@ -389,6 +494,7 @@ final class StatusStrip: NSObject {
     }
 
     func remove() {
+        pendingAnchorRead = nil
         for item in items + hiddenItems { NSStatusBar.system.removeStatusItem(item) }
         items.removeAll()
         hiddenItems.removeAll()
@@ -409,6 +515,40 @@ final class StatusStrip: NSObject {
     func recordObservedSplit(trappedCount: Int, split: Bool) {
         lastObservedTrappedCount = trappedCount
         lastObservedSplit = split
+        if !split { recompactGuard.reset() }
+    }
+
+    func observeSplit(_ bounds: StripSplitMeasurement, entries: [MenuEntry], layout: IconLayout,
+                      restoring: Bool = false) -> StripPlacement {
+        guard let markerFrame, let main = measurableFrames(.drawer) else { return .unstable }
+        let trapped = bounds.trappedItems(in: entries)
+        if !Self.isModern {
+            let placement = bounds.legacyPlacement(in: entries, hasGap: hasTrappedGap())
+            recordObservedSplit(trappedCount: trapped.count, split: placement != .aligned)
+            return placement
+        }
+        let hidden: [CGRect]
+        if showingAll && !hiddenItems.isEmpty {
+            guard let frames = measurableFrames(.hidden) else { return .unstable }
+            hidden = frames
+        } else {
+            hidden = []
+        }
+        // 展开和换屏时，AX 分组与窗口可能分别属于前后两帧。重叠的读数不能用于排序。
+        let frames = main + hidden
+        guard Self.rightToLeft(frames) != nil,
+              !entries.contains(where: { item in
+                  frames.contains { min($0.maxX, item.frame.maxX) - max($0.minX, item.frame.minX) > 1 }
+              }) else { return .unstable }
+        for (group, frames) in [(DividerGroup.hidden, hidden), (.drawer, main)] {
+            if let edge = DividerMove.boundary(for: group, frames: frames, entries: entries, layout: layout,
+                                               marker: markerFrame, restoring: restoring) {
+                recordObservedSplit(trappedCount: trapped.count, split: true)
+                return .split(group, edge)
+            }
+        }
+        recordObservedSplit(trappedCount: 0, split: false)
+        return .aligned
     }
 
     func resetRecompactGuard() {
@@ -503,47 +643,38 @@ final class StatusStrip: NSObject {
         return anchor.minX - marker.maxX > fillerWidth + tolerance
     }
 
-    private func measurableExpandedFrames() -> (frames: [CGRect], shown: [Bool], anchorIndex: Int, markerIndex: Int)? {
-        guard !folded, items.count >= 2,
-              let anchorIndex = items.firstIndex(where: { $0 === anchor }),
-              let markerIndex = items.firstIndex(where: { $0 === marker }),
-              anchorIndex != markerIndex else { return nil }
+    private func measurableFrames(_ group: DividerGroup) -> [CGRect]? {
+        let buttons = group == .drawer ? items : hiddenItems
+        guard !folded, !buttons.isEmpty, let screen = anchor?.button?.window?.screen,
+              let anchorFrame, let markerFrame, markerFrame.maxX <= anchorFrame.minX + 1 else { return nil }
         var frames: [CGRect] = []
-        var shown: [Bool] = []
-        var firstScreen: NSScreen?
-        for item in items {
-            guard let window = item.button?.window,
-                  let screen = window.screen,
-                  !window.frame.isEmpty,
-                  window.frame.width < 80 else { return nil }
-            if let firstScreen {
-                guard screen === firstScreen else { return nil }
-            } else {
-                firstScreen = screen
-            }
-            let isShown = !Self.isModern || window.occlusionState.contains(.visible)
-            guard isShown else { return nil }
+        for item in buttons {
+            guard let window = item.button?.window, window.screen === screen,
+                  !window.frame.isEmpty, window.frame.width < 80, abs(window.frame.midY - anchorFrame.midY) < 3,
+                  !Self.isModern || window.occlusionState.contains(.visible) else { return nil }
             frames.append(window.frame)
-            shown.append(isShown)
         }
-        guard let first = frames.first,
-              frames.allSatisfy({ abs($0.midY - first.midY) < 3 }),
-              frames[markerIndex].maxX <= frames[anchorIndex].minX + 1 else { return nil }
-        return (frames, shown, anchorIndex, markerIndex)
+        guard Self.rightToLeft(frames) != nil else { return nil }
+        return frames
     }
 
     func hasValidGeometryForSplitCheck() -> Bool {
-        measurableExpandedFrames() != nil
+        measurableFrames(.drawer) != nil
+    }
+
+    func hasMoveBoundaries(needsHidden: Bool) -> Bool {
+        guard let markerFrame, hasValidGeometryForSplitCheck(), !hasTrappedGap() else { return false }
+        guard needsHidden else { return true }
+        guard let hidden = measurableFrames(.hidden) else { return false }
+        return hidden.allSatisfy { $0.maxX <= markerFrame.minX + 1 }
+            && DividerMove.boundary(for: .hidden, frames: hidden, entries: [], layout: IconLayout(), marker: markerFrame) == nil
     }
 
     func hasTrappedGap() -> Bool {
-        guard let measured = measurableExpandedFrames() else { return false }
-        return Self.hasTrappedGap(
-            frames: measured.frames,
-            anchorIndex: measured.anchorIndex,
-            markerIndex: measured.markerIndex,
-            shown: measured.shown
-        )
+        guard let frames = measurableFrames(.drawer),
+              let right = items.firstIndex(where: { $0 === anchor }),
+              let left = items.firstIndex(where: { $0 === marker }) else { return false }
+        return Self.hasTrappedGap(frames: frames, anchorIndex: right, markerIndex: left)
     }
 
     nonisolated static func validatedSplitBoundaries(
@@ -585,10 +716,7 @@ final class StatusStrip: NSObject {
 
     nonisolated static func trappedItemCount(entries: [MenuEntry], markerX: CGFloat?, anchorX: CGFloat?) -> Int {
         guard let markerX, let anchorX, markerX < anchorX else { return 0 }
-        return entries.filter { entry in
-            !entry.isOverflow && !entry.omitted && !entry.frame.isEmpty
-                && entry.frame.midX > markerX + 1 && entry.frame.midX < anchorX - 1
-        }.count
+        return StripSplitMeasurement(markerX: markerX, anchorX: anchorX).trappedItems(in: entries).count
     }
 
     nonisolated static func recompactedPositions(
@@ -652,21 +780,63 @@ final class StatusStrip: NSObject {
         return fallbackBase
     }
 
-    @discardableResult
-    func recompactIfNeeded(
-        around reference: RecompactReference,
-        displays: [Display],
-        now: TimeInterval,
-        preDrag: StatusStripDragSnapshot? = nil,
-        bypassGuard: Bool = false,
-        defaults: UserDefaults = .standard
-    ) -> Bool {
-        if !bypassGuard, !recompactGuard.canAttempt(now: now) { return false }
-        return recompact(around: reference, displays: displays, preDrag: preDrag, defaults: defaults)
+    // MenuBarAgent 会在应用重启后沿用系统排序。只移动自己的按钮，逐步按实际窗口回读确认。
+    func align(_ group: DividerGroup, at boundary: CGFloat, displays: [Display], source: String) async -> Bool {
+        if !Self.isModern {
+            guard group == .drawer, recompactGuard.canAttempt(now: ProcessInfo.processInfo.systemUptime) else { return false }
+            return recreateFromPreferredPositions(around: .anchor, displays: displays)
+        }
+        guard !isAligning, MenuDrag.canBegin, MenuAccess.current() == .full,
+              let top = displays.first?.frame.maxY, var frames = measurableFrames(group),
+              let display = displays.first(where: { $0.menuRegion.intersects(frames[0]) }) else { return false }
+        let region = display.statusRegion(primaryTop: top)
+        let buttons = group == .drawer ? items : hiddenItems
+        let quartzFrames = frames.map { CGRect(x: $0.minX, y: top - $0.maxY, width: $0.width, height: $0.height) }
+        let moves = DividerMove.plan(frames: quartzFrames, boundary: boundary, region: region, group: group)
+        guard !moves.isEmpty, recompactGuard.canAttempt(now: ProcessInfo.processInfo.systemUptime) else { return false }
+        isAligning = true
+        var completed = 0
+        var confirmed = false
+        defer {
+            isAligning = false
+            ScanSession.shared.invalidate(.geometryChanged)
+            DiagnosticsCenter.shared.log(category: "strip", event: "strip_alignment", fields: [
+                "source": source, "trappedCount": String(lastObservedTrappedCount),
+                "group": group.rawValue, "planned": String(moves.count), "completed": String(completed),
+                "confirmed": String(confirmed),
+            ])
+        }
+        for move in moves {
+            guard !Task.isCancelled, frames == measurableFrames(group),
+                  let name = buttons[move.index].autosaveName,
+                  let window = buttons[move.index].button?.window else { return false }
+            let frame = frames[move.index]
+            let start = CGPoint(x: frame.midX, y: top - frame.midY)
+            let end = CGPoint(x: move.destinationX, y: start.y)
+            guard region.contains(end) else { return false }
+            await MenuDrag.moveDivider(named: name, from: start, to: end, expectedMinX: move.expectedMinX, window: window) {
+                self.measurableFrames(group) == frames && Display.current() == displays
+            }
+            // 系统能先完成排序，再通知本进程的按钮窗口。只用松开后稳定的实际位置确认此步。
+            frames[move.index].origin.x = move.expectedMinX
+            guard let observed = await InteractionEngine.waitUntilStable(timeout: .milliseconds(650), read: { () -> [CGRect]? in
+                guard let current = self.measurableFrames(group), current.count == frames.count,
+                      zip(current, frames).allSatisfy({ abs($0.minX - $1.minX) <= 2 && $0.size == $1.size
+                          && $0.minY == $1.minY }) else { return nil }
+                return current
+            }), observed == measurableFrames(group), Display.current() == displays else { return false }
+            frames = observed
+            completed += 1
+        }
+        syncOrder()
+        guard let current = measurableFrames(group), let markerFrame else { return false }
+        confirmed = DividerMove.boundary(for: group, frames: current, entries: [], layout: IconLayout(), marker: markerFrame) == nil
+        if confirmed { recompactGuard.reset() }
+        return confirmed
     }
 
-    @discardableResult
-    func recompact(
+    // 旧版 AppKit 使用原有的放置提示。27 上仅供基础模式在手动拖动后使用。
+    func recreateFromPreferredPositions(
         around reference: RecompactReference,
         displays: [Display],
         preDrag: StatusStripDragSnapshot? = nil,
@@ -751,8 +921,6 @@ final class StatusStrip: NSObject {
         orderedDividers = Array(nextItems.dropFirst())
         self.anchor = nextItems.first { $0.autosaveName == newAnchorName }
         self.marker = nextItems.first { $0.autosaveName == newMarkerName }
-        lastObservedSplit = false
-        lastObservedTrappedCount = 0
         draw()
         return true
     }
@@ -787,7 +955,7 @@ final class StatusStrip: NSObject {
 
     // 空间不足时，27 会把状态项叠在溢出按钮下，坐标不再反映真实次序。此时沿用已有的入口，否则收起后入口会被加宽的分隔项挤掉。
     // 27 也不更新没放出来的状态项的坐标。唤醒或换屏后旧坐标可能落在入口右侧，同样不能采信。
-    static func rightToLeft(_ frames: [CGRect], shown: [Bool] = []) -> [Int]? {
+    nonisolated static func rightToLeft(_ frames: [CGRect], shown: [Bool] = []) -> [Int]? {
         guard shown.allSatisfy({ $0 }) else { return nil }
         let order = frames.indices.sorted { frames[$0].midX > frames[$1].midX }
         guard zip(order, order.dropFirst()).allSatisfy({ frames[$0].minX >= frames[$1].maxX - 1 }) else { return nil }
@@ -805,20 +973,36 @@ final class StatusStrip: NSObject {
 
     func refreshLanguage() { draw() }
 
+    // 首次授权或切换屏幕时，窗口可能已创建但尚未进入任何菜单栏。
+    func whenAnchorVisible(_ read: @escaping () -> Void) {
+        pendingAnchorRead = read
+        resumeAnchorRead()
+    }
+
+    private func resumeAnchorRead() {
+        guard let read = pendingAnchorRead, let window = anchor?.button?.window,
+              window.occlusionState.contains(.visible),
+              displays.contains(where: { $0.menuRegion.intersects(window.frame) }) else { return }
+        pendingAnchorRead = nil
+        Task { @MainActor in read() }
+    }
+
     @objc private func anchorChanged(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === anchor?.button?.window else { return }
         // 同一个应用在两屏之间切换时不会再次激活，菜单坐标却已换屏。
         if notification.name == NSWindow.didChangeScreenNotification { onMenuGeometryChanged?() }
         guard window.occlusionState.contains(.visible) else { return }
+        resumeAnchorRead()
         applyFoldedLengths()
     }
 
     @objc private func visibilityChanged(_ notification: Notification) {
-        guard folded, let plan, let window = notification.object as? NSWindow,
-              window.occlusionState.contains(.visible) else { return }
+        guard let window = notification.object as? NSWindow, window.occlusionState.contains(.visible) else { return }
         if window === anchor?.button?.window {
-            applyFoldedLengths()
-        } else if orderedDividers.prefix(2).contains(where: { $0.button?.window === window && $0.length >= plan.length }) {
+            resumeAnchorRead()
+            if folded { applyFoldedLengths() }
+        } else if folded, let plan,
+                  orderedDividers.prefix(2).contains(where: { $0.button?.window === window && $0.length >= plan.length }) {
             // 同一应用切换文档也可能缩短菜单。大段重新露出时复用已有的防抖测量。
             onMenuGeometryChanged?()
         }
@@ -893,7 +1077,7 @@ final class StatusStrip: NSObject {
                 defaultHighlightsBy: defaultHighlightsBy
             )
             if folded {
-                title = tr("展开收纳区")
+                title = tr("分隔点")
                 button.image = nil
                 button.toolTip = nil
             } else {

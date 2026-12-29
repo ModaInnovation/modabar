@@ -294,7 +294,6 @@
 "鼠标停在箭头或刘海附近时自动展开第二菜单栏。" = "Automatically show the Second Menu Bar when hovering near the arrow or notch.";
 "点击「开始使用」后将为你收起图标，并在已授权时演示展开第二菜单栏。" = "Click Get Started to tuck your icons away and preview the Second Menu Bar if authorized.";
 "当前正在整理或未授权，请稍后重试。" = "Organizing is in progress or access is missing. Try again shortly.";
-"无法读取菜单栏，请展开系统菜单栏后重试。" = "Couldn’t read the menu bar. Show the menu bar and try again.";
 "这个图标位置固定或已移动，无法调整分区。" = "This icon is fixed or has moved and can’t be reassigned.";
 "已移至%@" = "Moved to %@";
 
@@ -304,13 +303,14 @@
 "外观与默认位置" = "Appearance & Placement";
 "直接编排真实菜单栏图标" = "Organize your real menu bar icons";
 "授权「菜单栏访问权限」后，可在这里拖动图标调整常驻区、收纳区和始终隐藏。" = "Grant Menu Bar Access to drag icons between Always Visible, Hidden, and Always Hidden.";
-"拖动排序或换区，停手后自动同步" = "Drag to rearrange. Changes sync automatically.";
+"拖动排序或换区，完成后点「应用布局」" = "Drag to rearrange, then click Apply Layout.";
 "屏幕空间不足，macOS 没有放出这个图标，只能在收纳区内排序" = "macOS has no room to show this icon, so it can only be reordered within its section.";
 "菜单栏放不下「始终隐藏」区的分隔线，暂时不能移到那里。可先退出几个菜单栏 App 再试。" = "The menu bar has no room for the Always Hidden divider, so icons can’t be moved there right now. Quit a few menu bar apps and try again.";
 "屏幕空间不足，macOS 没有放出这个图标，暂时不能换区。" = "macOS has no room to show this icon, so it can’t change sections right now.";
+"菜单栏空间不足，部分图标仍被遮挡。请腾出空间后重试。" = "Some icons are still hidden. Free up space in the menu bar and try again.";
 "正在读取菜单栏图标…" = "Reading menu bar icons…";
 "撤销" = "Undo";
-"撤销修改" = "Revert Changes";
+"放弃未应用项" = "Discard Pending";
 "放弃" = "Discard";
 "应用布局" = "Apply Layout";
 "重试" = "Retry";
@@ -318,7 +318,10 @@
 "重新扫描图标" = "Rescan Icons";
 "待同步 %ld 项布局更改" = "%ld pending layout changes";
 "正在同步布局（%ld / %ld）…" = "Syncing layout (%ld / %ld)…";
-"无法确认位置，请重试或撤销。" = "Couldn’t confirm the position. Retry or revert.";
+"无法确认位置，已保留待应用的修改。" = "Couldn’t confirm the position. Pending changes are still available.";
+"部分图标暂时不可用，请在图标恢复后重试。" = "Some icons are unavailable. Retry when they return.";
+"请打开「%@」，并在「系统设置 → 菜单栏」中允许它显示后重试。" = "Open %@ and allow it in System Settings → Menu Bar, then retry.";
+"屏幕布局已改变，请重试以继续应用。" = "The display layout changed. Retry to apply the remaining changes.";
 "暂时无法读取图标，请展开系统菜单栏后重试。" = "Couldn’t read icons. Show the menu bar and retry.";
 "无法定位当前屏幕的菜单栏分隔线，请稍候或将窗口移至主屏后重试。" = "Couldn’t locate the menu bar divider on this display. Wait a moment or move Settings to the main display and retry.";
 "右键调整顺序或取消收藏" = "Right-click to reorder or remove from Favorites";

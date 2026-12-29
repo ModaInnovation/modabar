@@ -1,4 +1,5 @@
 import AppKit
+@testable import modaBar
 
 // 使用屏幕外的真实 AppKit 面板，不向用户应用发送压力测试事件。
 @main

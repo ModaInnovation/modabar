@@ -53,7 +53,8 @@ final class ClickPipeline {
 
         guard host.conflict == nil else { return }
         host.launching?.cancel()
-        if host.organizer.busy || host.organizer.batchQueue.isDirty { host.organizer.discardAndCancel() }
+        guard !host.organizer.isSyncing else { return }
+        if host.organizer.busy { host.organizer.cancel() }
         let manualHiddenContext = host.captureManualHiddenContext()
         host.transition(to: .inline(display))
         host.clearIndicators()
@@ -86,9 +87,8 @@ final class ClickPipeline {
 
         guard host.conflict == nil else { return }
         host.launching?.cancel()
-        if host.organizer.busy || host.organizer.batchQueue.isDirty || host.organizer.batchQueue.canUndoLocally {
-            host.organizer.discardAndCancel()
-        }
+        guard !host.organizer.isSyncing else { return }
+        if host.organizer.busy { host.organizer.cancel() }
         let manualHiddenContext = deferFoldForManualHidden ? host.captureManualHiddenContext() : nil
         host.transition(to: .folded)
         host.hoverTracker.suppress(host.currentHoverTarget())
@@ -140,16 +140,7 @@ final class ClickPipeline {
         guard let primary = host.displays.first, !Task.isCancelled else { return nil }
         guard host.accessProvider() == .full else { host.refreshAccess(); return nil }
         host.strip.setFolded(false, revealHidden: all)
-        // Condition-poll until marker AXFrame stabilizes instead of fixed sleep + loop.
-        _ = await InteractionEngine.waitUntilStable(
-            timeout: .milliseconds(retry ? 280 : 220),
-            pollInterval: .milliseconds(25),
-            initialDelay: .milliseconds(45),
-            requiredMatches: 2
-        ) { [weak host] () -> CGRect? in
-            guard let host, let frame = host.strip.markerFrame, frame.width < 80 else { return nil }
-            return frame
-        }
+        await host.organizer.waitForBarStabilization(timeout: .milliseconds(retry ? 280 : 220))
         guard !Task.isCancelled else { return nil }
         host.strip.syncOrder()
         let region = display.quartzBar(primaryTop: primary.frame.maxY)
@@ -177,10 +168,8 @@ final class ClickPipeline {
            prior.contains(where: \.showsInDrawer) || !host.organizer.layout.keys(in: .drawer).isEmpty {
             return await clickTargets(on: display, retry: true, all: all)
         }
-        if !result.contains(where: \.isOverflow) {
-            host.migrateLinks(result)
-            host.repository.update(entries: resolved, includesHidden: all)
-        }
+        // 点击时只展开目标所在的区域。即使命中目标，其他图标的分区也可能不完整。
+        // 布局和快捷方式由整理页或面板的完整读取更新。
         return (resolved, region)
     }
 
@@ -188,7 +177,7 @@ final class ClickPipeline {
                                 shortcutKey: String? = nil, on screen: Display? = nil) {
         guard let host else { return }
 
-        guard let display = screen ?? host.panelDisplay, let primary = host.displays.first,
+        guard !host.organizer.isSyncing, let display = screen ?? host.panelDisplay, let primary = host.displays.first,
               screen != nil || host.floatingBar.isVisible else { return }
         let fromFloatingBar = screen == nil && host.floatingBar.isVisible
         let region = display.quartzBar(primaryTop: primary.frame.maxY)
@@ -252,11 +241,11 @@ final class ClickPipeline {
             var overflowWasExpanded = false
             var axFallbackState = "skipped"
             if !sent {
+                var revealAll = fromSearch || shortcutKey != nil || entry?.alwaysHidden == true
                 for attempt in 0..<3 {
                     guard !Task.isCancelled else { return }
                     attemptsRun = attempt + 1
-                    guard let result = await self.clickTargets(on: display, retry: attempt > 0,
-                                                             all: fromSearch || shortcutKey != nil || entry?.alwaysHidden == true) else {
+                    guard let result = await self.clickTargets(on: display, retry: attempt > 0, all: revealAll) else {
                         lastFailureReason = "clickTargetsEmpty"
                         continue
                     }
@@ -308,6 +297,11 @@ final class ClickPipeline {
                         break
                     }
                     guard let target = match else {
+                        // 隐藏分隔之间夹着新图标时，局部展开会漏读它，或把它归到始终隐藏区。
+                        // 下一轮按刷新面板时的完整范围核对，仍要求进程、标识和分区匹配。
+                        if entry?.section == .drawer, host.strip.hasExpandedHiddenDivider {
+                            revealAll = true
+                        }
                         lastFailureReason = "drawerTargetNil"
                         continue
                     }

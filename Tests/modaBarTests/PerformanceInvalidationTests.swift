@@ -34,7 +34,6 @@ struct PerformanceInvalidationTests {
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
-            batchSyncDelay: .seconds(10),
             unseenOmittedProvider: { _, _, _ in [] },
             runningBundlePIDsProvider: {
                 lookups += 1
@@ -66,7 +65,6 @@ struct PerformanceInvalidationTests {
         let organizer = MenuOrganizer(
             preferences: PreferencesStore(defaults: defaults, screenCaptureAvailable: { false }),
             defaults: defaults,
-            batchSyncDelay: .seconds(10),
             unseenOmittedProvider: { _, _, _ in [] },
             runningBundlePIDsProvider: {
                 lookups += 1

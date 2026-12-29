@@ -64,6 +64,11 @@ final class ScanSession {
     struct Result {
         var entries: [MenuEntry]
         var stats: MenuScanStats?
+
+        var layoutEntries: [MenuEntry]? {
+            guard stats?.canConfirmLayout(isModern: StatusStrip.isModern) == true else { return nil }
+            return entries
+        }
     }
 
     typealias EntriesScanner = (

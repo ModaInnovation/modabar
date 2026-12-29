@@ -362,6 +362,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
         }
         floatingBar.model.iconStyle = preferences.iconStyle
+        organizer.$syncState.removeDuplicates().dropFirst()
+            .filter { $0 == .idle }
+            .sink { [weak self] _ in self?.scheduleProcessCheck() }
+            .store(in: &cancellables)
         organizer.didChangeArtwork = { [weak self] in
             guard let self else { return }
             self.floatingBar.model.iconStyle = self.preferences.iconStyle
@@ -424,7 +428,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         NotificationCenter.default.addObserver(self, selector: #selector(refreshLanguage),
             name: AppLocale.changed, object: AppLocale.shared)
         dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-            guard let self else { return }
+            guard let self, !MenuDrag.isPosting,
+                  event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) else { return }
             let location = NSEvent.mouseLocation
             if event.type == .leftMouseDown {
                 self.commandDragTask?.cancel()
@@ -454,7 +459,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             ) else { return }
             self.scheduleCommandDrag { [weak self] in
                 guard let self else { return }
-                switch Self.commandMouseUpAction(
+                let action = Self.commandMouseUpAction(
                     conflict: self.conflict,
                     page: self.page,
                     access: self.access,
@@ -464,22 +469,21 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     settingsOnActiveSpace: self.settings?.isOnActiveSpace == true,
                     stripFolded: self.strip.folded,
                     presentation: self.presentation
-                ) {
+                )
+                guard action != .ignore else { return }
+                self.strip.syncOrder()
+                await self.recompactAfterCommandDrag(preDrag: preDrag)
+                guard !Task.isCancelled else { return }
+                switch action {
                 case .ignore:
                     return
                 case .syncOrderOnly:
-                    self.strip.syncOrder()
-                    self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
                     if let context = self.captureManualHiddenContext() {
                         self.runManualHiddenCheck(context: context)
                     }
                 case .refreshOrganizerAdopt:
-                    self.strip.syncOrder()
-                    self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
                     self.organizer.refresh(adopt: true)
                 case .evaluateInlineSpace:
-                    self.strip.syncOrder()
-                    self.recompactAfterCommandDragIfNeeded(preDrag: preDrag)
                     if let display = self.inlineDisplay {
                         self.evaluateSpace(on: display, refresh: true)
                     }
@@ -499,7 +503,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 "inApplications": String(DiagnosticRedactor.isInApplications()),
             ]
         )
-        if conflict == nil { startStrip() }
+        if conflict == nil { startStrip(openingSettings: launch == .interactive && onboardingStore.isCompleted) }
         if conflict != nil {
             showSettings()
         } else if !onboardingStore.isCompleted {
@@ -613,10 +617,16 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
         guard !launched.isEmpty else { return }
         pendingProcesses.formUnion(launched.map(\.processIdentifier))
+        scheduleProcessCheck()
+    }
+
+    private func scheduleProcessCheck() {
+        pendingProcesses.formIntersection(knownProcesses)
+        guard !pendingProcesses.isEmpty else { return }
         processCheck?.cancel()
         processCheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            guard let self, !Task.isCancelled, self.conflict == nil else { return }
+            guard let self, !Task.isCancelled, self.conflict == nil, !self.organizer.batchQueue.isDirty else { return }
             guard self.accessProvider() == .full else { self.refreshAccess(); return }
             let candidates = self.pendingProcesses.intersection(self.knownProcesses)
             var owners = await AX.runOffMain(timeout: .seconds(3)) {
@@ -644,6 +654,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
             guard !Task.isCancelled, self.conflict == nil, NSEvent.pressedMouseButtons == 0 else { return }
             guard self.accessProvider() == .full else { self.refreshAccess(); return }
+            // 草稿生效或放弃时由 syncState 重新唤起，保留期间新启动的应用。
+            guard !self.organizer.batchQueue.isDirty else { return }
             self.pendingProcesses.subtract(candidates)
             owners.formIntersection(self.knownProcesses)
             guard !owners.isEmpty else { return }
@@ -656,31 +668,49 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
-    private func startStrip() {
+    private func startStrip(openingSettings: Bool = false) {
         displays = Display.current()
         _ = organizer.switchTopology(to: DisplayTopology.current(for: displays))
         strip.prepare(displays: displays)
         let shouldFold = onboardingStore.shouldFoldAtLaunch(foldAtLaunch: foldAtLaunch)
         if shouldFold {
+            // 启动读取期间也会收到换屏通知。临时展开只改变分隔项，不能改变恢复后的展示状态。
+            coordinator.setPresentation(.folded)
             strip.setFolded(true)
             strip.prepareHidden()
         }
         shortcuts.start()
         monitorHover()
+        let finish: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            if self.onboardingStore.shouldFoldAtLaunch(foldAtLaunch: self.foldAtLaunch) {
+                self.collapse()
+            } else {
+                self.revealInline()
+            }
+        }
+        // 设置页和启动恢复共用一次展开。收起动画中再次展开，系统会把旧坐标和新坐标混在一起。
+        if openingSettings, access == .full {
+            organizer.restore(owners: nil, editing: true, loadingEditor: true) { [weak self] in
+                finish()
+                guard let self, StatusStrip.isModern, self.repository.entries.isEmpty else { return }
+                let context = self.organizer.scanContext
+                self.strip.whenAnchorVisible { [weak self] in
+                    guard let self, self.settings?.isVisible == true, self.page == .menuBar,
+                          self.conflict == nil, self.repository.entries.isEmpty,
+                          self.organizer.isCurrent(context) else { return }
+                    self.organizer.prepareCanvas()
+                }
+            }
+            return
+        }
         launching = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             // 设置窗口随启动打开时，整理页已在读取图标。先等它完成，否则下面的收起会取消读取，图标一直为空。
             while !Task.isCancelled, self?.organizer.busy == true { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled, let self else { return }
             self.strip.syncOrder()
-            self.organizer.restore(owners: nil) { [weak self] in
-                guard let self else { return }
-                if self.onboardingStore.shouldFoldAtLaunch(foldAtLaunch: self.foldAtLaunch) {
-                    self.collapse()
-                } else {
-                    self.revealInline()
-                }
-            }
+            self.organizer.restore(owners: nil, finished: finish)
         }
     }
 
@@ -801,8 +831,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         settingsScreen = settings?.screen?.frame
         guard conflict == nil else { return }
         strip.prepare(displays: updated)
-        if organizer.busy { organizer.cancel() }
         let topologyChanged = organizer.switchTopology(to: DisplayTopology.current(for: updated))
+        // 同一套布局下切换空间、分辨率或主屏时，原坐标失效，编辑意图仍然有效。
+        if organizer.busy { organizer.cancel(preservingDraft: true) }
         strip.setFolded(wasFolded)
         hoverTracker = HoverTracker()
         refreshHoverEnvironment()
@@ -888,7 +919,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 ) {
                     let end = automatic ? pid.flatMap { MenuReader.menuEnd(pid: $0, region: region) } : nil
                     var capturedStats: MenuScanStats?
-                    let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full) { stats in
+                    let items = try? MenuReader.entries(in: region, dividerX: boundary, access: .full, requireComplete: true) { stats in
                         capturedStats = stats
                         DiagnosticsCenter.shared.recordScan(stats, source: "evaluateSpace")
                     }
@@ -913,26 +944,15 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 anchorFrame: self.strip.anchorFrame,
                 markerVisible: self.strip.markerVisible
             ) {
-                let trapped = StatusStrip.trappedItemCount(entries: items, markerX: bounds.markerX, anchorX: bounds.anchorX)
-                let split = trapped > 0 || self.strip.hasTrappedGap()
-                self.strip.recordObservedSplit(trappedCount: trapped, split: split)
-                if split {
-                    if self.strip.recompactIfNeeded(around: .anchor, displays: self.displays, now: self.now) {
-                        self.diagnostics.log(
-                            category: "strip",
-                            event: "strip_recompacted",
-                            fields: [
-                                "reference": RecompactReference.anchor.rawValue,
-                                "source": "evaluateSpace",
-                                "trappedCount": String(trapped),
-                            ]
-                        )
-                        ScanSession.shared.invalidate(.geometryChanged)
+                switch self.strip.observeSplit(bounds, entries: items, layout: self.organizer.layout) {
+                case .aligned: break
+                case .unstable: return
+                case .split(let group, let edge):
+                    if await self.strip.align(group, at: edge, displays: self.displays, source: "evaluateSpace"),
+                       !Task.isCancelled, self.inlineDisplay == display {
                         self.evaluateSpace(on: display, refresh: true)
-                        return
                     }
-                } else {
-                    self.strip.resetRecompactGuard()
+                    return
                 }
             }
             let resolved = self.organizer.layout.resolved(items)
@@ -1168,7 +1188,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     func showDrawer(on display: Display, hoverTarget: HoverTarget? = nil) {
-        guard conflict == nil else { return }
+        guard conflict == nil, !organizer.isSyncing else { return }
         refreshAccess(reopenPanel: false)
         guard access == .full else { showPanel(on: display, guideOnly: true); return }
         if !folded || !strip.folded || organizer.busy { collapse(deferFoldForManualHidden: false) }
@@ -1545,7 +1565,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     }
 
     private func readPanel(refresh: Bool = false) {
-        guard let display = panelDisplay, let primary = displays.first, floatingBar.isVisible else { return }
+        guard let display = panelDisplay, let primary = displays.first, floatingBar.isVisible, !organizer.isSyncing else { return }
         let scope = access
         guard scope == accessProvider() else { refreshAccess(); return }
         guard scope != .basic else { return }
@@ -1564,16 +1584,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             guard let self, !Task.isCancelled else { return }
             // 普通搜索始终保持折叠。明确请求重新读取时才让系统提供被省略的项目。
             if refresh {
-                self.strip.setFolded(false, revealHidden: scope == .full)
-                _ = await InteractionEngine.waitUntilStable(
-                    timeout: .milliseconds(360),
-                    pollInterval: .milliseconds(30),
-                    initialDelay: .milliseconds(45),
-                    requiredMatches: 2
-                ) { [weak self] () -> [CGFloat]? in
-                    guard let self, let anchor = self.strip.anchorFrame else { return nil }
-                    return [anchor.minX.rounded(), (self.strip.markerFrame?.minX ?? -1).rounded()]
-                }
+                // 只读刷新不需要给空的「始终隐藏」区插入落点，否则可能把新图标划到它左侧。
+                let revealHidden = scope == .full && (!StatusStrip.isModern || !self.strip.hiddenSectionEmpty)
+                self.strip.setFolded(false, revealHidden: revealHidden)
+                await self.organizer.waitForBarStabilization(timeout: .milliseconds(360))
             }
             guard !Task.isCancelled, self.readGeneration == generation else { return }
             self.strip.syncOrder()
@@ -1585,7 +1599,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             ScanSession.shared.beginCycle()
             defer { ScanSession.shared.endCycle() }
             if refresh { ScanSession.shared.invalidate(.forceRefresh) }
-            let result = await ScanSession.shared.scanEntries(
+            let scan = await ScanSession.shared.scanResult(
                 in: region,
                 dividerX: boundary,
                 hiddenX: hidden,
@@ -1595,9 +1609,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 force: refresh
             )
             guard !Task.isCancelled, self.readGeneration == generation else { return }
+            let publishesLayout = refresh && scope == .full
+            let result = publishesLayout ? scan?.layoutEntries : scan?.entries
             var images: [UUID: MenuArtwork] = [:]
             var finalResult = result
-            if refresh, scope == .full, let entries = result, !entries.isEmpty {
+            if publishesLayout, let entries = result, !entries.isEmpty {
                 if entries.contains(where: { $0.isOverflow || $0.obscured }) {
                     let expanded = await MenuArtwork.recaptureExpanded(
                         entries,
@@ -1626,11 +1642,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             if refresh { self.strip.setFolded(true) }
             guard scope == self.accessProvider() else { self.refreshAccess(); return }
             if let result = finalResult, !result.isEmpty {
-                if scope == .full && refresh && self.organizer.configured && result.contains(where: { $0.isOverflow || $0.obscured }) {
+                if publishesLayout && self.organizer.configured && result.contains(where: { $0.isOverflow || $0.obscured }) {
                     self.organizer.persistDiscoveredInOverflow(result, applyDefault: true)
                 }
                 let items = self.organizer.layout.resolved(result)
-                if scope == .full && refresh {
+                if publishesLayout {
                     self.repository.update(entries: items, images: self.organizer.usesOriginals ? images : [:], includesHidden: true)
                     self.migrateLinks(items)
                 }
@@ -1638,7 +1654,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                     self.showDrawer(on: display, hoverTarget: self.activeHover)
                     return
                 }
-                self.floatingBar.model.search.update(refresh && scope == .full ? self.panelEntries : items.filter { !$0.alwaysHidden })
+                self.floatingBar.model.search.update(publishesLayout ? self.panelEntries : items.filter { !$0.alwaysHidden })
             } else if self.usingDrawer {
                 self.floatingBar.model.isRefreshing = false
                 self.floatingBar.model.showNotice(tr("暂时无法读取图标"), tone: .warning, duration: 2.0)
@@ -1646,6 +1662,9 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 return
             } else if result != nil {
                 self.floatingBar.model.search.update([])
+            } else if scan != nil {
+                self.floatingBar.model.search.update(self.panelEntries)
+                self.floatingBar.model.showNotice(tr("暂时无法读取图标"))
             } else {
                 self.floatingBar.model.search.busy = false
                 self.floatingBar.model.search.message = tr("系统拒绝读取菜单栏。请检查「%@」，然后重新打开 modaBar。", tr(AccessPane.current.rawValue))
@@ -1692,13 +1711,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         commandDragTask != nil
     }
 
-    func scheduleCommandDrag(delay: Duration = .milliseconds(450), work: @escaping @MainActor () -> Void) {
+    func scheduleCommandDrag(delay: Duration = .milliseconds(450), work: @escaping @MainActor () async -> Void) {
         commandDragTask?.cancel()
         commandDragTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
-            self.commandDragTask = nil
-            work()
+            await work()
+            if !Task.isCancelled { self.commandDragTask = nil }
         }
     }
 
@@ -1707,13 +1726,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         commandDragTask = nil
         commandDragMouseDownLocation = nil
         commandDragPreDrag = nil
-    }
-
-    private func recompactAfterCommandDragIfNeeded(preDrag: StatusStripDragSnapshot?) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.recompactAfterCommandDrag(preDrag: preDrag)
-        }
     }
 
     private func recompactAfterCommandDrag(preDrag: StatusStripDragSnapshot?) async {
@@ -1727,7 +1739,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard strip.hasTrappedGap() else {
             if strip.hasValidGeometryForSplitCheck() {
                 strip.recordObservedSplit(trappedCount: 0, split: false)
-                strip.resetRecompactGuard()
             }
             return
         }
@@ -1738,18 +1749,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             markerName: strip.marker?.autosaveName,
             markerOffset: StatusStrip.rightEdgeOffset(of: strip.markerFrame, displays: displays)
         )
-        if strip.recompactIfNeeded(
-            around: ref,
-            displays: displays,
-            now: now,
-            preDrag: preDrag,
-            bypassGuard: true
-        ) {
-            diagnostics.log(
-                category: "strip",
-                event: "strip_recompacted",
-                fields: ["reference": ref.rawValue, "source": "commandDrag"]
-            )
+        strip.resetRecompactGuard()
+        if !StatusStrip.isModern || accessProvider() != .full {
+            _ = strip.recreateFromPreferredPositions(around: ref, displays: displays, preDrag: preDrag)
+        } else if let edge = ref == .anchor ? strip.anchorFrame?.minX : strip.markerFrame?.maxX {
+            _ = await strip.align(.drawer, at: edge, displays: displays, source: "commandDrag")
         }
     }
 
@@ -2113,7 +2117,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
 
     func windowWillClose(_ notification: Notification) {
         shortcuts.cancel()
-        organizer.discardAndCancel()
+        organizer.leaveEditor()
         if panelDisplay != nil { collapse() }
         DispatchQueue.main.async { [weak self] in
             guard self?.settings?.isVisible != true else { return }
@@ -2154,7 +2158,8 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     @objc private func showAllTemporarily() {
         guard conflict == nil, let display = targetDisplay else { return }
         launching?.cancel()
-        organizer.discardAndCancel()
+        guard !organizer.isSyncing else { return }
+        if organizer.busy { organizer.cancel() }
         transition(to: .all(display))
         clearIndicators()
         strip.setFolded(false, revealHidden: true)

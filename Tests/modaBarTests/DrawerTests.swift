@@ -3,6 +3,24 @@ import Testing
 @testable import modaBar
 
 struct DrawerTests {
+    @Test func expandedScanUsesCoherentLocalDividerFrames() throws {
+        func rect(_ x: CGFloat, _ width: CGFloat) -> CGRect {
+            CGRect(x: x, y: 0, width: width, height: 30)
+        }
+        let main = [rect(1386, 18), rect(1404, 32), rect(1347, 21), rect(1368, 18)]
+        let hidden = [rect(1150, 25), rect(1114, 18), rect(1132, 18)]
+        let measured = try #require(MenuReader.expandedBoundaries(main: main, hidden: hidden))
+        let sections = [905, 1095, 1204, 1328, 1455].map {
+            MenuSection.location(x: CGFloat($0), divider: measured.divider, hidden: measured.hidden)
+        }
+        #expect(sections == [.hidden, .hidden, .drawer, .drawer, .visible])
+        #expect(MenuReader.expandedBoundaries(main: main, hidden: [])?.divider == 1357.5)
+        #expect(MenuReader.expandedBoundaries(main: main, hidden: Array(hidden.dropFirst())) == nil)
+        #expect(MenuReader.expandedBoundaries(main: [rect(201, 959), rect(1404, 32)], hidden: []) == nil)
+        #expect(MenuReader.expandedBoundaries(main: [rect(1386, 24), rect(1404, 32)], hidden: []) == nil)
+        #expect(MenuReader.expandedBoundaries(main: main, hidden: hidden.map { $0.offsetBy(dx: 0, dy: -124) }) == nil)
+    }
+
     @Test func snapshotRetainsOnlyMatchingArtworkAndLiveProcesses() throws {
         func item(_ pid: pid_t, _ key: String) -> MenuEntry {
             MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: .zero,
@@ -519,6 +537,97 @@ struct DrawerTests {
         let proxyResult = run(proxyWrapper)
         #expect(!proxyResult.matched)
         #expect(proxyResult.leaf === proxyItem)
+    }
+
+    @Test func failedIdentifierReadsNeverBecomeAnonymousItems() {
+        #expect(AX.identifier(status: .success, value: "item" as CFString) == "item")
+        #expect(AX.identifier(status: .success, value: "" as CFString) == "")
+        #expect(AX.identifier(status: .noValue, value: nil) == "")
+        #expect(AX.identifier(status: .attributeUnsupported, value: nil) == "")
+        #expect(AX.identifier(status: .success, value: nil) == nil)
+        #expect(AX.identifier(status: .success, value: NSNumber(value: 7)) == nil)
+        for status in [AXError.cannotComplete, .invalidUIElement, .apiDisabled] {
+            #expect(AX.identifier(status: status, value: nil) == nil)
+            #expect(AX.supportsPress(status: status, actions: nil) == nil)
+        }
+        #expect(AX.supportsPress(status: .success, actions: [kAXPressAction]) == true)
+        #expect(AX.supportsPress(status: .success, actions: []) == false)
+        #expect(AX.supportsPress(status: .actionUnsupported, actions: nil) == false)
+    }
+
+    @Test func aFailedIdentifierReadDoesNotMakeItsAnonymousSiblingUnique() {
+        func item(_ key: String, pid: pid_t, proxy: pid_t) -> MenuEntry {
+            MenuEntry(pid: pid, name: key, systemSymbol: nil, frame: .zero,
+                      element: AXUIElementCreateApplication(proxy), isOverflow: false,
+                      inDrawer: true, key: key, canMove: true)
+        }
+        let original = item("app/", pid: 42, proxy: 100)
+        let sibling = item("app/", pid: 42, proxy: 101)
+        let identified = item("app/module", pid: 42, proxy: 102)
+        let other = item("other/", pid: 43, proxy: 103)
+        let scan = MenuScanCollector()
+        scan.recordUnresolvedOwner(original.pid, bundle: original.bundlePrefix)
+        let entries = MenuReader.resolvedEntries([sibling, identified, other], unresolvedOwners: scan.unresolvedOwners)
+        #expect(entries.map(\.canMove) == [false, true, true])
+        #expect(ItemLink.resolve(original.key, in: entries, running: ["app"]) == nil)
+        #expect(original.drawerTarget(in: entries) == nil)
+        #expect(original.resolveOmittedTarget(in: entries) == nil)
+        let complete = MenuReader.resolvedEntries([sibling, identified, other])
+        #expect(ItemLink.resolve(original.key, in: complete, running: ["app"])?.id == sibling.id)
+    }
+
+    @Test func aReusedAccessibilityProxyMustStillMatchTheScannedItem() {
+        var item = MenuEntry(pid: getpid(), name: "App", systemSymbol: nil, frame: .zero,
+                             element: AXUIElementCreateApplication(getpid()), isOverflow: false,
+                             inDrawer: true, key: "app/first")
+        #expect(item.matchesIdentity(identifier: "first", title: ""))
+        #expect(!item.matchesIdentity(identifier: "second", title: ""))
+        #expect(!item.matchesIdentity(identifier: "", title: ""))
+        item.key = "app/"
+        #expect(item.matchesIdentity(identifier: "", title: ""))
+        #expect(!item.matchesIdentity(identifier: "first", title: ""))
+        item.key = "com.bjango.istatmenus/cpu"
+        item.reading = IStatMenusReadingProvider.identity(for: .cpu)
+        #expect(item.matchesIdentity(identifier: "", title: "CPU 23%"))
+        #expect(!item.matchesIdentity(identifier: "", title: "RAM 23%"))
+        let overflow = MenuEntry(pid: getpid(), name: "More", systemSymbol: nil, frame: .zero,
+                                 element: item.element, isOverflow: true, inDrawer: true)
+        #expect(overflow.matchesIdentity(identifier: "menu-bar-overflow-indicator-expanded", title: ""))
+        #expect(!overflow.matchesIdentity(identifier: "first", title: ""))
+    }
+
+    @Test func menuBarAgentProxyMustMatchTheLiveInnerButton() {
+        let group = CGRect(x: 1323.5, y: 0, width: 38, height: 30)
+        let button = CGRect(x: 1330, y: 3, width: 24, height: 24)
+        func check(_ live: CGRect?, hit: CGRect = button, id: String = "item", ambiguous: Bool = false) -> MenuEntry.TargetHitCheck {
+            MenuEntry.evaluateHitProxy(
+                expectedPID: 42, hitOwnerPID: 42, hitRole: kAXMenuBarItemRole,
+                hitBounds: hit, targetFrame: group, point: CGPoint(x: group.midX, y: group.midY),
+                ambiguous: ambiguous, expectedReading: nil, hitReading: nil,
+                expectedIdentifier: "item", hitIdentifier: id, itemFrame: live
+            )
+        }
+        #expect(check(button) == .matched)
+        #expect(check(nil) == .boundsMismatch)
+        #expect(check(button.offsetBy(dx: 38, dy: 0)) == .boundsMismatch)
+        let shifted = button.offsetBy(dx: 5, dy: 0)
+        #expect(check(shifted, hit: shifted) == .boundsMismatch)
+        #expect(check(button, id: "other") == .ambiguousOrIdentifierMismatch)
+        #expect(check(button, ambiguous: true) == .ambiguousOrIdentifierMismatch)
+        let wide = CGRect(x: 1319, y: 0, width: 42, height: 30)
+        let inner = wide.insetBy(dx: 7, dy: 3)
+        func hit(_ pid: pid_t, _ ambiguous: Bool, _ frame: CGRect) -> MenuEntry.TargetHitCheck {
+            MenuEntry.evaluateHitProxy(
+                expectedPID: 42, hitOwnerPID: pid, hitRole: kAXMenuBarItemRole,
+                hitBounds: inner, targetFrame: wide, point: CGPoint(x: wide.midX, y: wide.midY),
+                ambiguous: ambiguous, expectedReading: nil, hitReading: nil,
+                expectedIdentifier: "", hitIdentifier: "", itemFrame: frame
+            )
+        }
+        #expect(hit(42, false, inner) == .matched)
+        #expect(hit(42, false, inner.offsetBy(dx: 2, dy: 0)) == .boundsMismatch)
+        #expect(hit(42, true, inner) == .ambiguousOrIdentifierMismatch)
+        #expect(hit(43, false, inner) == .ownerMismatch)
     }
 
     @Test func hitProxyVerificationAcceptsArtworkGroupInsetAndRejectsAdjacentOrMismatchedItems() {

@@ -73,7 +73,7 @@ struct SettingsView: View {
         .onChange(of: bar.page) { previous, next in
             if next != .keys { bar.shortcuts.cancel() }
             if previous == .menuBar && next != .menuBar {
-                bar.organizer.discardAndCancel()
+                bar.organizer.leaveEditor()
             }
         }
     }

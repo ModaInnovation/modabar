@@ -50,6 +50,12 @@ struct MenuScanStats: Codable, Equatable, Sendable {
     let obscuredCount: Int
     let recoveredCount: Int
     let accessDenied: Bool
+    var unresolvedOwnerCount: Int?
+
+    func canConfirmLayout(isModern: Bool) -> Bool {
+        !accessDenied && channel != .denied && (unresolvedOwnerCount ?? 0) == 0
+            && (!isModern || channel == .menuBarAgent)
+    }
 }
 
 final class MenuScanCollector: @unchecked Sendable {
@@ -64,6 +70,14 @@ final class MenuScanCollector: @unchecked Sendable {
     private var axErrors: [String: Int] = [:]
     private var axTimeoutCount = 0
     private var accessDenied = false
+    // 只在本轮扫描中使用，进程和应用标识不写入诊断。
+    private var unresolved: [pid_t: String] = [:]
+
+    var unresolvedOwners: [pid_t: String] { lock.withLock { unresolved } }
+
+    func recordUnresolvedOwner(_ pid: pid_t, bundle: String) {
+        lock.withLock { unresolved[pid] = bundle }
+    }
 
     func setChannel(_ value: MenuScanChannel) {
         lock.withLock { channel = value }
@@ -79,6 +93,7 @@ final class MenuScanCollector: @unchecked Sendable {
             regionDropped = 0
             axErrors = [:]
             axTimeoutCount = 0
+            unresolved.removeAll()
         }
     }
 
@@ -133,7 +148,8 @@ final class MenuScanCollector: @unchecked Sendable {
                 overflowDetected: entries.contains(where: \.isOverflow),
                 obscuredCount: entries.filter(\.obscured).count,
                 recoveredCount: entries.filter(\.recovered).count,
-                accessDenied: accessDenied
+                accessDenied: accessDenied,
+                unresolvedOwnerCount: unresolved.count
             )
         }
     }

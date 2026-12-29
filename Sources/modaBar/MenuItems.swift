@@ -113,6 +113,7 @@ struct MenuEntry: Identifiable {
     ) -> MenuEntry? {
         let matches = entries.filter { $0.pid == pid && $0.key == key && $0.isOverflow == isOverflow && $0.reading == reading }
         if let exact = matches.first(where: { CFEqual($0.element, element) }) {
+            if exact.ambiguous && key.hasSuffix("/") { return nil }
             return exact.section == expected ? exact : nil
         }
         // 应用可以在进程不退出时重建状态项。只有当前仍唯一的同一模块可以重新绑定。
@@ -146,11 +147,11 @@ struct MenuEntry: Identifiable {
 
     func resolveOmittedTarget(in entries: [MenuEntry]) -> MenuEntry? {
         let exact = entries.filter { !$0.isOverflow && $0.key == key }
-        if exact.count == 1 { return exact[0] }
+        if exact.count == 1 { return exact[0].ambiguous ? nil : exact[0] }
         guard exact.isEmpty, ephemeral, key.hasSuffix("/") else { return nil }
         guard !entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) else { return nil }
         let byPID = entries.filter { !$0.isOverflow && !$0.isSystem && $0.pid == pid && $0.key.hasPrefix(key) }
-        return byPID.count == 1 ? byPID[0] : nil
+        return byPID.count == 1 && !byPID[0].ambiguous ? byPID[0] : nil
     }
 
     static func framesMatchTarget(hitBounds: CGRect, targetFrame: CGRect, point: CGPoint) -> Bool {
@@ -197,17 +198,37 @@ struct MenuEntry: Identifiable {
         expectedReading: LiveReadingIdentity?,
         hitReading: LiveReadingIdentity?,
         expectedIdentifier: String,
-        hitIdentifier: String
+        hitIdentifier: String,
+        itemFrame: @autoclosure () -> CGRect? = nil
     ) -> TargetHitCheck {
         guard hitOwnerPID == expectedPID else { return .ownerMismatch }
         guard hitRole == kAXMenuBarItemRole else { return .roleMismatch }
-        guard let hitBounds, framesMatchTarget(hitBounds: hitBounds, targetFrame: targetFrame, point: point) else {
-            return .boundsMismatch
+        guard let hitBounds else { return .boundsMismatch }
+        if !framesMatchTarget(hitBounds: hitBounds, targetFrame: targetFrame, point: point) {
+            // 27.3 上分组宽 38 pt 时，命中代理可能是里面 24 pt 的按钮。再向原按钮核对实时边界。
+            guard hitBounds.contains(point), targetFrame.contains(hitBounds),
+                  abs(hitBounds.midX - targetFrame.midX) <= 1,
+                  abs(hitBounds.midY - targetFrame.midY) <= 1,
+                  itemFrame() == hitBounds else { return .boundsMismatch }
         }
         if expectedReading != nil {
             return hitReading == expectedReading ? .matched : .readingMismatch
         }
         return !ambiguous && hitIdentifier == expectedIdentifier ? .matched : .ambiguousOrIdentifierMismatch
+    }
+
+    // 收放菜单栏时，系统可以把同一个 AX 代理重新绑定到同进程的另一个按钮。
+    // 标识必须和扫描时保存的身份一致，不能只比较两个实时代理。
+    func matchesIdentity(identifier: String, title: @autoclosure () -> String) -> Bool {
+        if isOverflow { return identifier.hasPrefix("menu-bar-overflow-indicator") }
+        if let reading {
+            return LiveReadingRegistry.shared.identify(bundleIdentifier: bundlePrefix, identifier: identifier, title: title()) == reading
+        }
+        return key == bundlePrefix + "/" + identifier
+    }
+
+    private func matchesCurrentIdentity(_ identifier: String, timeout: Float) -> Bool {
+        matchesIdentity(identifier: identifier, title: liveTitle() ?? AX.read(element, kAXDescriptionAttribute, timeout: timeout) as? String ?? "")
     }
 
     func verifyTarget(at point: CGPoint) -> TargetHitCheck {
@@ -216,13 +237,9 @@ struct MenuEntry: Identifiable {
         if let artworkGroup { AX.setTimeout(artworkGroup, seconds: AX.defaultTimeout) }
         guard frame.contains(point), let current = currentFrame, current.contains(point) else { return .staleFrame }
         guard NSRunningApplication(processIdentifier: pid)?.isTerminated == false else { return .processTerminated }
-        if let reading {
-            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            let id = AX.read(element, kAXIdentifierAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-            let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: id, title: title) == reading else {
-                return .readingMismatch
-            }
+        guard let expectedIdentifier = AX.identifier(element),
+              matchesCurrentIdentity(expectedIdentifier, timeout: AX.defaultTimeout) else {
+            return reading == nil ? .ambiguousOrIdentifierMismatch : .readingMismatch
         }
         let (result, rawHit) = AX.elementAtPosition(point, timeout: AX.systemWideTimeout)
         guard result == .success, let hit = rawHit else { return .hitTestFailed(result.rawValue) }
@@ -230,7 +247,7 @@ struct MenuEntry: Identifiable {
         let unwrapped = Self.unwrapSingleChildGroup(
             from: hit,
             maxDepth: 2,
-            matchesRoot: matchesElementOrGroup,
+            matchesRoot: { CFEqual($0, element) },
             matchesElement: { CFEqual($0, element) },
             roleOf: { AX.read($0, kAXRoleAttribute, timeout: AX.defaultTimeout) as? String },
             childrenOf: { AX.children($0, timeout: AX.defaultTimeout) }
@@ -242,13 +259,13 @@ struct MenuEntry: Identifiable {
         let ownerStatus = AXUIElementGetPid(hitElement, &owner)
         let hitRole = AX.read(hitElement, kAXRoleAttribute, timeout: AX.defaultTimeout) as? String
         let hitBounds = AX.frame(hit, timeout: AX.defaultTimeout) ?? AX.frame(hitElement, timeout: AX.defaultTimeout)
-        let hitIdentifier = AX.read(hitElement, kAXIdentifierAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-        let expectedIdentifier = AX.read(element, kAXIdentifierAttribute, timeout: AX.defaultTimeout) as? String ?? ""
+        guard let hitIdentifier = AX.identifier(hitElement) else { return .ambiguousOrIdentifierMismatch }
         let hitReading: LiveReadingIdentity?
         if reading != nil {
             let bundle = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier ?? ""
-            let title = AX.read(hitElement, kAXTitleAttribute, timeout: AX.defaultTimeout) as? String ?? ""
-            hitReading = LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: hitIdentifier, title: title)
+            let title = AX.read(hitElement, kAXTitleAttribute) as? String ?? ""
+            let label = title.isEmpty ? AX.read(hitElement, kAXDescriptionAttribute) as? String ?? "" : title
+            hitReading = LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: hitIdentifier, title: label)
         } else {
             hitReading = nil
         }
@@ -263,7 +280,8 @@ struct MenuEntry: Identifiable {
             expectedReading: reading,
             hitReading: hitReading,
             expectedIdentifier: expectedIdentifier,
-            hitIdentifier: hitIdentifier
+            hitIdentifier: hitIdentifier,
+            itemFrame: artworkGroup == nil ? nil : AX.frame(element, timeout: AX.defaultTimeout)
         )
     }
 
@@ -288,14 +306,9 @@ struct MenuEntry: Identifiable {
         AX.setTimeout(element, seconds: timeout)
         var currentPID: pid_t = 0
         guard AXUIElementGetPid(element, &currentPID) == .success, currentPID == pid,
-              AX.read(element, kAXRoleAttribute, timeout: timeout) != nil else { return false }
-        if let reading {
-            let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            let identifier = AX.read(element, kAXIdentifierAttribute, timeout: timeout) as? String ?? ""
-            let title = liveTitle() ?? AX.read(element, kAXDescriptionAttribute, timeout: timeout) as? String ?? ""
-            guard LiveReadingRegistry.shared.identify(bundleIdentifier: bundle, identifier: identifier, title: title) == reading else { return false }
-        }
-        return true
+              AX.read(element, kAXRoleAttribute, timeout: timeout) != nil,
+              let identifier = AX.identifier(element, timeout: timeout) else { return false }
+        return matchesCurrentIdentity(identifier, timeout: timeout)
     }
 
     enum AXPressOutcome: Equatable {
@@ -700,15 +713,31 @@ enum AX {
         }
     }
 
-    static func read(_ element: AXUIElement, _ attribute: String, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> CFTypeRef? {
+    private static func copyAttribute(_ element: AXUIElement, _ attribute: String, timeout: Float,
+                                      collector: MenuScanCollector?) -> (status: AXError, value: CFTypeRef?) {
         setTimeout(element, seconds: timeout)
         var result: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &result)
-        guard status == .success else {
-            collector?.recordAXError(status)
-            return nil
+        if status != .success { collector?.recordAXError(status) }
+        return (status, status == .success ? result : nil)
+    }
+
+    static func read(_ element: AXUIElement, _ attribute: String, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> CFTypeRef? {
+        copyAttribute(element, attribute, timeout: timeout, collector: collector).value
+    }
+
+    static func identifier(_ element: AXUIElement, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> String? {
+        let result = copyAttribute(element, kAXIdentifierAttribute, timeout: timeout, collector: collector)
+        return identifier(status: result.status, value: result.value)
+    }
+
+    // 空标识是有效的单图标身份。超时、权限变化或代理失效时无法确认身份。
+    static func identifier(status: AXError, value: CFTypeRef?) -> String? {
+        switch status {
+        case .success: value as? String
+        case .attributeUnsupported, .noValue: ""
+        default: nil
         }
-        return result
     }
 
     static func children(_ element: AXUIElement, _ attribute: String = kAXChildrenAttribute, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> [AXUIElement] {
@@ -722,12 +751,20 @@ enum AX {
         return frame
     }
 
-    static func supportsPress(_ element: AXUIElement, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> Bool {
+    static func supportsPress(_ element: AXUIElement, timeout: Float = defaultTimeout, collector: MenuScanCollector? = nil) -> Bool? {
         setTimeout(element, seconds: timeout)
         var actions: CFArray?
         let status = AXUIElementCopyActionNames(element, &actions)
         if status != .success { collector?.recordAXError(status) }
-        return (actions as? [String])?.contains(kAXPressAction) == true
+        return supportsPress(status: status, actions: actions as? [String])
+    }
+
+    static func supportsPress(status: AXError, actions: [String]?) -> Bool? {
+        switch status {
+        case .success: actions?.contains(kAXPressAction) == true
+        case .actionUnsupported, .attributeUnsupported, .noValue, .notImplemented: false
+        default: nil
+        }
     }
 }
 
@@ -803,7 +840,7 @@ enum MenuReader {
                   element: element, isOverflow: true, inDrawer: true, overflowExpanded: name.hasSuffix("-expanded"))
     }
 
-    enum ReadError: Error { case accessDenied }
+    enum ReadError: Error { case accessDenied, incomplete }
 
     static func hasMenu(in pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
@@ -825,10 +862,13 @@ enum MenuReader {
     static func entries(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat? = nil, access: MenuAccess,
                         remembered: [MenuEntry] = [], probeOwners: Set<pid_t> = [],
                         probeUnrecordedInOverflow: Bool = false,
+                        requireComplete: Bool = false,
                         onStats: ((MenuScanStats) -> Void)? = nil) throws -> [MenuEntry] {
-        let collector = onStats != nil ? MenuScanCollector() : nil
+        let collector = MenuScanCollector()
         do {
-            var items = try read(in: region, dividerX: dividerX, hiddenX: hiddenX, access: access, collector: collector)
+            var dividerX = dividerX
+            var hiddenX = hiddenX
+            var items = try read(in: region, dividerX: &dividerX, hiddenX: &hiddenX, access: access, collector: collector)
             if access == .full {
                 // 代理折叠时可能省略外层分组。仅查询缓存中缺失的应用，避免用部分结果覆盖有效身份。
                 let live = Set(items.map(\.key))
@@ -882,11 +922,13 @@ enum MenuReader {
             }
             // 命中测试只用于挑选副本。系统无响应时，本次扫描余下的项目按可见性回退。
             var hitTestingAvailable = true
-            items = resolvedEntries(items) { point in
+            let unresolved = collector.unresolvedOwners
+            if requireComplete && !unresolved.isEmpty { throw ReadError.incomplete }
+            items = resolvedEntries(items, unresolvedOwners: unresolved) { point in
                 guard hitTestingAvailable, !Task.isCancelled else { return nil }
                 let (status, hit) = AX.elementAtPosition(point, timeout: AX.minTimeout)
                 guard status == .success else {
-                    collector?.recordAXError(status)
+                    collector.recordAXError(status)
                     if status == .cannotComplete || status == .apiDisabled { hitTestingAvailable = false }
                     return nil
                 }
@@ -898,16 +940,14 @@ enum MenuReader {
                     items[index].alwaysHidden = true
                 }
             }
-            if let collector { onStats?(collector.finish(entries: items)) }
+            onStats?(collector.finish(entries: items))
             return items
         } catch ReadError.accessDenied {
-            if let collector {
-                collector.markAccessDenied()
-                onStats?(collector.finish(entries: []))
-            }
+            collector.markAccessDenied()
+            onStats?(collector.finish(entries: []))
             throw ReadError.accessDenied
         } catch {
-            if let collector { onStats?(collector.finish(entries: [])) }
+            onStats?(collector.finish(entries: []))
             throw error
         }
     }
@@ -1002,25 +1042,28 @@ enum MenuReader {
     }
 
     static func resolvedEntries(
-        _ entries: [MenuEntry], hitTest: ((CGPoint) -> AXUIElement?)? = nil
+        _ entries: [MenuEntry], unresolvedOwners: [pid_t: String] = [:], hitTest: ((CGPoint) -> AXUIElement?)? = nil
     ) -> [MenuEntry] {
         var items = coalescingSystemExtras(entries, hitTest: hitTest)
-        markAmbiguous(&items)
+        markAmbiguous(&items, unresolvedOwners: unresolvedOwners)
         return items
     }
 
-    static func markAmbiguous(_ items: inout [MenuEntry]) {
+    static func markAmbiguous(_ items: inout [MenuEntry], unresolvedOwners: [pid_t: String] = [:]) {
         let groups = Dictionary(grouping: items, by: \.key)
         for index in items.indices {
-            let key = items[index].key
-            if key.isEmpty || groups[key]?.count != 1 {
+            let item = items[index]
+            // 同一应用漏读了一个标识时，剩下的匿名项不能被认作唯一的快捷键或移动目标。
+            let unresolved = item.key.hasSuffix("/") && (unresolvedOwners[item.pid] != nil
+                || unresolvedOwners.values.contains(item.bundlePrefix))
+            if item.key.isEmpty || groups[item.key]?.count != 1 || unresolved {
                 items[index].ambiguous = true
                 items[index].canMove = false
             }
         }
     }
 
-    private static func read(in region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess,
+    private static func read(in region: CGRect, dividerX: inout CGFloat?, hiddenX: inout CGFloat?, access: MenuAccess,
                              collector: MenuScanCollector? = nil) throws -> [MenuEntry] {
         guard access != .basic else {
             collector?.setChannel(.denied)
@@ -1030,7 +1073,8 @@ enum MenuReader {
         if let agent = NSRunningApplication.runningApplications(withBundleIdentifier: agentID).first {
             if access.permits(agentID) {
                 collector?.setChannel(.menuBarAgent)
-                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: dividerX, hiddenX: hiddenX, access: access, collector: collector)
+                let entries = try agentEntries(pid: agent.processIdentifier, region: region, dividerX: &dividerX,
+                                               hiddenX: &hiddenX, access: access, collector: collector)
                 if !entries.isEmpty { return entries }
             }
             // 切换空间、自动隐藏菜单栏时，系统菜单栏窗口可能暂时没有尺寸。
@@ -1053,7 +1097,18 @@ enum MenuReader {
                                   hiddenX: hiddenX, collector: collector)
     }
 
-    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: CGFloat?, hiddenX: CGFloat?, access: MenuAccess,
+    // 菜单栏收放时，AppKit 窗口仍可能停在上一帧。展开后的分区和图标应取自同一次系统读取。
+    static func expandedBoundaries(main: [CGRect], hidden: [CGRect]) -> (divider: CGFloat, hidden: CGFloat?)? {
+        guard main.count >= 2, let first = main.min(by: { $0.minX < $1.minX }),
+              hidden.isEmpty || hidden.count == main.count - 1,
+              hidden.allSatisfy({ $0.maxX <= first.minX + 1 }) else { return nil }
+        let frames = main + hidden
+        guard frames.allSatisfy({ !$0.isEmpty && $0.width < 80 && abs($0.midY - first.midY) < 3 }),
+              StatusStrip.rightToLeft(frames) != nil else { return nil }
+        return (first.midX, hidden.map(\.midX).min())
+    }
+
+    private static func agentEntries(pid: pid_t, region: CGRect, dividerX: inout CGFloat?, hiddenX: inout CGFloat?, access: MenuAccess,
                                      collector: MenuScanCollector? = nil) throws -> [MenuEntry] {
         let root = AXUIElementCreateApplication(pid)
         AX.setTimeout(root, seconds: 0.35)
@@ -1065,8 +1120,8 @@ enum MenuReader {
         collector?.addCandidateWindows(windows.count)
         var candidates: [(element: AXUIElement, group: AXUIElement, rect: CGRect)] = []
         var overflow: MenuEntry?
-        var boundary = dividerX
-        var hiddenBoundary = MenuSection.validHidden(hiddenX, leftOf: dividerX)
+        var mainFrames: [CGRect] = []
+        var hiddenFrames: [CGRect] = []
         for window in windows {
             guard let frame = AX.frame(window, timeout: 0.18, collector: collector), frame.height <= 72, frame.intersects(region) else { continue }
             for group in AX.children(window, timeout: 0.18, collector: collector) {
@@ -1092,9 +1147,9 @@ enum MenuReader {
                 if owner == getpid() {
                     let key = AX.read(child, kAXIdentifierAttribute, timeout: 0.18) as? String ?? ""
                     if key.hasPrefix("modaBar.hidden.") {
-                        if hiddenX == nil { hiddenBoundary = min(hiddenBoundary ?? rect.midX, rect.midX) }
-                    } else if dividerX == nil && key.hasPrefix("modaBar.") {
-                        boundary = min(boundary ?? rect.midX, rect.midX)
+                        hiddenFrames.append(rect)
+                    } else if key.hasPrefix("modaBar.") {
+                        mainFrames.append(rect)
                     }
                     continue
                 }
@@ -1107,8 +1162,14 @@ enum MenuReader {
                 }
             }
         }
+        if StatusStrip.isModern, overflow == nil, hiddenX == nil || !hiddenFrames.isEmpty,
+           let measured = expandedBoundaries(main: mainFrames, hidden: hiddenFrames) {
+            dividerX = measured.divider
+            hiddenX = measured.hidden
+        }
         // 折叠时多个图标可能共用坐标。保留各自的辅助功能对象，展开核实后才能点击。
-        hiddenBoundary = MenuSection.validHidden(hiddenBoundary, leftOf: boundary)
+        let boundary = dividerX ?? mainFrames.map(\.midX).min()
+        let hiddenBoundary = MenuSection.validHidden(hiddenX ?? hiddenFrames.map(\.midX).min(), leftOf: boundary)
         var result = candidates.compactMap { element, group, rect -> MenuEntry? in
             guard var item = entry(for: element, frame: rect, boundary: boundary, agent: pid, collector: collector) else { return nil }
             item.artworkGroup = group
@@ -1183,16 +1244,25 @@ enum MenuReader {
             collector?.recordAXError(pidStatus)
             return nil
         }
-        guard pid != getpid() else { return nil }
-        AX.setTimeout(element, seconds: 0.18)
-        guard AX.supportsPress(element, timeout: 0.18, collector: collector) else {
+        // 应用退出后，MenuBarAgent 还会短暂保留它的分组。先排除失效的进程，
+        // 避免把这些残留对象的 AX 错误算成仍在运行的应用漏读。
+        guard pid != getpid(), let app = NSRunningApplication(processIdentifier: pid),
+              !app.isTerminated, app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
+        let press = AX.supportsPress(element, timeout: 0.18, collector: collector)
+        guard press == true else {
+            if press == nil && !app.isTerminated {
+                collector?.recordUnresolvedOwner(pid, bundle: app.bundleIdentifier ?? "")
+            }
             collector?.addSupportsPressDropped()
             return nil
         }
-        guard let app = NSRunningApplication(processIdentifier: pid),
-              app.bundleIdentifier != "com.modainnovation.modabar" else { return nil }
         let system = pid == agent || app.bundleIdentifier == "com.apple.controlcenter"
-        let identifier = AX.read(element, kAXIdentifierAttribute, timeout: 0.18) as? String ?? ""
+        guard let identifier = AX.identifier(element, timeout: 0.18, collector: collector) else {
+            if !app.isTerminated {
+                collector?.recordUnresolvedOwner(pid, bundle: app.bundleIdentifier ?? "")
+            }
+            return nil
+        }
         let label = AX.read(element, kAXDescriptionAttribute, timeout: 0.18) as? String
         let bundle = app.bundleIdentifier ?? ""
         let readingProvider = LiveReadingRegistry.shared.provider(forBundleIdentifier: bundle)

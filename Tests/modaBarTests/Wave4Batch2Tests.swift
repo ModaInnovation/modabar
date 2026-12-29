@@ -279,7 +279,7 @@ struct Wave4Batch2Tests {
         #expect(queue.optimisticEntries.map(\.key) == ["k/a", "k/b", "k/c", "k/d"])
     }
 
-    @Test func organizerEnqueueMoveUpdatesRepositoryImmediatelyWithoutLockingBusy() throws {
+    @Test func organizerEditsStayOnCanvasUntilApplied() throws {
         let suite = "modabar.org." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -289,8 +289,7 @@ struct Wave4Batch2Tests {
         let organizer = MenuOrganizer(
             preferences: prefs,
             repository: repo,
-            defaults: defaults,
-            batchSyncDelay: .seconds(10)
+            defaults: defaults
         )
         let a = makeEntry("Alpha", key: "k/alpha", section: .visible)
         let b = makeEntry("Beta", key: "k/beta", section: .drawer)
@@ -298,9 +297,15 @@ struct Wave4Batch2Tests {
 
         organizer.enqueueMove(LayoutMove(key: "k/alpha", section: .drawer, before: "k/beta"))
         #expect(!organizer.busy)
+        organizer.leaveEditor()
+        organizer.prepareCanvas()
         #expect(organizer.syncState == .pending(count: 1))
-        #expect(repo.entries(in: .drawer).map(\.key) == ["k/alpha", "k/beta"])
+        #expect(organizer.editorItems.filter { $0.section == .drawer }.map(\.key) == ["k/alpha", "k/beta"])
+        #expect(repo.entries(in: .drawer).map(\.key) == ["k/beta"])
 
+        organizer.cancel(preservingDraft: true)
+        #expect(organizer.syncState == .pending(count: 1))
+        #expect(organizer.batchQueue.pendingCount == 1)
         organizer.undo()
         #expect(organizer.syncState == .idle)
         #expect(repo.entries(in: .visible).map(\.key) == ["k/alpha"])
@@ -345,7 +350,7 @@ struct Wave4Batch2Tests {
         #expect(!queue.isDirty)
     }
 
-    @Test func discardAndCancelRevertsPendingOptimisticOrderAndClearsSyncState() throws {
+    @Test func cancelDiscardsTheDraftAndClearsSyncState() throws {
         let suite = "modabar.cancel." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -355,8 +360,7 @@ struct Wave4Batch2Tests {
         let organizer = MenuOrganizer(
             preferences: prefs,
             repository: repo,
-            defaults: defaults,
-            batchSyncDelay: .seconds(10)
+            defaults: defaults
         )
         let a = makeEntry("Alpha", key: "k/alpha", section: .visible)
         let b = makeEntry("Beta", key: "k/beta", section: .drawer)
@@ -364,9 +368,10 @@ struct Wave4Batch2Tests {
 
         organizer.enqueueMove(LayoutMove(key: "k/alpha", section: .drawer, before: "k/beta"))
         #expect(organizer.syncState == .pending(count: 1))
-        #expect(repo.entries(in: .drawer).map(\.key) == ["k/alpha", "k/beta"])
+        #expect(organizer.editorItems.filter { $0.section == .drawer }.map(\.key) == ["k/alpha", "k/beta"])
+        #expect(repo.entries(in: .drawer).map(\.key) == ["k/beta"])
 
-        organizer.discardAndCancel()
+        organizer.cancel()
         #expect(organizer.syncState == .idle)
         #expect(!organizer.batchQueue.isDirty)
         #expect(repo.entries(in: .visible).map(\.key) == ["k/alpha"])
