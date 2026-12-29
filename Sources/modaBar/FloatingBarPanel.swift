@@ -1372,6 +1372,7 @@ private struct FloatingBarIconCell: View {
         )
         .help(tooltipText)
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier(entry.key)
         .accessibilityLabel(entry.displayName)
         .accessibilityValue(valueText)
         .accessibilityAddTraits(selected ? .isSelected : [])
