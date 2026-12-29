@@ -639,6 +639,28 @@ struct DisplayTests {
         let hit = narrow.hoverTarget(at: CGPoint(x: 1970, y: 980), anchor: anchor, displays: [narrow],
                                      settings: HoverSettings(), otherApp: false, menuEnd: 1811)
         #expect(hit?.zone == .top && hit?.region == moved)
+        // 实测坐标：屏幕共享胶囊从 2057 开始，横条曾压在胶囊上。应用菜单到 2090 时没有空位，不显示。
+        let beside = try #require(narrow.freeTopRegion(center, menuEnd: 1819, arrowX: 2161, transientX: 2057))
+        #expect(beside.maxX == 2053 && beside.width == center.width)
+        #expect(narrow.freeTopRegion(center, menuEnd: 2090, arrowX: 2161, transientX: 2129) == nil)
+    }
+
+    @Test @MainActor func hidingAStatusItemKeepsItsPosition() {
+        let key = "NSStatusItem Preferred Position modaBar.test"
+        let item = NSStatusBar.system.statusItem(withLength: 2)
+        defer { NSStatusBar.system.removeStatusItem(item); UserDefaults.standard.removeObject(forKey: key) }
+        item.autosaveName = "modaBar.test"
+        // 没有位置记录时隐藏会丢掉次序，保持显示。
+        UserDefaults.standard.removeObject(forKey: key)
+        StatusStrip.show(item, false)
+        #expect(item.isVisible)
+        UserDefaults.standard.set(405.2, forKey: key)
+        StatusStrip.show(item, false)
+        #expect(!item.isVisible && UserDefaults.standard.double(forKey: key) == 405.2)
+        // 收起时退出，下次按同名创建仍在原位。
+        #expect(UserDefaults.standard.object(forKey: "NSStatusItem VisibleCC modaBar.test") == nil)
+        StatusStrip.show(item, true)
+        #expect(item.isVisible && UserDefaults.standard.double(forKey: key) == 405.2)
     }
 
     @Test @MainActor func stackedStatusItemsDoNotChangeTheEntryOrder() {

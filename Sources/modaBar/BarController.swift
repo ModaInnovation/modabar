@@ -727,7 +727,11 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         displays = Display.current()
         _ = organizer.switchTopology(to: DisplayTopology.current(for: displays))
         strip.allowance = { [weak self] in self?.foldAllowance() }
-        strip.onRestricted = { [weak self] in self?.hideStrays() }
+        strip.onRestricted = { [weak self] in
+            self?.hideStrays()
+            // 启动等情形下真正收起比 collapse 晚，胶囊的位置以收起后为准。
+            self?.refreshHoverEnvironment()
+        }
         strip.prepare(displays: displays)
         let shouldFold = onboardingStore.shouldFoldAtLaunch(foldAtLaunch: foldAtLaunch)
         if shouldFold {

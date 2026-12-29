@@ -107,10 +107,11 @@ extension Display {
     }
 
     // 窄屏的箭头或应用菜单会占到屏幕中央。中央入口挪到两者之间的空位，放不下时不提供顶部入口。
-    func freeTopRegion(_ region: CGRect, menuEnd: CGFloat?, arrowX: CGFloat?) -> CGRect? {
+    // 屏幕共享等胶囊排在箭头左侧，同样要避开。
+    func freeTopRegion(_ region: CGRect, menuEnd: CGFloat?, arrowX: CGFloat?, transientX: CGFloat? = nil) -> CGRect? {
         if hasCutout && region == notchRegion { return region }
         let left = max(frame.minX, menuEnd.map { $0 + 4 } ?? frame.minX)
-        let right = min(frame.maxX, arrowX.map { $0 - 14 } ?? frame.maxX)
+        let right = min(frame.maxX, arrowX.map { $0 - 14 } ?? frame.maxX, transientX.map { $0 - 4 } ?? frame.maxX)
         if region.minX >= left && region.maxX <= right { return region }
         let width = min(region.width, right - left)
         // 刘海右侧的分区入口有固定含义，不移动。
@@ -125,12 +126,13 @@ extension Display {
     }
 
     func hoverTarget(at point: CGPoint, anchor: CGRect?, displays: [Display], settings: HoverSettings,
-                     otherApp: Bool, menuEnd: CGFloat? = nil) -> HoverTarget? {
+                     otherApp: Bool, menuEnd: CGFloat? = nil, transientX: CGFloat? = nil) -> HoverTarget? {
         if settings.source.usesArrow, let region = arrowRegion(anchor: anchor, displays: displays) {
             if region.containsPointer(point) { return HoverTarget(displayID: id, zone: .arrow, region: region) }
         }
         guard let region = settings.topRegion(on: self, otherApp: otherApp),
-              let top = freeTopRegion(region, menuEnd: menuEnd, arrowX: anchorX(anchor, displays: displays)),
+              let top = freeTopRegion(region, menuEnd: menuEnd, arrowX: anchorX(anchor, displays: displays),
+                                      transientX: transientX),
               top.containsPointer(point) else { return nil }
         return HoverTarget(displayID: id, zone: .top, region: top)
     }

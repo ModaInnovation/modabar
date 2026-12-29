@@ -1082,6 +1082,7 @@ final class StatusStrip: NSObject {
                 item.button?.image = nil
                 item.length = folded ? 1 : plan.length
             }
+            Self.show(item, !(folded && restricted))
         }
         for item in items {
             guard let button = item.button else { continue }
@@ -1109,7 +1110,6 @@ final class StatusStrip: NSObject {
                 title = tr("分隔点")
                 button.image = nil
                 button.toolTip = nil
-                // 图标由系统隐藏，分隔不需要再占宽度。
                 if restricted { item.length = 1 }
             } else {
                 let edge = item === marker
@@ -1119,8 +1119,23 @@ final class StatusStrip: NSObject {
                 button.toolTip = title
             }
             button.setAccessibilityLabel(title)
+            // 27 给每一项至少留 17 点。图标已由系统隐藏时撤掉分隔，否则箭头左侧留白，窄屏上还会把箭头挤进「更多图标」。
+            Self.show(item, !(folded && restricted))
         }
         applyFoldedLengths()
+    }
+
+    /// 系统隐藏状态项时会删掉它的位置记录，再显示时放到最左侧。写回记录后，⌘ 拖动过的次序也能原样恢复。
+    /// 隐藏标记也要清掉，否则收起时退出，下次启动创建状态项时系统会再删一次位置，箭头和分隔的次序就乱了。
+    static func show(_ item: NSStatusItem, _ shown: Bool, defaults: UserDefaults = .standard) {
+        guard item.isVisible != shown else { return }
+        guard !shown else { item.isVisible = true; return }
+        let name = item.autosaveName ?? ""
+        let key = "NSStatusItem Preferred Position " + name
+        guard let position = defaults.object(forKey: key) else { return }
+        item.isVisible = false
+        defaults.set(position, forKey: key)
+        for flag in ["NSStatusItem Visible ", "NSStatusItem VisibleCC "] { defaults.removeObject(forKey: flag + name) }
     }
 
     private func drawAnchor() {
