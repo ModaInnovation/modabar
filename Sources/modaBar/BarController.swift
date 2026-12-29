@@ -82,6 +82,10 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     let overflow = SystemOverflow()
     var room = MenuBarRoom.shared
     private var keepsPanel = false
+    /// 当前的收起方式，写入诊断报告。
+    private(set) var foldMethod = "none"
+    private var strays: Set<String> = []
+    private var strayCheck: Task<Void, Never>?
     let scanScheduler = ScanScheduler()
     let displayRecoveryController = DisplayRecoveryController()
     let hoverFold = HoverFoldController()
@@ -417,6 +421,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         runningApps = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
             DispatchQueue.main.async { self?.applicationsChanged() }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(roomRefused), name: MenuBarRoom.refused, object: nil)
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             workspace.addObserver(self, selector: #selector(screenChanged(_:)), name: name, object: nil)
         }
@@ -670,9 +675,59 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         }
     }
 
+    private func foldAllowance() -> MenuBarAllowance? {
+        guard StatusStrip.isModern, access == .full else { return nil }
+        var refusal: FoldRefusal?
+        defer {
+            let method = refusal.map { "divider:" + $0.rawValue } ?? "system"
+            if method != foldMethod {
+                foldMethod = method
+                diagnostics.log(category: "strip", event: "fold_method", fields: ["method": method])
+            }
+        }
+        let running = Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in
+            app.isTerminated ? nil : app.bundleIdentifier.map { ($0, app.bundleURL) }
+        }, uniquingKeysWith: { first, second in first ?? second })
+        do {
+            return try .folded(entries: organizer.displayItems, layout: organizer.layout, running: running,
+                               own: Bundle.main.bundleIdentifier ?? "", strays: strays)
+        } catch {
+            refusal = error
+            return nil
+        }
+    }
+
+    /// 刘海屏上长期没放出的图标，可能从未读到过，布局里没有记录。收起后凡是出现在箭头左侧的，都属于收纳区。
+    private func hideStrays() {
+        strayCheck?.cancel()
+        strayCheck = Task { [weak self] in
+            // 等收起完成，隐藏的图标退出系统菜单栏的辅助功能对象。
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, !Task.isCancelled, self.strip.restricted, !self.strip.room.isHeld else { return }
+            let anchor = self.strip.anchorFrame, screens = self.displays
+            guard let top = screens.first?.frame.maxY else { return }
+            let known = self.strays
+            let found = await AX.runOffMain(timeout: .seconds(2)) { () -> Set<String> in
+                Set(screens.flatMap { display -> [String] in
+                    guard let edge = display.anchorX(anchor, displays: screens) else { return [] }
+                    let entries = (try? MenuReader.entries(in: display.quartzBar(primaryTop: top), dividerX: edge, access: .full)) ?? []
+                    return entries.filter { !$0.isSystem && !$0.isOverflow && !$0.bundlePrefix.isEmpty && $0.frame.midX < edge }.map(\.bundlePrefix)
+                })
+            } ?? []
+            guard !Task.isCancelled, self.strip.restricted, !self.strip.room.isHeld,
+                  !found.subtracting(known).isEmpty else { return }
+            self.strays.formUnion(found)
+            self.strip.setFolded(true)
+        }
+    }
+
+    @objc private func roomRefused() { strip.abandonRestriction() }
+
     private func startStrip(openingSettings: Bool = false) {
         displays = Display.current()
         _ = organizer.switchTopology(to: DisplayTopology.current(for: displays))
+        strip.allowance = { [weak self] in self?.foldAllowance() }
+        strip.onRestricted = { [weak self] in self?.hideStrays() }
         strip.prepare(displays: displays)
         let shouldFold = onboardingStore.shouldFoldAtLaunch(foldAtLaunch: foldAtLaunch)
         if shouldFold {
@@ -905,7 +960,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         guard case .inline(let current) = presentation else { return }
         if current == nil { coordinator.setPresentation(.inline(display)) }
         checkingSpace = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: max(.milliseconds(280), self?.strip.room.settling ?? .zero))
             guard !Task.isCancelled, let self, !self.folded, self.panelDisplay == nil else { return }
             guard self.accessProvider() == .full else { self.refreshAccess(); return }
             ScanSession.shared.beginCycle()

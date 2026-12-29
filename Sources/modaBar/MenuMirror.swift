@@ -24,6 +24,8 @@ final class MenuMirror: NSObject {
         case none
     }
 
+    /// 上次定位用了第几份名单，写入诊断日志。
+    private(set) var lastPlan = 0
     private var onPick: ((AXUIElement?) -> Void)?
     /// 点击后才生成菜单的图标。它们关闭后仍留着上一次的菜单，内容可能过期，不能直接读。
     private var clickOnly: Set<String> = []
@@ -37,20 +39,35 @@ final class MenuMirror: NSObject {
         // 同一标识可能有多个进程，图标只属于其中一个。
         let pids = [entry.pid] + apps.map(\.processIdentifier).filter { $0 != entry.pid }
         let find: () async -> MenuEntry? = {
-            await AX.runOffMain(timeout: .milliseconds(600)) {
-                pids.lazy.compactMap { Self.placed(entry, pid: $0, bars: bars) }.first
+            await AX.runOffMain(timeout: .milliseconds(600)) { () -> MenuEntry? in
+                // 不能用惰性序列取首项。它会读取两次，图标恰好在两次之间消失时会崩溃。
+                for pid in pids {
+                    if let found = Self.placed(entry, pid: pid, bars: bars) { return found }
+                }
+                return nil
             } ?? nil
         }
-        if let found = await find() { return found }
+        let base = room.base
+        // 已经放出，或正处于刚为它腾出的画面里。
+        if base == nil || room.allowed.contains(bundle), let found = await find() { return found }
         guard !Task.isCancelled, MenuBarRoom.honors(apps.first?.bundleURL),
-              let plan = MenuBarRoom.plans(target: bundle, visible: [], own: bundle).last, room.hold(plan) else { return nil }
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.8
-        var previous: MenuEntry?
-        while !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline {
-            try? await Task.sleep(for: .milliseconds(30))
-            let found = await find()
-            if let found, found.frame == previous?.frame { return found }
-            previous = found
+              let strict = MenuBarRoom.plans(target: bundle, visible: [], own: base == nil ? bundle : Bundle.main.bundleIdentifier ?? bundle).last
+        else { return nil }
+        // 收起时先在现有画面里补出目标，常驻图标保持不动。放不下时只留目标。
+        var plans = [MenuBarAllowance(bundles: Set(strict))]
+        if let base { plans.insert(MenuBarAllowance(bundles: base.bundles.union(strict), system: base.system), at: 0) }
+        for (index, plan) in plans.enumerated() {
+            lastPlan = index
+            guard !Task.isCancelled, room.hold(plan) else { return nil }
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.8
+            var previous: MenuEntry?
+            while !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(for: .milliseconds(30))
+                let found = await find()
+                if let found, found.frame == previous?.frame { return found }
+                if found != nil { room.arrived() }
+                previous = found
+            }
         }
         room.release()
         return nil
@@ -59,7 +76,13 @@ final class MenuMirror: NSObject {
     nonisolated private static func placed(_ entry: MenuEntry, pid: pid_t, bars: [CGRect]) -> MenuEntry? {
         let items = icons(of: pid).compactMap { element -> (element: AXUIElement, frame: CGRect)? in
             // 没放出的图标停在屏幕外。
-            guard let frame = AX.frame(element), bars.contains(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) else { return nil }
+            guard let frame = AX.frame(element) else { return nil }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard bars.contains(where: { $0.contains(center) }) else { return nil }
+            // 被系统隐藏后，应用仍会报告原来的坐标，需要确认那里确实是这个应用。
+            var owner: pid_t = 0
+            guard let hit = AX.elementAtPosition(center, timeout: AX.systemWideTimeout).1,
+                  AXUIElementGetPid(hit, &owner) == .success, owner == pid else { return nil }
             return (element, frame)
         }
         let matches = items.filter {

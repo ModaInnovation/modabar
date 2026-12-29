@@ -171,6 +171,11 @@ final class StatusStrip: NSObject {
     private var menuEnds: [String: CGFloat] = [:]
     private var orderedDividers: [NSStatusItem] = []
     private(set) var folded = false
+    /// 收起时可用的系统名单。为空时用宽分隔把图标挤出去。
+    var allowance: (() -> MenuBarAllowance?)?
+    var room = MenuBarRoom.shared
+    private(set) var restricted = false
+    var onRestricted: (() -> Void)?
     var panelCloseTitle: String? {
         didSet { if panelCloseTitle != oldValue { drawAnchor() } }
     }
@@ -494,6 +499,8 @@ final class StatusStrip: NSObject {
     }
 
     func remove() {
+        restricted = false
+        room.unfold()
         pendingAnchorRead = nil
         for item in items + hiddenItems { NSStatusBar.system.removeStatusItem(item) }
         items.removeAll()
@@ -964,11 +971,33 @@ final class StatusStrip: NSObject {
 
     func setFolded(_ value: Bool, revealHidden: Bool = false) {
         let all = !value && revealHidden
-        guard !items.isEmpty, value != folded || all != showingAll else { return }
+        guard !items.isEmpty else { return }
+        guard value != folded || all != showingAll else {
+            // 名单可能在上次收起后变化，如首次读取完成或打开了新应用。
+            if folded, updateRestriction() { draw() }
+            return
+        }
         if value { syncOrder() }
         folded = value
         showingAll = all
+        updateRestriction()
         draw()
+    }
+
+    /// 返回收起方式是否改变。
+    @discardableResult
+    private func updateRestriction() -> Bool {
+        let previous = restricted
+        restricted = folded && (allowance?()).map(room.fold) == true
+        if !restricted { room.unfold() }
+        if restricted { onRestricted?() }
+        return restricted != previous
+    }
+
+    /// 系统拒绝限制时改用宽分隔，本次运行不再尝试。
+    func abandonRestriction() {
+        allowance = nil
+        if folded, updateRestriction() { draw() }
     }
 
     func refreshLanguage() { draw() }
@@ -1001,7 +1030,7 @@ final class StatusStrip: NSObject {
         if window === anchor?.button?.window {
             resumeAnchorRead()
             if folded { applyFoldedLengths() }
-        } else if folded, let plan,
+        } else if folded, !restricted, let plan,
                   orderedDividers.prefix(2).contains(where: { $0.button?.window === window && $0.length >= plan.length }) {
             // 同一应用切换文档也可能缩短菜单。大段重新露出时复用已有的防抖测量。
             onMenuGeometryChanged?()
@@ -1020,7 +1049,7 @@ final class StatusStrip: NSObject {
     }
 
     private func applyFoldedLengths() {
-        guard folded, let plan else { return }
+        guard folded, !restricted, let plan else { return }
         let canMeasure = orderedDividers.count == plan.count
             && anchor?.button?.window?.occlusionState.contains(.visible) == true
         let dividers = canMeasure ? orderedDividers : items.filter { $0 !== anchor }
@@ -1080,6 +1109,8 @@ final class StatusStrip: NSObject {
                 title = tr("分隔点")
                 button.image = nil
                 button.toolTip = nil
+                // 图标由系统隐藏，分隔不需要再占宽度。
+                if restricted { item.length = 1 }
             } else {
                 let edge = item === marker
                 title = edge ? tr("收纳区分隔线，按住 ⌘ 拖动图标到左边") : tr("分隔点")
