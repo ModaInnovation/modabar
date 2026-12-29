@@ -350,6 +350,11 @@ enum AppOwner {
         app.activationPolicy == .regular ? nil : app.bundleURL.flatMap(enclosingApp)
     }
 
+    static func enclosingBundle(of bundle: String) -> String? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.bundleURL
+            .flatMap(enclosingApp).flatMap { Bundle(url: $0)?.bundleIdentifier }
+    }
+
     static func name(of app: NSRunningApplication) -> String? {
         url(of: app).map(name) ?? app.localizedName
     }

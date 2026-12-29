@@ -80,6 +80,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var onboardingController: OnboardingWindowController?
     let floatingBar = FloatingBarPanel()
     let overflow = SystemOverflow()
+    var room = MenuBarRoom.shared
     let scanScheduler = ScanScheduler()
     let displayRecoveryController = DisplayRecoveryController()
     let hoverFold = HoverFoldController()
@@ -1431,6 +1432,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
                 if !keepPreview { previewTask?.cancel() }
                 checkingSpace?.cancel()
                 foldTimer?.invalidate()
+                room.release()
                 overflow.restore()
                 cancelPendingScan()
                 _ = scanScheduler.bumpReadGeneration()
