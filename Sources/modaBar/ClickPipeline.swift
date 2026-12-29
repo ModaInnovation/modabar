@@ -173,6 +173,28 @@ final class ClickPipeline {
         return (resolved, region)
     }
 
+    /// 腾出位置后图标会滑入，等目标应用的图标连续两次停在同一位置再点击。
+    private func settledTargets(for bundle: String, on display: Display, retry: Bool,
+                                all: Bool) async -> (entries: [MenuEntry], region: CGRect)? {
+        guard let host else { return nil }
+        guard host.room.isHeld else { return await clickTargets(on: display, retry: retry, all: all) }
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.2
+        var previous: [CGRect] = []
+        while !Task.isCancelled {
+            if let result = await clickTargets(on: display, retry: true, all: all) {
+                let entries = host.room.present(result.entries)
+                let frames = entries.filter { $0.bundlePrefix == bundle && !$0.obscured }.map(\.frame)
+                if ProcessInfo.processInfo.systemUptime >= deadline || (!frames.isEmpty && frames == previous) {
+                    return (entries, result.region)
+                }
+                previous = frames
+            }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return nil
+    }
+
     func openFromDrawer(_ entry: MenuEntry?, intent: MenuClickIntent, fromSearch: Bool = false,
                                 shortcutKey: String? = nil, on screen: Display? = nil) {
         guard let host else { return }
@@ -242,13 +264,27 @@ final class ClickPipeline {
             var axFallbackState = "skipped"
             if !sent {
                 var revealAll = fromSearch || shortcutKey != nil || entry?.alwaysHidden == true
-                for attempt in 0..<3 {
+                // 系统没放出的图标没有可点的对象，先请系统腾出位置。其他图标在常规查找失败后再试。
+                let bundle = entry?.bundlePrefix ?? shortcutKey.map { String($0.prefix { $0 != "/" }) } ?? ""
+                let plans = entry?.isSystem == true ? [] : MenuBarRoom.plans(
+                    target: bundle, visible: host.repository.entries, own: Bundle.main.bundleIdentifier ?? "")
+                // 同一应用的图标很多时，单独放行也排不下。末尾再留一次，用来读取展开系统溢出区后的结果。
+                let room = plans + plans.suffix(1)
+                let regular = [[String]](repeating: [], count: 3)
+                var missing = entry?.omitted == true
+                for (attempt, plan) in (missing ? room + regular : regular + room).enumerated() {
                     guard !Task.isCancelled else { return }
+                    if plan.isEmpty {
+                        host.room.release()
+                    } else {
+                        guard missing, host.room.hold(plan) else { continue }
+                    }
                     attemptsRun = attempt + 1
-                    guard let result = await self.clickTargets(on: display, retry: attempt > 0, all: revealAll) else {
+                    guard let result = await self.settledTargets(for: bundle, on: display, retry: attempt > 0, all: revealAll) else {
                         lastFailureReason = "clickTargetsEmpty"
                         continue
                     }
+                    guard !Task.isCancelled else { return }
                     if result.entries.contains(where: \.isOverflow) { sawOverflow = true }
                     if result.entries.contains(where: { $0.isOverflow && $0.overflowExpanded }) { overflowWasExpanded = true }
                     let match: MenuEntry?
@@ -285,6 +321,16 @@ final class ClickPipeline {
                         match = resolved
                     } else {
                         match = nil
+                    }
+                    let truncated = result.entries.contains { $0.isOverflow || $0.obscured }
+                    // 腾出位置后仍没出现，且已没有图标被挤掉，说明应用不受这项限制管理，不必再收紧。
+                    missing = (match == nil || match?.obscured == true) && truncated
+                    if host.room.isHeld, match == nil || match?.obscured == true {
+                        lastFailureReason = "roomNotFound"
+                        if plan == plans.last, result.entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) {
+                            _ = await host.overflow.reveal(in: region)
+                        }
+                        continue
                     }
                     if (match == nil || match?.obscured == true),
                        result.entries.contains(where: { $0.isOverflow && !$0.overflowExpanded }) {
@@ -333,7 +379,8 @@ final class ClickPipeline {
                         lastFailureReason = "overlap"
                         continue
                     }
-                    let outcome = await MenuClick.perform(target, intent: intent, region: result.region, waitForTarget: expanded)
+                    let outcome = await MenuClick.perform(target, intent: intent, region: result.region,
+                                                          waitForTarget: expanded || host.room.isHeld)
                     sent = outcome.sent
                     if !sent { lastFailureReason = outcome.failureReason ?? "cgEventRejected" }
                     if sent || !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) { break }

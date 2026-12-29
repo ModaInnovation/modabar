@@ -648,6 +648,8 @@ final class MenuOrganizer: ObservableObject {
     }
 
     func waitForBarStabilization(timeout: Duration, initialDelay: Duration = .milliseconds(40)) async {
+        let settling = MenuBarRoom.shared.settling
+        if settling > .zero { try? await Task.sleep(for: settling) }
         _ = await Self.waitForStabilization(timeout: timeout, initialDelay: initialDelay) { [weak self] in
             guard let self else {
                 return StabilizationSnapshot(anchor: nil, marker: nil, hidden: nil, displays: [])
