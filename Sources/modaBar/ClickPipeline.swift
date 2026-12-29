@@ -24,7 +24,9 @@ final class ClickPipeline {
 
         guard host.conflict == nil else { host.showSettings(); return }
         guard let display = screen ?? host.targetDisplay else { return }
-        if host.presentation.shouldExpand(on: display) { expand(on: display) } else { collapse() }
+        // 从收起状态直接打开图标时，画面一直是收起的，再点箭头应当展开。
+        let looksFolded = host.presentation.isActivating && host.strip.folded && !host.floatingBar.isVisible
+        if looksFolded || host.presentation.shouldExpand(on: display) { expand(on: display) } else { collapse() }
     }
 
     func expand(on screen: Display? = nil, hoverTarget: HoverTarget? = nil) {
@@ -269,23 +271,46 @@ final class ClickPipeline {
             var sawOverflow = false
             var overflowWasExpanded = false
             var axFallbackState = "skipped"
-            if inPlace, let entry {
+            // 收起时系统隐藏了图标，直接补出目标，不必展开整排。
+            if inPlace || host.strip.restricted, let entry {
+                let started = ProcessInfo.processInfo.systemUptime
+                var located = started
+                defer {
+                    host.diagnostics.log(category: "click", event: "drawer_direct_open", fields: [
+                        "result": mirrored != nil ? "mirrored" : (sent ? "native" : lastFailureReason ?? "notLocated"),
+                        "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+                        "plan": String(MenuMirror.shared.lastPlan),
+                        "locateMs": String(Int((located - started) * 1000)),
+                        "rightClick": String(intent.right),
+                        "restricted": String(host.strip.restricted),
+                        "held": String(host.room.isHeld),
+                    ])
+                }
                 let bars = host.displays.map { $0.quartzBar(primaryTop: primary.frame.maxY) }
-                if let target = await MenuMirror.shared.locate(entry, bars: bars, room: host.room) {
-                    if let items = await MenuMirror.shared.attached(to: target) {
+                let found = await MenuMirror.shared.locate(entry, bars: bars, room: host.room)
+                located = ProcessInfo.processInfo.systemUptime
+                if let target = found {
+                    if inPlace, let items = await MenuMirror.shared.attached(to: target) {
                         (sent, mirrored) = (true, items)
                     } else if let bar = bars.first(where: { $0.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)) }) {
-                        try? await Task.sleep(for: host.room.warming)
+                        let warming = host.room.warming
+                        try? await Task.sleep(for: warming)
+                        // 其他图标陆续就位时，目标可能又移动过。
+                        let settled = warming > .zero ? await MenuMirror.shared.locate(entry, bars: bars, room: host.room) : target
                         guard !Task.isCancelled else { return }
-                        let outcome = await MenuClick.perform(target, intent: intent, region: bar, waitForTarget: true,
-                                                              onNative: { host.floatingBar.hide() })
+                        let outcome = await MenuClick.perform(settled ?? target, intent: intent, region: bar, waitForTarget: true,
+                                                              onNative: { if inPlace { host.floatingBar.hide() } })
                         (sent, mirrored, lastFailureReason) = (outcome.sent, outcome.menu, outcome.failureReason)
                     }
                     if sent { selected = entry }
                 }
                 guard !Task.isCancelled else { return }
             }
-            if !sent {
+            // 上次展开时就没放出，系统又不能单独显示它，再展开一次也不会出现。
+            let hopeless = inPlace && entry?.omitted == true && !MenuBarRoom.honors(
+                entry.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.bundleURL })
+            if hopeless { lastFailureReason = "unsupportedLocation" }
+            if !sent, !hopeless {
                 var revealAll = fromSearch || shortcutKey != nil || entry?.alwaysHidden == true
                 // 系统没放出的图标没有可点的对象，先请系统腾出位置。其他图标在常规查找失败后再试。
                 let bundle = entry?.bundlePrefix ?? shortcutKey.map { String($0.prefix { $0 != "/" }) } ?? ""

@@ -958,7 +958,21 @@ final class MenuOrganizer: ObservableObject {
         }
         lastSnapshotFailureReason = nil
         lastScanDisplayID = result.display.id
-        return SnapshotOutcome(entries: result.entries, isDegraded: false)
+        return SnapshotOutcome(entries: strip.restricted ? foldedEntries(result.entries) : result.entries, isDegraded: false)
+    }
+
+    /// 系统隐藏的图标读不到，或只留有旧坐标。按上次完整读取补回，标为被遮挡，与宽分隔收起时的读数一致。
+    private func foldedEntries(_ entries: [MenuEntry]) -> [MenuEntry] {
+        let known = repository.entries.filter { !$0.isOverflow }
+        let hidden = known.filter { $0.section != .visible }
+        let hiddenKeys = Set(hidden.map(\.key))
+        let live = entries.filter { !$0.isOverflow && !hiddenKeys.contains($0.key)
+            && ($0.isSystem || strip.room.allowed.contains($0.bundlePrefix)) }
+        return hidden.filter { NSRunningApplication(processIdentifier: $0.pid)?.isTerminated == false }.map {
+            var entry = $0
+            entry.obscured = true
+            return entry
+        } + live
     }
 
     private func start(_ action: @escaping @MainActor (Int) async -> Void) {
