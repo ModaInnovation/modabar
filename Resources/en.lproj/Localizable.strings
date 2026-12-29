@@ -320,6 +320,7 @@
 "正在同步布局（%ld / %ld）…" = "Syncing layout (%ld / %ld)…";
 "无法确认位置，已保留待应用的修改。" = "Couldn’t confirm the position. Pending changes are still available.";
 "部分图标暂时不可用，请在图标恢复后重试。" = "Some icons are unavailable. Retry when they return.";
+"打开「%@」" = "Open %@";
 "请打开「%@」，并在「系统设置 → 菜单栏」中允许它显示后重试。" = "Open %@ and allow it in System Settings → Menu Bar, then retry.";
 "屏幕布局已改变，请重试以继续应用。" = "The display layout changed. Retry to apply the remaining changes.";
 "暂时无法读取图标，请展开系统菜单栏后重试。" = "Couldn’t read icons. Show the menu bar and retry.";

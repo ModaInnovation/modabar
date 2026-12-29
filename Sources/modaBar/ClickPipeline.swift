@@ -220,11 +220,18 @@ final class ClickPipeline {
         }
         let savedHover = host.activeHover
         if host.organizer.busy { host.organizer.cancel() }
-        host.transition(to: .activating(display))
+        // 右键菜单会在第二菜单栏原处弹出，期间面板保持显示。
+        let inPlace = intent.right && intent.origin != nil && fromFloatingBar
+        if inPlace {
+            host.keepingPanel { host.transition(to: .activating(display)) }
+        } else {
+            host.transition(to: .activating(display))
+        }
         host.startPendingScan { [weak self, weak host] in
             guard let self, let host else { return }
             var sent = false
             var selected: MenuEntry?
+            var mirrored: [MirrorItem]?
             var triedDirectAXPress = false
             // 仅当未折叠且实时 AXFrame 确认位于可见状态栏区域内时，才允许直连 AXPress 并校验弹窗确实出现。
             let statusRegion = display.statusRegion(primaryTop: primary.frame.maxY)
@@ -262,11 +269,29 @@ final class ClickPipeline {
             var sawOverflow = false
             var overflowWasExpanded = false
             var axFallbackState = "skipped"
+            if inPlace, let entry {
+                let bars = host.displays.map { $0.quartzBar(primaryTop: primary.frame.maxY) }
+                if let target = await MenuMirror.shared.locate(entry, bars: bars, room: host.room) {
+                    if let items = await MenuMirror.shared.attached(to: target) {
+                        (sent, mirrored) = (true, items)
+                    } else if let bar = bars.first(where: { $0.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)) }) {
+                        try? await Task.sleep(for: host.room.warming)
+                        guard !Task.isCancelled else { return }
+                        let outcome = await MenuClick.perform(target, intent: intent, region: bar, waitForTarget: true,
+                                                              onNative: { host.floatingBar.hide() })
+                        (sent, mirrored, lastFailureReason) = (outcome.sent, outcome.menu, outcome.failureReason)
+                    }
+                    if sent { selected = entry }
+                }
+                guard !Task.isCancelled else { return }
+            }
             if !sent {
                 var revealAll = fromSearch || shortcutKey != nil || entry?.alwaysHidden == true
                 // 系统没放出的图标没有可点的对象，先请系统腾出位置。其他图标在常规查找失败后再试。
                 let bundle = entry?.bundlePrefix ?? shortcutKey.map { String($0.prefix { $0 != "/" }) } ?? ""
-                let plans = entry?.isSystem == true ? [] : MenuBarRoom.plans(
+                let owner = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
+                // 原处弹出的菜单在前面已经试过腾出位置。
+                let plans = inPlace || entry?.isSystem == true || !MenuBarRoom.honors(owner?.bundleURL) ? [] : MenuBarRoom.plans(
                     target: bundle, visible: host.repository.entries, own: Bundle.main.bundleIdentifier ?? "")
                 // 同一应用的图标很多时，单独放行也排不下。末尾再留一次，用来读取展开系统溢出区后的结果。
                 let room = plans + plans.suffix(1)
@@ -379,9 +404,13 @@ final class ClickPipeline {
                         lastFailureReason = "overlap"
                         continue
                     }
+                    try? await Task.sleep(for: host.room.warming)
+                    guard !Task.isCancelled else { return }
                     let outcome = await MenuClick.perform(target, intent: intent, region: result.region,
-                                                          waitForTarget: expanded || host.room.isHeld)
+                                                          waitForTarget: expanded || host.room.isHeld,
+                                                          onNative: { if inPlace { host.floatingBar.hide() } })
                     sent = outcome.sent
+                    mirrored = outcome.menu
                     if !sent { lastFailureReason = outcome.failureReason ?? "cgEventRejected" }
                     if sent || !intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) { break }
                 }
@@ -427,6 +456,12 @@ final class ClickPipeline {
                 }
             }
             guard !Task.isCancelled else { return }
+            if sent, let mirrored, let origin = intent.origin {
+                if let selected { host.quick.record(selected) }
+                host.keepingPanel { host.showDrawer(on: display, hoverTarget: savedHover) }
+                self.popUp(mirrored, at: origin)
+                return
+            }
             if sent {
                 host.collapse()
                 if let selected { host.quick.record(selected) }
@@ -469,6 +504,15 @@ final class ClickPipeline {
             } else {
                 message = tr("这个图标已移动或暂时无法打开，已为你刷新。")
             }
+            if inPlace, let entry, let origin = intent.origin,
+               intent.matchesHeldKeys(CGEventSource.flagsState(.hidSystemState)) {
+                let app = AppOwner.host(of: entry.pid)
+                host.keepingPanel { host.showDrawer(on: display, hoverTarget: savedHover) }
+                self.popUp([MirrorItem(title: message, enabled: false), MirrorItem(),
+                            MirrorItem(title: tr("打开「%@」", app?.name ?? entry.displayName), enabled: app != nil)],
+                           at: origin, app: app?.url)
+                return
+            }
             // 激活失败时使用浮层内联 2 秒提示或 ModaHUD，并静默刷新快照，绝不再突然弹出搜索框报错。
             if fromFloatingBar, host.access == .full {
                 host.showDrawer(on: display, hoverTarget: savedHover)
@@ -484,6 +528,36 @@ final class ClickPipeline {
         }
     }
 
+    /// 在第二菜单栏原处弹出菜单。选中后收起面板，再由原应用执行，或打开 `app`。
+    private func popUp(_ items: [MirrorItem], at origin: CGPoint, app: URL? = nil) {
+        // 离开当前任务再弹出，避免菜单打开期间主队列无法处理其他事件。
+        RunLoop.main.perform(inModes: [.common]) { [weak host] in
+            MainActor.assumeIsolated {
+                guard let host, host.floatingBar.isVisible else { return }
+                host.contextMenuVisible = true
+                defer { host.contextMenuVisible = false }
+                MenuMirror.shared.popUp(items, at: origin) { [weak host] element in
+                    // 先执行再收起，避免排在收起后的扫描后面。
+                    defer { host?.collapse() }
+                    guard let element else {
+                        if let app { NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
+                        return
+                    }
+                    let press = OperationQueue()
+                    Task {
+                        let status = await AX.runOffMain(timeout: .seconds(3), operationQueue: press) {
+                            AXUIElementPerformAction(element, kAXPressAction as CFString)
+                        } ?? .cannotComplete
+                        // 命令弹出对话框时，应用会等它关闭才回应，超时不算失败。
+                        guard status != .success, status != .cannotComplete else { return }
+                        DiagnosticsCenter.shared.log(level: .warning, category: "click", event: "mirror_pick_failed",
+                                                     fields: ["reason": String(status.rawValue)])
+                        ModaHUD.shared.show(message: tr("这个图标已移动或暂时无法打开，已为你刷新。"), tone: .warning, duration: 2.2)
+                    }
+                }
+            }
+        }
+    }
 
     func open(_ entry: MenuEntry, rightClick: Bool = false) {
         guard let host else { return }

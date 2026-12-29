@@ -32,8 +32,8 @@ enum FloatingBarClickPolicy {
 
     /// When the user picks "Open Original Menu" from the quick menu, send a plain right-click
     /// without requiring Option to remain held after clicking the NSMenuItem.
-    static func originalMenuIntent() -> MenuClickIntent {
-        MenuClickIntent(right: true, modifiers: [])
+    static func originalMenuIntent(origin: CGPoint? = nil) -> MenuClickIntent {
+        MenuClickIntent(right: true, modifiers: [], origin: origin)
     }
 
     static func shouldTriggerTypeToSearch(characters: String?, modifiers: NSEvent.ModifierFlags, keyCode: UInt16) -> Bool {
@@ -1485,8 +1485,13 @@ private final class IconClickView: NSView {
         if FloatingBarClickPolicy.shouldShowQuickMenu(right: true, modifiers: mods) {
             showQuickMenu(at: up)
         } else {
-            onActivate?(MenuClickIntent(right: true, modifiers: mods))
+            onActivate?(MenuClickIntent(right: true, modifiers: mods, origin: menuOrigin))
         }
+    }
+
+    /// 菜单左上角贴着图标下沿。
+    private var menuOrigin: CGPoint? {
+        window.map { $0.convertToScreen(convert(bounds, to: nil)) }.map { CGPoint(x: $0.minX, y: $0.minY - 4) }
     }
 
     private func showQuickMenu(at event: NSEvent) {
@@ -1526,6 +1531,6 @@ private final class IconClickView: NSView {
     }
 
     @objc private func passThroughOptionRight() {
-        onActivate?(FloatingBarClickPolicy.originalMenuIntent())
+        onActivate?(FloatingBarClickPolicy.originalMenuIntent(origin: menuOrigin))
     }
 }

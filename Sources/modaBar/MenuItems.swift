@@ -355,6 +355,21 @@ enum AppOwner {
             .flatMap(enclosingApp).flatMap { Bundle(url: $0)?.bundleIdentifier }
     }
 
+    /// 图标所属的主应用。装在个人资源库里的辅助程序，按标识逐级找到安装的主应用。
+    static func host(of pid: pid_t) -> (url: URL, name: String)? {
+        guard let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleURL else { return nil }
+        if let url = enclosingApp(of: bundle) { return (url, name(of: url)) }
+        if !MenuBarRoom.honors(bundle), let id = app.bundleIdentifier {
+            let parts = id.split(separator: ".")
+            for count in stride(from: parts.count - 1, to: 2, by: -1) {
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: parts.prefix(count).joined(separator: ".")) {
+                    return (url, name(of: url))
+                }
+            }
+        }
+        return (bundle, app.localizedName ?? name(of: bundle))
+    }
+
     static func name(of app: NSRunningApplication) -> String? {
         url(of: app).map(name) ?? app.localizedName
     }

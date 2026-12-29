@@ -7,9 +7,12 @@ import AppKit
 final class MenuBarRoom {
     static let shared = MenuBarRoom()
     static let settleTime: TimeInterval = 0.7
+    /// 辅助功能很快就报告图标到位，但图标约 0.8 秒后才收得到点击，过早点击会丢失。
+    static let readyTime: TimeInterval = 1.0
 
     private var lock: NSObject?
     private var releasedAt: TimeInterval?
+    private var heldAt: TimeInterval = 0
     private let activate: @MainActor ([String]) -> NSObject?
     private let now: () -> TimeInterval
     private(set) var allowed: Set<String> = []
@@ -20,6 +23,12 @@ final class MenuBarRoom {
     var settling: Duration {
         guard let releasedAt else { return .zero }
         return .milliseconds(Int(max(0, Self.settleTime - (now() - releasedAt)) * 1000))
+    }
+
+    /// 点击前还需要等多久。
+    var warming: Duration {
+        guard isHeld else { return .zero }
+        return .milliseconds(Int(max(0, Self.readyTime - (now() - heldAt)) * 1000))
     }
 
     init(
@@ -37,6 +46,7 @@ final class MenuBarRoom {
         self.lock = lock
         allowed = Set(bundles)
         releasedAt = nil
+        heldAt = now()
         return true
     }
 
@@ -58,6 +68,12 @@ final class MenuBarRoom {
         let shown = Set(visible.filter { $0.section == .visible && !$0.isOverflow }.map(\.bundlePrefix)).subtracting([""])
         let all = strict.union(shown).union(shown.compactMap(owner))
         return all == strict ? [strict.sorted()] : [all.sorted(), strict.sorted()]
+    }
+
+    /// 系统只按 Bundle ID 放行正常安装的应用。装在个人资源库里的辅助程序（如 iStat Menus、Setapp）按文件路径登记，
+    /// 限制期间反而会被隐藏。
+    nonisolated static func honors(_ url: URL?, home: String = NSHomeDirectory()) -> Bool {
+        url?.path.hasPrefix(home + "/") != true
     }
 
     /// 限制刚生效时，辅助功能树里还留着已隐藏图标的旧坐标，不能参与命中和重叠判断。
