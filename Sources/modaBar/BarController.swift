@@ -368,6 +368,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
         }
         floatingBar.model.iconStyle = preferences.iconStyle
+        repository.$snapshotVersion.dropFirst()
+            .sink { [weak self] _ in
+                guard let self, !self.strip.restricted, self.accessProvider() == .full else { return }
+                let entries = self.repository.entries
+                Task { await HiddenIcon.shared.learn(entries) }
+            }
+            .store(in: &cancellables)
         organizer.$syncState.removeDuplicates().dropFirst()
             .filter { $0 == .idle }
             .sink { [weak self] _ in self?.scheduleProcessCheck() }
@@ -729,7 +736,6 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         strip.allowance = { [weak self] in self?.foldAllowance() }
         strip.onRestricted = { [weak self] in
             self?.hideStrays()
-            if let entries = self?.repository.entries { Task { await HiddenIcon.shared.learn(entries) } }
             // 启动等情形下真正收起比 collapse 晚，胶囊的位置以收起后为准。
             self?.refreshHoverEnvironment()
         }

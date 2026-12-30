@@ -27,8 +27,6 @@ final class MenuMirror: NSObject {
     /// 上次定位用了第几份名单，写入诊断日志。
     private(set) var lastPlan = 0
     private var onPick: ((AXUIElement?) -> Void)?
-    /// 点击后才生成菜单的图标。它们关闭后仍留着上一次的菜单，内容可能过期，不能直接读。
-    private(set) var clickOnly: Set<String> = []
 
     /// 直接向应用查询图标，不扫描菜单栏。多屏时系统只在当前活动的屏幕放出应用图标，它未必是第二菜单栏所在的屏幕。
     /// 没放出时请系统只显示这个应用，图标约 50 毫秒后就有对象可读。
@@ -102,16 +100,17 @@ final class MenuMirror: NSObject {
 
     /// 菜单一直挂在图标上时直接读出，不需要点击，原菜单也不会出现。
     func attached(to item: MenuEntry) async -> [MirrorItem]? {
-        guard !clickOnly.contains(item.key) else { return nil }
-        let pid = item.pid, frame = item.frame
-        let result = await AX.runOffMain(timeout: .seconds(3)) { () -> (menu: AXUIElement?, items: [MirrorItem]?) in
-            guard let menu = Self.menu(of: pid, at: frame) else { return (nil, nil) }
-            return (menu, Self.read(menu))
+        guard HiddenIcon.shared.habit(of: item.key) != .right else { return nil }
+        // `locate` 返回的就是应用自己的图标对象。
+        let icon = item.element
+        let result = await AX.runOffMain(timeout: .seconds(3)) { () -> (alive: Bool, menu: AXUIElement?, items: [MirrorItem]?) in
+            guard let menu = Self.menu(in: icon) else { return (AX.identifier(icon) != nil, nil, nil) }
+            return (true, menu, Self.read(menu))
         }
         if let menu = result?.menu {
-            HiddenIcon.shared.remember(menu: menu, pid: pid, for: item.key)
-        } else if result != nil {
-            clickOnly.insert(item.key)
+            HiddenIcon.shared.remember(menu: menu, pid: item.pid, for: item.key)
+        } else if result?.alive == true {
+            HiddenIcon.shared.remember(.right, for: item.key)
         }
         // 应用换过菜单后，旧菜单项找不到执行对象，会全部变成停用。
         guard let items = result?.items, Self.hasEnabled(items) else { return nil }

@@ -13,18 +13,24 @@ final class HiddenIcon {
         case menu
         /// 只响应左键。
         case left
+        /// 右键时才生成菜单，必须放出图标后真正点击。关闭后仍留着上一次的菜单，内容可能过期，不能直接读。
+        case right
     }
 
-    /// 已在真机确认没有右键菜单的应用，首次使用也不必放出图标试探。
-    nonisolated static let leftOnly: Set<String> = [
-        "com.tencent.xinWeChat", "com.electron.lark.helper", "com.larksuite.larkApp.helper",
-        "com.youdao.YoudaoDict", "com.modainnovation.modatile",
+    /// 已在真机确认的应用，首次使用也不必放出图标试探。
+    nonisolated static let known: [String: Habit] = [
+        "com.tencent.xinWeChat": .left, "com.electron.lark.helper": .left, "com.larksuite.larkApp.helper": .left,
+        "com.youdao.YoudaoDict": .left, "com.modainnovation.modatile": .left, "com.adobe.acc.AdobeCreativeCloud": .left,
+        "com.modainnovation.modapaste": .right, "com.wiheads.paste-setapp": .right, "com.wiheads.paste": .right,
+        "com.google.Chrome": .right,
     ]
     private static let storageKey = "rightClickHabits.v1"
 
     private let defaults: UserDefaults
     private var habits: [String: String]
     private var menus: [String: (pid: pid_t, element: AXUIElement)] = [:]
+    /// 已经查过图标上有没有菜单的进程，不必每次扫描都查。
+    private var probed: [String: pid_t] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -32,7 +38,7 @@ final class HiddenIcon {
     }
 
     func habit(of key: String) -> Habit? {
-        habits[key].flatMap(Habit.init) ?? (Self.leftOnly.contains(String(key.prefix { $0 != "/" })) ? .left : nil)
+        habits[key].flatMap(Habit.init) ?? Self.known[String(key.prefix { $0 != "/" })]
     }
 
     func remember(_ habit: Habit?, for key: String) {
@@ -46,27 +52,41 @@ final class HiddenIcon {
         remember(.menu, for: key)
     }
 
-    /// 收起时图标刚隐藏，应用还列着它们。趁此记住固定挂着的菜单，之后右键可以直接读取。
+    /// 图标隐藏后应用就不再列出它们，所以在展开期间记住固定挂着的菜单，之后右键可以直接读取。
     func learn(_ entries: [MenuEntry]) async {
         let pending = entries.filter { entry in
-            !entry.isOverflow && !entry.ambiguous && habit(of: entry.key) != .left
-                && menus[entry.key].map { $0.pid != entry.pid } != false
+            !entry.isOverflow && !entry.ambiguous && !entry.isSystem && ![.left, .right].contains(habit(of: entry.key))
+                && menus[entry.key]?.pid != entry.pid && probed[entry.key] != entry.pid
         }
         guard !pending.isEmpty else { return }
-        let found = await AX.runOffMain(timeout: .seconds(4)) {
-            Dictionary(grouping: pending, by: \.pid).flatMap { pid, entries -> [(String, pid_t, AXUIElement)] in
+        let groups = Array(Dictionary(grouping: pending, by: \.pid))
+        let found = await AX.runOffMain(timeout: .seconds(4)) { () -> [(key: String, pid: pid_t, menu: AXUIElement?)] in
+            let lock = NSLock()
+            nonisolated(unsafe) var found: [(key: String, pid: pid_t, menu: AXUIElement?)] = []
+            // 图标随时可能被收起，同时查询，不让响应慢的应用拖住其他应用。
+            DispatchQueue.concurrentPerform(iterations: groups.count) { index in
+                let (pid, entries) = groups[index]
                 let icons = MenuMirror.icons(of: pid)
-                return entries.compactMap { entry in
-                    guard let icon = Self.match(entry, among: icons), let menu = MenuMirror.menu(in: icon) else { return nil }
-                    return (entry.key, pid, menu)
+                for entry in entries {
+                    guard let icon = Self.match(entry, among: icons) else { continue }
+                    let menu = MenuMirror.menu(in: icon)
+                    lock.withLock { found.append((entry.key, pid, menu)) }
                 }
             }
+            return found
         } ?? []
-        for (key, pid, menu) in found where !MenuMirror.shared.clickOnly.contains(key) { remember(menu: menu, pid: pid, for: key) }
-        DiagnosticsCenter.shared.log(category: "click", event: "hidden_icon_learned", fields: ["count": String(found.count), "pending": String(pending.count)])
+        for (key, pid, menu) in found {
+            probed[key] = pid
+            // 查询期间可能刚确认为右键时才生成菜单。
+            if let menu, habit(of: key) != .right { remember(menu: menu, pid: pid, for: key) }
+        }
+        guard !found.isEmpty else { return }
+        DiagnosticsCenter.shared.log(category: "click", event: "hidden_icon_learned", fields: [
+            "menus": String(found.filter { $0.menu != nil }.count), "probed": String(found.count), "pending": String(pending.count),
+        ])
     }
 
-    /// `mirror` 为真时读出菜单并关闭原菜单，由调用方在第二菜单栏弹出。返回 `.none` 时什么也没有触发，可以改用其他办法。
+    /// `mirror` 为真时读出菜单并关闭原菜单，由调用方在第二菜单栏弹出。返回 `.none` 时没有打开任何界面，可以改用其他办法。
     func open(_ entry: MenuEntry, mirror: Bool, region: CGRect) async -> MenuMirror.Response {
         let bundle = entry.bundlePrefix
         guard !entry.ambiguous, !entry.isOverflow, !["", "com.apple.MenuBarAgent", "com.apple.controlcenter"].contains(bundle) else { return .none }
@@ -78,7 +98,8 @@ final class HiddenIcon {
             menus[entry.key] = nil
         }
         // 系统无法单独放出的图标没有别的办法，按左键处理。
-        guard let habit = habit(of: entry.key) ?? (MenuBarRoom.honors(apps.first?.bundleURL) ? nil : .left) else { return .none }
+        let honored = MenuBarRoom.honors(apps.first?.bundleURL)
+        guard let habit = habit(of: entry.key) ?? (honored ? nil : .left), habit != .right else { return .none }
         let pids = [entry.pid] + apps.map(\.processIdentifier).filter { $0 != entry.pid }
         let located = await AX.runOffMain(timeout: .seconds(1)) { () -> (pid: pid_t, button: AXUIElement)? in
             for pid in pids {
@@ -122,9 +143,10 @@ final class HiddenIcon {
             if habit == .menu { remember(menu: menu, pid: pid, for: entry.key) }
             return .menu(items)
         }
-        // 按下后没有看到反应，不能再点一次，以免把刚打开的界面关掉。下次改为放出图标后重新确认。
-        if !reacted { remember(nil, for: entry.key) }
-        return .native
+        // 没有反应，或菜单换成了别的界面，说明记录已过时。下次改为放出图标后重新确认。
+        if !reacted || habit == .menu { remember(nil, for: entry.key) }
+        // 不能再点一次，以免把刚打开的界面关掉。系统无法放出的图标之后只会显示备用菜单，不会再点。
+        return !reacted && mirror && entry.omitted && !honored ? .none : .native
     }
 
     nonisolated static func match(_ entry: MenuEntry, among elements: [AXUIElement]) -> AXUIElement? {
