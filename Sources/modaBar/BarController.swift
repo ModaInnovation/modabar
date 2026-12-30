@@ -368,6 +368,13 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
             }
         }
         floatingBar.model.iconStyle = preferences.iconStyle
+        repository.$snapshotVersion.dropFirst()
+            .sink { [weak self] _ in
+                guard let self, !self.strip.restricted, self.accessProvider() == .full else { return }
+                let entries = self.repository.entries
+                Task { await HiddenIcon.shared.learn(entries) }
+            }
+            .store(in: &cancellables)
         organizer.$syncState.removeDuplicates().dropFirst()
             .filter { $0 == .idle }
             .sink { [weak self] _ in self?.scheduleProcessCheck() }

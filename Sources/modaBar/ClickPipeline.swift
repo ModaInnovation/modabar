@@ -271,8 +271,24 @@ final class ClickPipeline {
             var sawOverflow = false
             var overflowWasExpanded = false
             var axFallbackState = "skipped"
-            // 收起时系统隐藏了图标，直接补出目标，不必展开整排。
-            if inPlace || host.strip.restricted, let entry {
+            // 图标隐藏时应用仍能响应，直接触发，顶部菜单栏不变。
+            if inPlace || host.strip.restricted, intent.flags.isEmpty, let entry {
+                let started = ProcessInfo.processInfo.systemUptime
+                let response = await HiddenIcon.shared.open(entry, right: intent.right, mirror: inPlace, region: region)
+                if response != .none {
+                    sent = true
+                    selected = entry
+                    if case .menu(let items) = response { mirrored = items }
+                    host.diagnostics.log(category: "click", event: "drawer_hidden_open", fields: [
+                        "result": mirrored != nil ? "mirrored" : "native",
+                        "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+                        "rightClick": String(intent.right),
+                    ])
+                }
+                guard !Task.isCancelled else { return }
+            }
+            // 首次使用或右键时才生成菜单的应用，需要补出图标后点击，不必展开整排。
+            if !sent, inPlace || host.strip.restricted, let entry {
                 let started = ProcessInfo.processInfo.systemUptime
                 var located = started
                 defer {
@@ -290,8 +306,14 @@ final class ClickPipeline {
                 let found = await MenuMirror.shared.locate(entry, bars: bars, room: host.room)
                 located = ProcessInfo.processInfo.systemUptime
                 if let target = found {
-                    if inPlace, let items = await MenuMirror.shared.attached(to: target) {
-                        (sent, mirrored) = (true, items)
+                    var response = MenuMirror.Response.none
+                    if inPlace, intent.flags.isEmpty, await MenuMirror.shared.isFixed(target) {
+                        response = await HiddenIcon.shared.open(entry, right: true, mirror: true, region: region)
+                    }
+                    guard !Task.isCancelled else { return }
+                    if response != .none {
+                        sent = true
+                        if case .menu(let items) = response { mirrored = items }
                     } else if let bar = bars.first(where: { $0.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)) }) {
                         let warming = host.room.warming
                         try? await Task.sleep(for: warming)
