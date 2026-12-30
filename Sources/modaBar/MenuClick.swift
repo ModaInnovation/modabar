@@ -336,7 +336,7 @@ enum MenuClick {
         }
         guard check == .matched else { return MenuClickOutcome(sent: false, failureReason: check.diagnosticReason) }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let skipsRight = right && intent.flags.isEmpty && ignoredRight[item.key, default: 0] >= 2
+        let skipsRight = right && intent.flags.isEmpty && HiddenIcon.shared.habit(of: item.key) == .left
         if let reason = await post(right: right && !skipsRight, at: point, intent: intent) {
             return MenuClickOutcome(sent: false, failureReason: reason)
         }
@@ -346,7 +346,10 @@ enum MenuClick {
                await item.verifyTargetOffMain(at: point, timeout: .milliseconds(350)) == .matched,
                await post(right: false, at: point, intent: intent) == nil {
                 response = await MenuMirror.response(to: item, tracking: tracking, front: front, mirror: intent.origin != nil)
-                if response != .none { ignoredRight[item.key, default: 0] += 1 }
+                if response != .none {
+                    ignoredRight[item.key, default: 0] += 1
+                    if ignoredRight[item.key, default: 0] >= 2 { HiddenIcon.shared.remember(.left, for: item.key) }
+                }
             } else if !skipsRight, response != .none {
                 ignoredRight[item.key] = nil
             }

@@ -729,6 +729,7 @@ final class BarController: NSObject, ObservableObject, NSApplicationDelegate, NS
         strip.allowance = { [weak self] in self?.foldAllowance() }
         strip.onRestricted = { [weak self] in
             self?.hideStrays()
+            if let entries = self?.repository.entries { Task { await HiddenIcon.shared.learn(entries) } }
             // 启动等情形下真正收起比 collapse 晚，胶囊的位置以收起后为准。
             self?.refreshHoverEnvironment()
         }

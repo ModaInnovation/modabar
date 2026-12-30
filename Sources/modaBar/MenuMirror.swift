@@ -28,7 +28,7 @@ final class MenuMirror: NSObject {
     private(set) var lastPlan = 0
     private var onPick: ((AXUIElement?) -> Void)?
     /// 点击后才生成菜单的图标。它们关闭后仍留着上一次的菜单，内容可能过期，不能直接读。
-    private var clickOnly: Set<String> = []
+    private(set) var clickOnly: Set<String> = []
 
     /// 直接向应用查询图标，不扫描菜单栏。多屏时系统只在当前活动的屏幕放出应用图标，它未必是第二菜单栏所在的屏幕。
     /// 没放出时请系统只显示这个应用，图标约 50 毫秒后就有对象可读。
@@ -94,7 +94,7 @@ final class MenuMirror: NSObject {
                          isOverflow: false, inDrawer: entry.inDrawer, key: entry.key, canMove: entry.canMove, reading: entry.reading)
     }
 
-    nonisolated private static func icons(of pid: pid_t) -> [AXUIElement] {
+    nonisolated static func icons(of pid: pid_t) -> [AXUIElement] {
         guard let bar = AX.read(AXUIElementCreateApplication(pid), kAXExtrasMenuBarAttribute),
               CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
         return AX.children(bar as! AXUIElement)
@@ -104,11 +104,15 @@ final class MenuMirror: NSObject {
     func attached(to item: MenuEntry) async -> [MirrorItem]? {
         guard !clickOnly.contains(item.key) else { return nil }
         let pid = item.pid, frame = item.frame
-        let result = await AX.runOffMain(timeout: .seconds(3)) { () -> (exists: Bool, items: [MirrorItem]?) in
-            guard let menu = Self.menu(of: pid, at: frame) else { return (false, nil) }
-            return (true, Self.read(menu))
+        let result = await AX.runOffMain(timeout: .seconds(3)) { () -> (menu: AXUIElement?, items: [MirrorItem]?) in
+            guard let menu = Self.menu(of: pid, at: frame) else { return (nil, nil) }
+            return (menu, Self.read(menu))
         }
-        if result?.exists == false { clickOnly.insert(item.key) }
+        if let menu = result?.menu {
+            HiddenIcon.shared.remember(menu: menu, pid: pid, for: item.key)
+        } else if result != nil {
+            clickOnly.insert(item.key)
+        }
         // 应用换过菜单后，旧菜单项找不到执行对象，会全部变成停用。
         guard let items = result?.items, Self.hasEnabled(items) else { return nil }
         return items
@@ -147,7 +151,7 @@ final class MenuMirror: NSObject {
     }
 
     /// 点击后切到了图标所属的应用。其他应用恰好来到前台不算。
-    private static func broughtForward(_ pid: pid_t, from previous: pid_t?) -> Bool {
+    static func broughtForward(_ pid: pid_t, from previous: pid_t?) -> Bool {
         guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front != previous else { return false }
         return front == pid || AppOwner.host(of: front)?.url == AppOwner.host(of: pid)?.url
     }
@@ -155,10 +159,14 @@ final class MenuMirror: NSObject {
     /// 扫描到的是系统菜单栏里的代理，菜单挂在应用自己的图标对象上，两者按位置对应。
     /// 有些应用的菜单对象一直存在，关闭时尺寸为零。
     nonisolated private static func menu(of pid: pid_t, at frame: CGRect) -> AXUIElement? {
-        icons(of: pid)
-            .filter { AX.frame($0).map { abs($0.midX - frame.midX) <= 4 } == true }
-            .flatMap { AX.children($0) }
-            .first { AX.read($0, kAXRoleAttribute) as? String == kAXMenuRole }
+        for icon in icons(of: pid) where AX.frame(icon).map({ abs($0.midX - frame.midX) <= 4 }) == true {
+            if let menu = menu(in: icon) { return menu }
+        }
+        return nil
+    }
+
+    nonisolated static func menu(in icon: AXUIElement) -> AXUIElement? {
+        AX.children(icon).first { AX.read($0, kAXRoleAttribute) as? String == kAXMenuRole }
     }
 
     /// 含自绘控件的菜单无法完整重现，返回空值。
