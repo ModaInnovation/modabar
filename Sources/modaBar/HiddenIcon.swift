@@ -124,6 +124,14 @@ final class HiddenIcon {
         if let menu = watch.menu {
             guard mirror else { return .native }
             let items = await AX.runOffMain(timeout: .seconds(2)) { () -> [MirrorItem]? in
+                // 输入法等菜单打开后还会补充内容，实测间隔约 40 毫秒，等项数不再变化才读。
+                let limit = ProcessInfo.processInfo.systemUptime + 0.5
+                var count = AX.children(menu).count, since = ProcessInfo.processInfo.systemUptime
+                while ProcessInfo.processInfo.systemUptime < min(since + 0.08, limit) {
+                    usleep(10_000)
+                    let now = AX.children(menu).count
+                    if now != count { (count, since) = (now, ProcessInfo.processInfo.systemUptime) }
+                }
                 // 含自绘控件的菜单读不全，保留应用自己的菜单。
                 guard let items = MenuMirror.read(menu) else { return nil }
                 AXUIElementPerformAction(menu, kAXCancelAction as CFString)
