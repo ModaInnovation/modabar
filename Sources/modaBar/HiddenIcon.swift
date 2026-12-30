@@ -83,13 +83,14 @@ final class HiddenIcon {
     }
 
     /// `mirror` 为真时读出菜单并关闭原菜单，由调用方在第二菜单栏弹出。返回 `.none` 时没有打开任何界面，可以改用其他办法。
-    func open(_ entry: MenuEntry, mirror: Bool, region: CGRect) async -> MenuMirror.Response {
+    func open(_ entry: MenuEntry, right: Bool, mirror: Bool, region: CGRect) async -> MenuMirror.Response {
         let bundle = entry.bundlePrefix
         guard !entry.ambiguous, !entry.isOverflow, !["", "com.apple.MenuBarAgent", "com.apple.controlcenter"].contains(bundle) else { return .none }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
         // 系统无法单独放出的图标没有别的办法，按左键处理。
         let honored = MenuBarRoom.honors(apps.first?.bundleURL)
-        guard let habit = habit(of: entry.key) ?? (honored ? nil : .left), habit != .right else { return .none }
+        let habit = habit(of: entry.key) ?? (honored ? nil : .left)
+        guard right || habit != nil else { return .none }
         let pids = [entry.pid] + apps.map(\.processIdentifier).filter { $0 != entry.pid }
         let located = await AX.runOffMain(timeout: .seconds(1)) { () -> (pid: pid_t, button: AXUIElement)? in
             for pid in pids {
@@ -97,7 +98,11 @@ final class HiddenIcon {
             }
             return nil
         } ?? nil
-        guard let (pid, button) = located, !Task.isCancelled, let watch = await MenuWatch.begin(pid: pid) else { return .none }
+        guard let (pid, button) = located else { return .none }
+        // 直接按下等同左键。右键时才生成菜单的应用，只有自己提供了打开菜单的操作才能直接触发。
+        let action = right ? await AX.runOffMain(timeout: .milliseconds(400), { Self.menuAction(in: Self.actions(of: button)) }) ?? nil : nil
+        guard action != nil || !right || (habit != nil && habit != .right) else { return .none }
+        guard !Task.isCancelled, let watch = await MenuWatch.begin(pid: pid) else { return .none }
         defer { watch.stop() }
         let tracking = await MenuTracking.begin(pid: pid, region: region)
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -108,7 +113,7 @@ final class HiddenIcon {
         Task {
             status = await AX.runOffMain(timeout: .seconds(2), operationQueue: OperationQueue()) {
                 AX.setTimeout(button, seconds: 1)
-                return AXUIElementPerformAction(button, kAXPressAction as CFString)
+                return AXUIElementPerformAction(button, (action ?? kAXPressAction) as CFString)
             } ?? .cannotComplete
         }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.6
@@ -140,9 +145,22 @@ final class HiddenIcon {
             return items.map(MenuMirror.Response.menu) ?? .native
         }
         // 没弹出菜单，说明先前看到的是右键后留下的旧菜单。只响应左键的没有反应时，下次放出图标后重新确认。
-        if habit == .menu { remember(.right, for: entry.key) } else if !reacted { remember(nil, for: entry.key) }
-        // 不能再点一次，以免把刚打开的界面关掉。系统无法放出的图标之后只会显示备用菜单，不会再点。
-        return !reacted && mirror && entry.omitted && !honored ? .none : .native
+        if right, action == nil {
+            if habit == .menu { remember(.right, for: entry.key) } else if !reacted { remember(nil, for: entry.key) }
+        }
+        // 不能再点一次，以免把刚打开的界面关掉。系统无法放出的图标没有可点的对象，之后只会提供打开应用。
+        return !reacted && entry.omitted && !honored ? .none : .native
+    }
+
+    nonisolated private static func actions(of element: AXUIElement) -> [String] {
+        AX.setTimeout(element)
+        var names: CFArray?
+        return AXUIElementCopyActionNames(element, &names) == .success ? names as? [String] ?? [] : []
+    }
+
+    /// modaPaste 等应用提供的「显示菜单」操作。系统返回的名称形如 `Name:显示菜单\nTarget:…`，随应用语言变化。
+    nonisolated static func menuAction(in names: [String]) -> String? {
+        names.first { ["Name:显示菜单", "Name:Show menu"].contains($0.prefix { $0 != "\n" }) }
     }
 
     nonisolated static func match(_ entry: MenuEntry, among elements: [AXUIElement]) -> AXUIElement? {

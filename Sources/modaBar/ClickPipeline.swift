@@ -274,7 +274,7 @@ final class ClickPipeline {
             // 图标隐藏时应用仍能响应，直接触发，顶部菜单栏不变。
             if inPlace || host.strip.restricted, intent.flags.isEmpty, let entry {
                 let started = ProcessInfo.processInfo.systemUptime
-                let response = await HiddenIcon.shared.open(entry, mirror: inPlace, region: region)
+                let response = await HiddenIcon.shared.open(entry, right: intent.right, mirror: inPlace, region: region)
                 if response != .none {
                     sent = true
                     selected = entry
@@ -308,7 +308,7 @@ final class ClickPipeline {
                 if let target = found {
                     var response = MenuMirror.Response.none
                     if inPlace, intent.flags.isEmpty, await MenuMirror.shared.isFixed(target) {
-                        response = await HiddenIcon.shared.open(entry, mirror: true, region: region)
+                        response = await HiddenIcon.shared.open(entry, right: true, mirror: true, region: region)
                     }
                     guard !Task.isCancelled else { return }
                     if response != .none {

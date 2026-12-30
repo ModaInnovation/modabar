@@ -31,8 +31,15 @@ struct HiddenIconTests {
         for key in ["com.example.unknown/", "com.modainnovation.modapaste/", "com.apple.MenuBarAgent/com.apple.menuextra.clock", "/"] {
             let entry = MenuEntry(pid: getpid(), name: "", systemSymbol: nil, frame: .zero, element: AXUIElementCreateApplication(getpid()),
                                   isOverflow: false, inDrawer: true, key: key)
-            #expect(await hidden.open(entry, mirror: true, region: .zero) == .none)
+            #expect(await hidden.open(entry, right: true, mirror: true, region: .zero) == .none)
         }
+    }
+
+    @Test func recognizesOnlyTheMenuActionOfModaApps() {
+        let action = "Name:显示菜单\nTarget:0x0\nSelector:(null)"
+        #expect(HiddenIcon.menuAction(in: ["AXPress", action]) == action)
+        #expect(HiddenIcon.menuAction(in: ["Name:Show menu\nTarget:0x0"]) != nil)
+        #expect(HiddenIcon.menuAction(in: ["AXPress", "Name:Show menu bar\nTarget:0x0", "Name:退出\nTarget:0x0"]) == nil)
     }
 
     @Test func encodesElementTokensInTheSystemLayout() {
