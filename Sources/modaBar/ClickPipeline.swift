@@ -306,8 +306,14 @@ final class ClickPipeline {
                 let found = await MenuMirror.shared.locate(entry, bars: bars, room: host.room)
                 located = ProcessInfo.processInfo.systemUptime
                 if let target = found {
-                    if inPlace, let items = await MenuMirror.shared.attached(to: target) {
-                        (sent, mirrored) = (true, items)
+                    var response = MenuMirror.Response.none
+                    if inPlace, intent.flags.isEmpty, await MenuMirror.shared.isFixed(target) {
+                        response = await HiddenIcon.shared.open(entry, mirror: true, region: region)
+                    }
+                    guard !Task.isCancelled else { return }
+                    if response != .none {
+                        sent = true
+                        if case .menu(let items) = response { mirrored = items }
                     } else if let bar = bars.first(where: { $0.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)) }) {
                         let warming = host.room.warming
                         try? await Task.sleep(for: warming)

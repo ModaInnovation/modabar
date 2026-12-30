@@ -17,7 +17,7 @@ struct HiddenIconTests {
             #expect(first.habit(of: "com.tencent.xinWeChat/") == .left)
             #expect(first.habit(of: "com.modainnovation.modapaste/") == .right)
             first.remember(.left, for: "com.example.app/")
-            first.remember(menu: AXUIElementCreateApplication(1), pid: 1, for: "com.example.menu/")
+            first.remember(.menu, for: "com.example.menu/")
             let second = HiddenIcon(defaults: defaults)
             #expect(second.habit(of: "com.example.app/") == .left)
             #expect(second.habit(of: "com.example.menu/") == .menu)

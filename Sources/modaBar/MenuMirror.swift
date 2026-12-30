@@ -98,27 +98,17 @@ final class MenuMirror: NSObject {
         return AX.children(bar as! AXUIElement)
     }
 
-    /// 菜单一直挂在图标上时直接读出，不需要点击，原菜单也不会出现。
-    func attached(to item: MenuEntry) async -> [MirrorItem]? {
-        guard HiddenIcon.shared.habit(of: item.key) != .right else { return nil }
+    /// 菜单是否固定挂在图标上。不能直接读取，很多应用在打开时才更新内容，未打开时缺项或过期。
+    func isFixed(_ item: MenuEntry) async -> Bool {
+        if let habit = HiddenIcon.shared.habit(of: item.key) { return habit == .menu }
         // `locate` 返回的就是应用自己的图标对象。
         let icon = item.element
-        let result = await AX.runOffMain(timeout: .seconds(3)) { () -> (alive: Bool, menu: AXUIElement?, items: [MirrorItem]?) in
-            guard let menu = Self.menu(in: icon) else { return (AX.identifier(icon) != nil, nil, nil) }
-            return (true, menu, Self.read(menu))
-        }
-        if let menu = result?.menu {
-            HiddenIcon.shared.remember(menu: menu, pid: item.pid, for: item.key)
-        } else if result?.alive == true {
-            HiddenIcon.shared.remember(.right, for: item.key)
-        }
-        // 应用换过菜单后，旧菜单项找不到执行对象，会全部变成停用。
-        guard let items = result?.items, Self.hasEnabled(items) else { return nil }
-        return items
-    }
-
-    nonisolated static func hasEnabled(_ items: [MirrorItem]) -> Bool {
-        items.contains { !$0.isSeparator && $0.enabled && ($0.children.isEmpty || hasEnabled($0.children)) }
+        guard let result = await AX.runOffMain(timeout: .seconds(1), { () -> (alive: Bool, fixed: Bool) in
+            let fixed = Self.menu(in: icon) != nil
+            return (fixed || AX.identifier(icon) != nil, fixed)
+        }), result.alive else { return false }
+        HiddenIcon.shared.remember(result.fixed ? .menu : .right, for: item.key)
+        return result.fixed
     }
 
     /// 点击后等应用回应。`mirror` 为真且内容能完整读出时，关闭原菜单并返回内容，否则保留原应用自己的界面。

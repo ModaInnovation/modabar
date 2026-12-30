@@ -23,12 +23,14 @@ final class HiddenIcon {
         "com.youdao.YoudaoDict": .left, "com.modainnovation.modatile": .left, "com.adobe.acc.AdobeCreativeCloud": .left,
         "com.modainnovation.modapaste": .right, "com.wiheads.paste-setapp": .right, "com.wiheads.paste": .right,
         "com.google.Chrome": .right,
+        "com.modashot.capture": .menu, "com.electron.dockerdesktop": .menu, "com.raycast.macos": .menu, "com.openai.codex": .menu,
+        "com.apple.TextInputMenuAgent": .menu, "com.getcleanshot.app-setapp": .menu, "com.netease.uuremote": .menu,
+        "com.1password.1password": .menu, "ru.keepcoder.Telegram": .menu, "com.stablyai.orca.menu-bar": .menu,
     ]
     private static let storageKey = "rightClickHabits.v1"
 
     private let defaults: UserDefaults
     private var habits: [String: String]
-    private var menus: [String: (pid: pid_t, element: AXUIElement)] = [:]
     /// 已经查过图标上有没有菜单的进程，不必每次扫描都查。
     private var probed: [String: pid_t] = [:]
 
@@ -47,42 +49,36 @@ final class HiddenIcon {
         defaults.set(habits, forKey: Self.storageKey)
     }
 
-    func remember(menu: AXUIElement, pid: pid_t, for key: String) {
-        menus[key] = (pid, menu)
-        remember(.menu, for: key)
-    }
-
-    /// 图标隐藏后应用就不再列出它们，所以在展开期间记住固定挂着的菜单，之后右键可以直接读取。
+    /// 图标隐藏后应用就不再列出它们，所以在展开期间记下哪些图标固定挂着菜单，之后右键可以直接触发。
     func learn(_ entries: [MenuEntry]) async {
         let pending = entries.filter { entry in
-            !entry.isOverflow && !entry.ambiguous && !entry.isSystem && ![.left, .right].contains(habit(of: entry.key))
-                && menus[entry.key]?.pid != entry.pid && probed[entry.key] != entry.pid
+            !entry.isOverflow && !entry.ambiguous && !entry.isSystem && habit(of: entry.key) == nil && probed[entry.key] != entry.pid
         }
         guard !pending.isEmpty else { return }
         let groups = Array(Dictionary(grouping: pending, by: \.pid))
-        let found = await AX.runOffMain(timeout: .seconds(4)) { () -> [(key: String, pid: pid_t, menu: AXUIElement?)] in
+        let found = await AX.runOffMain(timeout: .seconds(4)) { () -> [(key: String, pid: pid_t, fixed: Bool)] in
             let lock = NSLock()
-            nonisolated(unsafe) var found: [(key: String, pid: pid_t, menu: AXUIElement?)] = []
+            nonisolated(unsafe) var found: [(key: String, pid: pid_t, fixed: Bool)] = []
             // 图标随时可能被收起，同时查询，不让响应慢的应用拖住其他应用。
             DispatchQueue.concurrentPerform(iterations: groups.count) { index in
                 let (pid, entries) = groups[index]
                 let icons = MenuMirror.icons(of: pid)
                 for entry in entries {
                     guard let icon = Self.match(entry, among: icons) else { continue }
-                    let menu = MenuMirror.menu(in: icon)
-                    lock.withLock { found.append((entry.key, pid, menu)) }
+                    let fixed = MenuMirror.menu(in: icon) != nil
+                    lock.withLock { found.append((entry.key, pid, fixed)) }
                 }
             }
             return found
         } ?? []
-        for (key, pid, menu) in found {
+        for (key, pid, fixed) in found {
             probed[key] = pid
             // 查询期间可能刚确认为右键时才生成菜单。
-            if let menu, habit(of: key) != .right { remember(menu: menu, pid: pid, for: key) }
+            if fixed, habit(of: key) == nil { remember(.menu, for: key) }
         }
         guard !found.isEmpty else { return }
         DiagnosticsCenter.shared.log(category: "click", event: "hidden_icon_learned", fields: [
-            "menus": String(found.filter { $0.menu != nil }.count), "probed": String(found.count), "pending": String(pending.count),
+            "menus": String(found.filter(\.fixed).count), "probed": String(found.count), "pending": String(pending.count),
         ])
     }
 
@@ -91,12 +87,6 @@ final class HiddenIcon {
         let bundle = entry.bundlePrefix
         guard !entry.ambiguous, !entry.isOverflow, !["", "com.apple.MenuBarAgent", "com.apple.controlcenter"].contains(bundle) else { return .none }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-        if mirror, let saved = menus[entry.key] {
-            if apps.contains(where: { $0.processIdentifier == saved.pid }),
-               let items = await AX.runOffMain(timeout: .seconds(1), { MenuMirror.read(saved.element) }) ?? nil,
-               MenuMirror.hasEnabled(items) { return .menu(items) }
-            menus[entry.key] = nil
-        }
         // 系统无法单独放出的图标没有别的办法，按左键处理。
         let honored = MenuBarRoom.honors(apps.first?.bundleURL)
         guard let habit = habit(of: entry.key) ?? (honored ? nil : .left), habit != .right else { return .none }
@@ -139,12 +129,10 @@ final class HiddenIcon {
                 AXUIElementPerformAction(menu, kAXCancelAction as CFString)
                 return items
             } ?? nil
-            guard let items else { return .native }
-            if habit == .menu { remember(menu: menu, pid: pid, for: entry.key) }
-            return .menu(items)
+            return items.map(MenuMirror.Response.menu) ?? .native
         }
-        // 没有反应，或菜单换成了别的界面，说明记录已过时。下次改为放出图标后重新确认。
-        if !reacted || habit == .menu { remember(nil, for: entry.key) }
+        // 没弹出菜单，说明先前看到的是右键后留下的旧菜单。只响应左键的没有反应时，下次放出图标后重新确认。
+        if habit == .menu { remember(.right, for: entry.key) } else if !reacted { remember(nil, for: entry.key) }
         // 不能再点一次，以免把刚打开的界面关掉。系统无法放出的图标之后只会显示备用菜单，不会再点。
         return !reacted && mirror && entry.omitted && !honored ? .none : .native
     }

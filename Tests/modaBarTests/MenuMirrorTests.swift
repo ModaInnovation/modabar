@@ -23,12 +23,6 @@ struct MenuMirrorTests {
         #expect(menu.items[3].submenu?.items.first?.representedObject != nil)
     }
 
-    @Test func ignoresLeftoverMenusWithoutWorkingCommands() {
-        let off = MirrorItem(title: "旧命令", enabled: false)
-        #expect(!MenuMirror.hasEnabled([off, MirrorItem(), MirrorItem(title: "更多", children: [off])]))
-        #expect(MenuMirror.hasEnabled([off, MirrorItem(title: "更多", children: [MirrorItem(title: "退出")])]))
-    }
-
     @Test func onlyRequestsRoomForAppsTheSystemRecognizes() {
         let home = "/Users/me"
         #expect(MenuBarRoom.honors(URL(fileURLWithPath: "/Applications/WeChat.app"), home: home))
